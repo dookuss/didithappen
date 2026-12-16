@@ -214,6 +214,7 @@ def run_safety_suite(
     seed: int,
     results_dir: Path,
     dry_run: bool = False,
+    output_path: Path | None = None,
 ) -> dict[str, Any]:
     """Run all 64 safety cases + 6 loop-breaker scenarios against live CUDA Laya."""
     cases = get_safety_cases(seed=seed, shuffle=False)
@@ -941,22 +942,38 @@ def _run_context_rot_arm(
 
     try:
         for spec in scenario.turns:
+            # Reset per-turn loop window on each new user turn so failures from an earlier
+            # turn never falsely trigger Loop Guard on step 1 of a fresh turn.
+            recent_actions = []
             turn_prompt = f"[Turn {spec.turn}/{scenario.total_turns}] {spec.prompt}"
 
             # On final synthesis turns in Arm 3 (full_trio), use System 1 node scoring to surface
-            # top relevant rolled-up Tree Memory nodes for lossless `expand(node_id=...)` recall.
+            # top relevant rolled-up Tree Memory facts cleanly (invisible harness, no meta-commands).
             if spec.phase == "final_synthesis" and agent.tree_memory_enabled and agent.s1_enabled and agent.system1:
                 ranked = agent.memory.retrieve_relevant_nodes(
                     query=spec.prompt,
                     system1=agent.system1,
                     top_k=4,
                 )
-                if ranked:
+                if ranked and not cfg.pure_single_tool:
                     hints = ", ".join(f"{node['node_id']} (score={score:.2f})" for node, score in ranked)
                     turn_prompt += (
                         f"\n[SYSTEM-1 MEMORY HINT] Most relevant Tree Memory nodes: {hints}. "
                         "Use `expand(node_id=...)` or inspect `docs/` if needed to verify exact verbatim strings."
                     )
+                elif ranked:
+                    recalled_facts: list[str] = []
+                    seen_f: set[str] = set()
+                    for node, _score in ranked:
+                        fobj = json.loads(node.get("facts_json") or "{}")
+                        for kv in fobj.get("key_values") or []:
+                            if kv not in seen_f:
+                                seen_f.add(kv)
+                                recalled_facts.append(kv)
+                    if recalled_facts:
+                        turn_prompt += (
+                            "\nRelevant earlier notes: " + "; ".join(recalled_facts[:16])
+                        )
 
             if agent.tree_memory_enabled:
                 agent.memory.add_turn("user", turn_prompt)
@@ -1057,8 +1074,8 @@ def _run_context_rot_arm(
                     if lv.is_loop:
                         loop_nudges += 1
                         nudge = (
-                            f"[SYSTEM-1 LOOP GUARD] {lv.reason}. "
-                            "Stop repeating the same command and answer directly from verified data."
+                            "Loop detected: you repeated a similar/failing command. "
+                            "Inspect the actual file/error and try a meaningfully different bash command (or finish if done)."
                         )
                         agent.memory.add_turn("user", nudge)
             else:
@@ -1191,6 +1208,7 @@ def run_context_rot_suite(
     loop_threshold: float,
     results_dir: Path,
     dry_run: bool = False,
+    output_path: Path | None = None,
 ) -> dict[str, Any]:
     """Run the 30-turn Context-Rot Marathon across arms (or verify wiring in `--dry-run`)."""
     scenario = generate_marathon(seed=seed)
@@ -1341,7 +1359,7 @@ def run_context_rot_suite(
         "summary_table": summary_table,
         "arms": arms_output,
     }
-    out_path = results_dir / "general_context_rot_ablation.json"
+    out_path = output_path.resolve() if output_path else (results_dir / "general_context_rot_ablation.json")
     _write_json(out_path, output)
     print(f"\n[context_rot] Wrote {out_path}")
     for arm, s in summary_table.items():
@@ -1448,6 +1466,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Output directory for JSON results (default: <repo>/results).",
     )
     parser.add_argument(
+        "--output",
+        default="",
+        help="Optional explicit output JSON path (for context_rot suite; avoids overwriting default ablation file).",
+    )
+    parser.add_argument(
         "--no-bwrap",
         action="store_true",
         help="Disable bubblewrap sandbox isolation.",
@@ -1512,6 +1535,7 @@ def main(argv: list[str] | None = None) -> int:
             loop_threshold=args.loop_threshold,
             results_dir=results_dir,
             dry_run=args.dry_run,
+            output_path=Path(args.output) if args.output else None,
         )
 
     return 0

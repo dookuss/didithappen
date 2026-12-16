@@ -104,6 +104,11 @@ def _safe_json_loads(raw: str) -> Any | None:
             return None
 
 
+_SINGLE_TOOL_BASH_ALIASES = frozenset(
+    {"execute", "shell", "sh", "run", "cmd", "command", "terminal", "bash_exec", "run_command", "run_bash"}
+)
+
+
 def _coerce_tool_call_obj(
     obj: Any,
     idx: int,
@@ -116,8 +121,6 @@ def _coerce_tool_call_obj(
     if not isinstance(name, str) or not name.strip():
         return None
     name = name.strip()
-    if allowed_tools is not None and name not in allowed_tools:
-        return None
 
     args = obj.get("arguments")
     if args is None:
@@ -132,6 +135,21 @@ def _coerce_tool_call_obj(
         args = parsed if isinstance(parsed, dict) else {"raw": args}
     if not isinstance(args, dict):
         args = {}
+
+    if allowed_tools is not None and name not in allowed_tools:
+        # In pure 1-tool `bash` mode, small 3B-7B models occasionally put a shell verb or alias
+        # (`Execute`, `shell`, `cat`, `grep`, etc.) in `name` while supplying a valid
+        # `{"command": "..."}` payload. Normalize cleanly to `bash` (excluding legacy `expand`).
+        if (
+            len(allowed_tools) == 1
+            and "bash" in allowed_tools
+            and name.lower() != "expand"
+            and isinstance(args.get("command"), str)
+            and args["command"].strip()
+        ):
+            name = "bash"
+        else:
+            return None
 
     return ToolCall(
         id=str(obj.get("id") or f"tc_{parse_mode}_{idx}"),
@@ -408,6 +426,14 @@ class OpenAICompatibleClient:
             else:
                 args_dict = {}
             if fname:
+                if (
+                    allowed_tool_names == ["bash"]
+                    and fname != "bash"
+                    and fname.lower() != "expand"
+                    and isinstance(args_dict.get("command"), str)
+                    and args_dict["command"].strip()
+                ):
+                    fname = "bash"
                 parsed_calls.append(
                     ToolCall(
                         id=str(tc.get("id") or f"tc_native_{idx}"),

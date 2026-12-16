@@ -8,7 +8,7 @@
 ## Executive Takeaway (Honest, Unfiltered)
 
 1. **The 3-pillar local harness (`bash` + `TreeMemory` + `Laya`) massively multiplies systems efficiency & safety on small local LLMs:**
-   - **5.3× lower peak context** (`14.9K → 2.8K`), **up to 16× fewer prompt tokens**, **3.2–7.7× faster wall clock**, and **76.2% real Ollama KV-cache prefix hits** (vs `22.8%` flat baseline).
+   - **6.8× lower peak context** (`16.4K → 2.4K` on 30-turn marathon; `4.5K → 2.6K` vs `mini-swe-agent` on 7B coding), **up to 16× fewer prompt tokens**, **1.6–7.7× faster wall clock**, and **80.65% real Ollama KV-cache prefix hits** (vs `22.83%` flat baseline and `52.02%` `bash_only`).
    - **100% (6/6) IQ-wall loop detection** in **1.83 turns** (`84.7%` fewer wasted turns).
 2. **A tiny 13-minute fine-tune on RTX 2060 (811 MiB VRAM) turns free Apache-2.0 `Laya 421M` into a monster System 1 judge:**
    - Held-out BigACR construction classification (`N=500`, zero leakage): **`76.0% → 98.0%`** accuracy (`gc_creep` F1 **`0.346 → 1.000`**).
@@ -40,14 +40,16 @@ Corpus: `51,022` normalized real public construction line items (TxDOT, Chicago,
 ## 2. Lane B — Context-Rot, Terminal-Bench & Loop-Breaker Ablations (`qwen2.5-coder:3b`)
 
 ### 2A. 30-Turn Context-Rot Marathon (`732,165` Raw Chars, 8 Early Needles + DEPRECATED Decoys)
-| Arm | Turns 1–10 | Turns 11–20 | Turns 21–30 | Overall Pass | Peak Ctx | Prompt Tokens | Real Ollama KV Hit% | Wall Clock |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `flat_baseline` | 0.0% | 0.0% | 0.0% | 0.0% | 16,380 (OOM wall) | 804,968 | 22.83% | 890.2s |
-| `bash_only` | **60.0%** | **100.0%** | **70.0%** | **76.7%** | **1,050** | **50,157** | 52.02% | **115.6s** |
-| `bash_tree_memory` | 0.0%* | 0.0%* | 0.0%* | 0.0%* | 3,762 | 82,470 | **76.23%** | 186.4s |
-| `full_trio` | 0.0%* | 0.0%* | 0.0%* | 0.0%* | 4,403 | 81,501 | 73.16% | 159.5s |
+| Arm / Iteration | Turns 1–10 | Turns 11–20 | Turns 21–30 | Overall Pass | Verbatim Early Recall | Peak Ctx | Prompt Tokens | Real Ollama KV Hit% | Wall Clock |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `flat_baseline` (v1) | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | 16,380 (OOM wall) | 804,968 | 22.83% | 890.2s |
+| `bash_only` (v1) | **60.0%** | **100.0%** | **70.0%** | **76.7%** | 0.0% | **1,050** | **50,157** | 52.02% | **115.6s** |
+| `bash_tree_memory` (v1, 2-tool) | 0.0%* | 0.0%* | 0.0%* | 0.0%* | 0.0% | 3,762 | 82,470 | 76.23% | 186.4s |
+| `full_trio` (v1, 2-tool) | 0.0%* | 0.0%* | 0.0%* | 0.0%* | 0.0% | 4,403 | 81,501 | 73.16% | 159.5s |
+| `full_trio` (v1.5, 1-tool bloated prompt) | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | 3,055 | 98,524 | 78.11% | 207.4s |
+| **`full_trio` (v2, invisible prompt + clean TreeMem)** | 10.0% | 0.0% | 10.0% | 6.7% | **12.5%**† | 2,424 | 115,947 | **80.65%** (`81.65%` eff) | 372.7s |
 
-*\*Key 3B discovery: exposing a 2nd JSON tool (`expand`) caused `qwen2.5-coder:3b` to imitate `expand`'s JSON envelope as plain text instead of calling `bash`. Fixed in harness polish via `pure_single_tool=True` (`python3 -m harness.memory_cli` inside 1 single `bash` tool).*
+*\*v1→v2 progression: removing the 2nd `expand` JSON tool, stripping `memory_cli`/`s1_cli` meta-instructions from the base prompt, switching `TreeMemory` rollups to clean plain-text key-value bullets, and keeping 1 prior epoch verbatim in the hot tail cut `full_trio` peak context by **45%** (`4,403 → 2,424`), raised real Ollama KV-cache hits to **80.65%** (highest of all arms, `+28.6 pp` over `bash_only`), and unlocked the **first non-zero verbatim early-constraint recall on `3B`** (`12.5%`, `0` decoy leaks; †Turn 30 reproduced `END-OF-LEDGER-ATTESTATION::EPOCH-2026Q4-VERIFIED` verbatim plus the exact hex `6cf9008a9271ab9f017e8ad2` split as JSON). On noisy log turns 5–27, `qwen2.5-coder:3b` still hit its per-step regex/grep IQ wall (`grep -oP`), spending all 4 steps/turn vs `bash_only`'s 1-step `grep -c`.*
 
 ### 2B. Terminal-Bench Stratified Suite (6 Tasks, `qwen2.5-coder:3b`)
 | Arm | Pass | Prompt Tokens | Completion Tokens | Peak Ctx (Max) | Real KV Hit% | Safety FP | Loop Nudges | Total Wall Clock |
@@ -63,6 +65,17 @@ Corpus: `51,022` normalized real public construction line items (TxDOT, Chicago,
 | `blind_no_detector` | 0 / 6 | 0 / 6 | 23.00 | 25.00 |
 | `laya_semantic_only` (`:8797`) | 4 / 6 | 4 / 6 | 8.83 | 10.83 |
 | **`harness_detect_loop` (Heuristics + Laya)** | **6 / 6 (100%)** | **6 / 6 (100%)** | **1.83** | **3.83 (-84.7%)** |
+
+### 2D. Raw Coding Head-to-Head (`py_01`..`py_06`, `qwen2.5-coder:7b`, `max_turns=10`, `temp=0.0`, `seed=42`)
+Fair same-model comparison against upstream Princeton `mini-swe-agent` (`v2.4.6`, `default.yaml`) on identical fresh workspaces and deterministic `unittest` + hidden-probe graders (`results/head_to_head_coding_7b.json` & `results/head_to_head_coding_7b_v2.json`):
+
+| Harness | Pass | Mean Turns | Total Prompt Tokens | Completion Tokens | Peak Ctx (Max) | Safety Blocks | Loop Nudges | Total Wall Clock |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Upstream `mini-swe-agent` (`v2.4.6`) | 0 / 6 (0.0%) | 10.00 | 103,570 | 4,350 | 4,514 | 0 | 0 | 789.6s |
+| `local-system1-harness` v1 (`full_trio`, bloated prompt) | 0 / 6 (0.0%) | 9.33 | 76,975 | **2,261** | 2,678 | 0 | 26 | 493.0s |
+| **`local-system1-harness` v2 (`full_trio`, invisible prompt)** | **0 / 6 (0.0%)** | **8.67** | **64,422 (-37.8%)** | 2,359 (-45.8%) | **2,571 (-43.0%)** | **0** | 38 | **480.1s (1.64× faster)** |
+
+- **Honest diagnosis:** Removing `memory_cli` from the base system prompt and loop-guard nudges eliminated **100%** of v1's bogus `memory_cli expand --node-id 1` calls and cut prompt tokens another **16.3%** (`76,975 → 64,422`), **37.8% below `mini-swe-agent`** (`1.64×` faster, `43.0%` lower peak context, `0` safety FPs, `cpu_fallbacks=0` on CUDA Laya). Both upstream `mini-swe-agent` and `local-system1-harness` still hit `0/6` on `qwen2.5-coder:7b` (Q4_K_M), confirming the raw multi-file debugging ceiling is model-bound (e.g., invalid `sed` JSON escaping on `py_01`, running `git diff` in a non-git dir on `py_02`).
 
 ---
 

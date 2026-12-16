@@ -596,6 +596,7 @@ def run_single_arm(
         s1_backend="laya",
         safety_threshold=0.72,
         loop_threshold=0.78,
+        enable_s1_prompt_hint=True,
         system_prompt_extra=SHARED_TOOL_FORMAT_HINT,
     )
 

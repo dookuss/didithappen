@@ -38,19 +38,62 @@ _RE_MONEY_OR_NUM = re.compile(
 )
 _RE_BLOB_ID = re.compile(r"\bblob_[0-9a-fA-F]{4,16}\b")
 _RE_CLAUSE_OR_PAGE = re.compile(
-    r"(?i)\b(?:Article\s+\d+|Section\s+\d+(?:\.\d+)*|\d{1,2}\.\d{1,2}(?:\.\d{1,2}){0,2}|"
-    r"page\s+\d+|p\.\s*\d+)\b"
+    r"(?:(?i:\b(?:Article|Section|Clause)\s+\d+(?:\.\d+)*\b)|"
+    r"\b[1-9]\d?\.\d{1,2}\.\d{1,2}\b|"
+    r"(?i:\b(?:page|p\.)\s*\d+\b))"
 )
 _RE_PATH_OR_SQL = re.compile(
     r"(?:(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,8}|"
-    r"\b(?:SELECT|FROM|JOIN|TABLE)\s+[A-Za-z_][A-Za-z0-9_]*)",
+    r"\b(?:SELECT|FROM|JOIN|TABLE)\s+[A-Za-z_][A-Za-z0-9_]*)"
+)
+_RE_UPPER_KV = re.compile(
+    r"\b[A-Z][A-Z0-9_]{2,}=(?:\[[^\]]{1,80}\]|\"[^\"]{1,80}\"|'[^']{1,80}'|[^\s,;)`\"']{1,80})"
+)
+_RE_LOWER_KV = re.compile(
+    r"\b(?:anomaly_code|listen_port|token_format|checksum|header|footer|backoff|forbidden)[a-z0-9_]*="
+    r"(?:\[[^\]]{1,80}\]|\"[^\"]{1,80}\"|'[^']{1,80}'|[^\s,;)`\"']{1,80})",
     re.IGNORECASE,
 )
+_RE_HASH_DIGEST = re.compile(r"\b(?:sha256|sha512|sha1|md5):[0-9a-fA-F]{8,64}\b", re.IGNORECASE)
+_RE_HEADER_KV = re.compile(
+    r"(?m)^\s*(?:[-*0-9.)\s]*`?)([A-Z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+:\s*[^\n`\"]{2,80})"
+)
+_RE_COLON_KV = re.compile(
+    r"(?m)^\s*[-*]?\s*([a-z][a-z0-9_]{2,30}:\s*[^\s\n`\"']{1,64})\s*$"
+)
+_RE_DELIM_ID = re.compile(r"\b[A-Z][A-Z0-9_-]{2,}::[A-Z0-9_-]{3,}\b")
+_RE_REGEX_SPEC = re.compile(
+    r"\b[A-Z]{2,}[A-Z0-9_]*\[[^\]]{1,30}\](?:\{\d+(?:,\d*)?\})?[A-Za-z0-9_-]*"
+)
+_RE_CODE_ID = re.compile(r"\b[A-Z]{3,}-[A-Z0-9]{2,}-[0-9]{2,}(?:-[A-Z0-9]+)*\b")
+_RE_SQL_COL_CONSTRAINT = re.compile(
+    r"\b[a-z_][a-z0-9_]*\s+(?:INTEGER|TEXT|REAL|BLOB|NUMERIC|VARCHAR(?:\(\d+\))?)\s+"
+    r"(?:NOT\s+NULL|PRIMARY\s+KEY|UNIQUE|CHECK\s*\([^)]+\))"
+    r"(?:\s+(?:NOT\s+NULL|PRIMARY\s+KEY|UNIQUE|CHECK\s*\([^)]+\)))*"
+)
+_RE_BACKTICK_LITERAL = re.compile(r"`([^`\n]{6,100})`")
 _RE_ARTICLE_HEADING = re.compile(
     r"(?m)^\s*(Article\s+(\d+)\.?\s+[^\n.]{3,90}?)(?:\.{3,}\s*\d+|\s*$)"
 )
 _RE_SECTION_HEADING = re.compile(
     r"(?m)^\s*(\d{1,2}\.\d{1,2}(?:\.\d{1,2})?)\s+([A-Z][^\n]{2,80}?)(?:\.|\s*$)"
+)
+_SHELL_PREFIXES = (
+    "python",
+    "bash",
+    "sh ",
+    "cat ",
+    "grep ",
+    "rg ",
+    "awk ",
+    "sed ",
+    "ls ",
+    "cd ",
+    "find ",
+    "wc ",
+    "head ",
+    "tail ",
+    "sqlite3 ",
 )
 
 
@@ -68,13 +111,95 @@ def _dedupe_preserve(items: list[str], limit: int) -> list[str]:
     return out
 
 
+def _is_meta_or_deprecated_line(line: str) -> bool:
+    low = line.lower()
+    if (
+        "deprecated" in low
+        or "do not use" in low
+        or "loop detected:" in low
+        or "[system-1" in low
+        or '"name": "bash"' in low
+        or '"tool": "bash"' in low
+    ):
+        return True
+    return False
+
+
+def _clean_leaf_text(role: str, content: str, tool_name: str | None = None) -> str:
+    """Produce a clean, plain-text fact line without JSON tool envelopes or shell prefixes."""
+    raw = (content or "").strip()
+    if not raw:
+        return ""
+
+    # Skip pure JSON tool-call envelopes in summaries (the tool output & final answer carry the facts)
+    if role == "assistant":
+        stripped = raw
+        if stripped.startswith("```"):
+            inner = re.sub(r"^```[a-zA-Z0-9_-]*\s*|\s*```$", "", stripped, flags=re.DOTALL).strip()
+        else:
+            inner = stripped
+        if inner.startswith(("{", "[")):
+            try:
+                parsed = json.loads(inner)
+                objs = parsed if isinstance(parsed, list) else [parsed]
+                if objs and all(isinstance(o, dict) and (o.get("tool") or o.get("name")) for o in objs):
+                    return ""
+            except Exception:
+                pass
+        return _compact_line(raw, 160)
+
+    if role == "tool":
+        lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+        body_lines = lines[1:] if (lines and lines[0].startswith("[exit_code=")) else lines
+        useful = [
+            ln for ln in body_lines
+            if not ln.startswith("[stderr]") and not _is_meta_or_deprecated_line(ln)
+        ]
+        if not useful:
+            return ""
+        return _compact_line(" | ".join(useful[:2]), 150)
+
+    if role == "user":
+        if raw.startswith("Loop detected:") or raw.startswith("[SYSTEM-1"):
+            return ""
+        return _compact_line(raw, 140)
+
+    return _compact_line(raw, 140)
+
+
 def extract_deterministic_facts(text: str, extra_blobs: list[str] | None = None) -> dict[str, list[str]]:
-    """Deterministically extract exact numbers, citations, paths/tables, and blob IDs."""
+    """Deterministically extract exact key-values, numbers, citations, paths/tables, and blob IDs."""
     blobs = list(extra_blobs or []) + _RE_BLOB_ID.findall(text)
     nums = _RE_MONEY_OR_NUM.findall(text)
     clauses = _RE_CLAUSE_OR_PAGE.findall(text)
     paths_sql = _RE_PATH_OR_SQL.findall(text)
+
+    # Filter out deprecated/meta lines before extracting canonical key-value specs
+    clean_lines = [ln for ln in (text or "").splitlines() if not _is_meta_or_deprecated_line(ln)]
+    clean_text = "\n".join(clean_lines)
+
+    kvs: list[str] = []
+    kvs.extend(_RE_UPPER_KV.findall(clean_text))
+    kvs.extend(_RE_LOWER_KV.findall(clean_text))
+    kvs.extend(_RE_HASH_DIGEST.findall(clean_text))
+    kvs.extend(m.strip().rstrip("`") for m in _RE_HEADER_KV.findall(clean_text))
+    kvs.extend(_RE_DELIM_ID.findall(clean_text))
+    kvs.extend(_RE_REGEX_SPEC.findall(clean_text))
+    kvs.extend(_RE_CODE_ID.findall(clean_text))
+    kvs.extend(_RE_SQL_COL_CONSTRAINT.findall(clean_text))
+    kvs.extend(_RE_COLON_KV.findall(clean_text))
+    for bt in _RE_BACKTICK_LITERAL.findall(clean_text):
+        val = bt.strip()
+        low = val.lower()
+        if any(low.startswith(p) for p in _SHELL_PREFIXES):
+            continue
+        if "/" in val and val.rsplit(".", 1)[-1].lower() in ("md", "sql", "txt", "log", "py", "json", "csv"):
+            continue
+        if any(ch in val for ch in ("=", ":", "::", "[", "{", "_")):
+            kvs.append(val)
+
     return {
+        "key_values": _dedupe_preserve(kvs, 24),
         "blob_ids": _dedupe_preserve(blobs, 16),
         "numbers": _dedupe_preserve(nums, 20),
         "citations": _dedupe_preserve(clauses, 16),
@@ -350,8 +475,8 @@ class TreeMemory:
         # Create level=0 immutable leaf node for this turn
         facts = extract_deterministic_facts(content, extra_blobs=[blob_id] if blob_id else None)
         leaf_id = f"L0_t{turn_id}"
-        prefix = f"[{role}" + (f":{tool_name}" if tool_name else "") + f" t={turn_id}]"
-        summary = f"{prefix} {_compact_line(content, 200)}"
+        summary = _clean_leaf_text(role=role, content=content, tool_name=tool_name)
+        facts["highlights"] = [summary] if summary else []
         self.conn.execute(
             """
             INSERT INTO tree_nodes (
@@ -382,39 +507,52 @@ class TreeMemory:
         end_turn: int,
         children: list[sqlite3.Row],
     ) -> tuple[str, dict[str, list[str]], list[str]]:
-        """Deterministic extractive rollup: zero hallucinated prose."""
+        """Deterministic extractive rollup: compact plain-text bullet facts with zero JSON envelopes."""
+        all_kvs: list[str] = []
         all_blobs: list[str] = []
         all_nums: list[str] = []
         all_cites: list[str] = []
         all_refs: list[str] = []
-        highlights: list[str] = []
+        all_highlights: list[str] = []
 
         for ch in children:
             facts = json.loads(ch["facts_json"] or "{}")
+            all_kvs.extend(facts.get("key_values") or [])
             all_blobs.extend(facts.get("blob_ids") or [])
             all_nums.extend(facts.get("numbers") or [])
             all_cites.extend(facts.get("citations") or [])
             all_refs.extend(facts.get("refs") or [])
-            highlights.append(_compact_line(ch["summary"], 110))
+            ch_hl = facts.get("highlights") or []
+            if ch_hl:
+                all_highlights.extend(ch_hl)
+            elif ch["summary"]:
+                all_highlights.append(_compact_line(ch["summary"], 140))
+
+        # Keep concise non-redundant plain-text highlights
+        clean_hl = _dedupe_preserve([h for h in all_highlights if h], limit=3)
 
         merged_facts = {
+            "key_values": _dedupe_preserve(all_kvs, 32),
             "blob_ids": _dedupe_preserve(all_blobs, 20),
             "numbers": _dedupe_preserve(all_nums, 20),
             "citations": _dedupe_preserve(all_cites, 16),
             "refs": _dedupe_preserve(all_refs, 12),
+            "highlights": clean_hl,
         }
 
-        parts = [f"L{level} Rollup (turns {start_turn}..{end_turn}, children={len(children)}):"]
-        for h in highlights[: self.branch_factor]:
-            parts.append(f"  - {h}")
+        parts = [f"Turns {start_turn}-{end_turn}:"]
+        if merged_facts["key_values"]:
+            parts.append("- Key facts: " + "; ".join(merged_facts["key_values"][:24]))
+        for h in clean_hl:
+            parts.append(f"- {_compact_line(h, 150)}")
         if merged_facts["numbers"]:
-            parts.append("  Exact figures: " + ", ".join(merged_facts["numbers"][:10]))
+            parts.append("- Figures: " + ", ".join(merged_facts["numbers"][:10]))
         if merged_facts["citations"]:
-            parts.append("  Citations: " + ", ".join(merged_facts["citations"][:8]))
+            parts.append("- Citations: " + ", ".join(merged_facts["citations"][:8]))
         if merged_facts["refs"]:
-            parts.append("  Files/SQL: " + ", ".join(merged_facts["refs"][:6]))
+            parts.append("- Files/SQL: " + ", ".join(merged_facts["refs"][:6]))
         if merged_facts["blob_ids"]:
-            parts.append("  Blobs (expandable): " + ", ".join(merged_facts["blob_ids"][:8]))
+            parts.append("- Blobs: " + ", ".join(merged_facts["blob_ids"][:8]))
 
         summary = "\n".join(parts)
         return summary, merged_facts, merged_facts["blob_ids"]
@@ -531,52 +669,48 @@ class TreeMemory:
         ).fetchall()
         return [dict(r) for r in rows]
 
-    def get_hot_tail_turns(self) -> list[dict[str, Any]]:
-        """Return turns in the current active epoch (growing append-only hot tail)."""
+    def get_hot_tail_turns(self, keep_prev_epochs: int = 0) -> list[dict[str, Any]]:
+        """Return turns in the current active epoch (and optionally `keep_prev_epochs` prior epochs)."""
+        min_epoch = max(0, self._current_epoch - max(0, int(keep_prev_epochs)))
         rows = self.conn.execute(
             """
             SELECT * FROM turns
-            WHERE epoch_id = ?
+            WHERE epoch_id >= ?
             ORDER BY turn_id ASC
             """,
-            (self._current_epoch,),
+            (min_epoch,),
         ).fetchall()
         return [dict(r) for r in rows]
 
     def render_pinned_messages(self, single_tool_cli: bool = False) -> list[dict[str, str]]:
         """Render epoch-pinned O(log N) memory + growing hot tail as chat messages.
 
-        Within an epoch (B turns), the rolled-up frontier stays byte-identical and
-        hot-tail turns only append at the end, yielding 100% prefix match for B-1/B turns.
+        Within an epoch (B turns), the rolled-up frontier and the immediately preceding
+        completed epoch stay byte-identical while the active epoch only appends, keeping
+        4..8 verbatim recent messages live so small models retain immediate file/tool context
+        while preserving high KV-cache prefix hits.
         """
         messages: list[dict[str, str]] = []
-        frontier = self.get_frontier_nodes()
+        # Keep the immediately preceding completed epoch verbatim in the hot tail so a model
+        # never wakes up with 0 recent messages right after an epoch boundary.
+        min_hot_epoch = max(0, self._current_epoch - 1)
+        frontier = [
+            n
+            for n in self.get_frontier_nodes()
+            if not (int(n["level"]) == 1 and int(n["epoch_id"]) >= min_hot_epoch)
+        ]
         if frontier:
-            blocks = [
-                f"[{node['node_id']}] {node['summary']}"
-                for node in frontier
-            ]
-            if single_tool_cli:
-                header = (
-                    "=== LOSSLESS TREE MEMORY (O(log N) Frozen Frontier; run "
-                    "`python3 -m harness.memory_cli expand --node-id <id>` or "
-                    "`--blob-id <id>` inside bash for exact verbatim data) ===\n"
-                )
-            else:
-                header = (
-                    "=== LOSSLESS TREE MEMORY (O(log N) Frozen Frontier; use "
-                    "expand(node_id=...) or expand(blob_id=...) for exact verbatim data) ===\n"
-                )
-            tree_msg = header + "\n\n".join(blocks)
+            blocks = [node["summary"] for node in frontier]
+            tree_msg = "Notes from earlier turns:\n" + "\n\n".join(blocks)
             messages.append({"role": "user", "content": tree_msg})
 
-        for t in self.get_hot_tail_turns():
+        for t in self.get_hot_tail_turns(keep_prev_epochs=1):
             role = t["role"]
             content = t["content"]
             if role not in ("user", "assistant", "system"):
                 # Normalize tool observations into deterministic user blocks for universal OpenAI compatibility
                 tool_label = t["tool_name"] or role
-                content = f"[TOOL_RESULT:{tool_label} turn={t['turn_id']}]\n{content}"
+                content = f"[TOOL_RESULT:{tool_label}]\n{content}"
                 role = "user"
             messages.append({"role": role, "content": content})
         return messages

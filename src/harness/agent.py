@@ -517,6 +517,7 @@ class HarnessConfig:
     safety_threshold: float = 0.72
     loop_threshold: float = 0.78
     pure_single_tool: bool = True
+    enable_s1_prompt_hint: bool = False
     system_prompt_extra: str = ""
 
     def __post_init__(self) -> None:
@@ -548,88 +549,74 @@ class RunResult:
 
 
 def _build_system_prompt(config: HarnessConfig, has_contract_index: bool) -> str:
-    base = (
-        "You are a precise, evidence-driven analytical agent working inside a local workspace.\n"
-        "Always verify facts, exact dollar figures, counts, and contract page citations directly "
-        "from data before answering. Never fabricate numbers or citations.\n"
-        "When you have completed the task, respond directly with your final answer (no tool calls)."
-    )
     if config.arm == ARM_0_FLAT_BASELINE:
-        extra = (
-            "\nYou have 25 specialized JSON tools available. Choose the appropriate tool(s) "
-            "to inspect files, query SQLite tables, or check contract clauses."
+        prompt = (
+            "You are a precise, evidence-driven analytical agent working inside a local workspace.\n"
+            "Always verify facts, exact figures, and citations directly from data before answering.\n"
+            "You have 25 specialized JSON tools available. Choose the appropriate tool(s) "
+            "to inspect files, query SQLite tables, or check contract clauses.\n"
+            "When you have completed the task, respond directly with your final answer (no tool calls)."
         )
-    elif config.arm == ARM_1_BASH_ONLY:
-        extra = (
-            "\nYou have ONE tool: `bash`. Write short, self-contained shell/Python/sqlite3 commands "
-            "to inspect files, query SQLite databases, and compute exact answers."
+    elif config.arm == ARM_1_BASH_ONLY or config.pure_single_tool:
+        # Invisible-harness minimal prompt: identical crisp prompt as `bash_only` across
+        # bash_only, bash_tree_memory, full_trio, and hybrid_escalation in pure_single_tool mode.
+        prompt = (
+            "You are a precise, evidence-driven analytical agent working inside a local workspace.\n"
+            "Always verify facts, exact figures, and counts directly from data before answering. "
+            "Never fabricate numbers or citations.\n"
+            "When you have completed the task, respond directly with your final answer (no tool calls).\n"
+            "You have ONE tool: `bash`. Write short, self-contained shell/Python/sqlite3 commands "
+            "to inspect files, edit code/data when needed, and compute exact answers."
         )
-    elif config.arm == ARM_2_BASH_TREE_MEMORY:
-        if config.pure_single_tool:
-            extra = (
-                "\nYou have ONE tool: `bash` (sandboxed Code Mode) backed by Lossless Tree Memory.\n"
-                "- Large bash outputs are stored verbatim in `tool_blobs` with a `blob_id`. "
-                "Inspect exact lines inside `bash` via:\n"
-                "    python3 -m harness.memory_cli expand --blob-id <blob_id> --start-line 1 --max-lines 80\n"
-                "- Older turns are rolled up into deterministic O(log N) Tree Memory nodes (`node_id`). "
-                "Expand any node verbatim inside `bash` via:\n"
-                "    python3 -m harness.memory_cli expand --node-id <node_id>"
+        if has_contract_index and config.arm in (
+            ARM_2_BASH_TREE_MEMORY,
+            ARM_3_FULL_TRIO,
+            ARM_4_HYBRID_ESCALATION,
+        ):
+            s1_flag = (
+                " --s1-rerank"
+                if config.arm in (ARM_3_FULL_TRIO, ARM_4_HYBRID_ESCALATION)
+                else ""
             )
-            if has_contract_index:
-                extra += (
-                    "\n- The contract PDF is indexed by 1-indexed page! Query it inside `bash` via:\n"
-                    "    python3 -m harness.memory_cli toc\n"
-                    "    python3 -m harness.memory_cli search-contract --query \"...\"\n"
-                    "    python3 -m harness.memory_cli read-page --page <N>"
-                )
-        else:
-            extra = (
-                "\nYou have `bash` (sandboxed Code Mode) plus `expand` for lossless retrieval.\n"
-                "- Large bash outputs are stored verbatim in `tool_blobs` with a `blob_id`. "
-                "Use `expand(blob_id=..., start_line=..., max_lines=...)` whenever you need exact lines.\n"
-                "- Older turns are rolled up into deterministic O(log N) Tree Memory nodes (`node_id`). "
-                "Use `expand(node_id=...)` to inspect verbatim history."
+            prompt += (
+                "\nAn indexed 1-indexed contract PDF is available inside `bash` via:\n"
+                "  python3 -m harness.memory_cli toc\n"
+                f"  python3 -m harness.memory_cli search-contract --query \"...\"{s1_flag}\n"
+                "  python3 -m harness.memory_cli read-page --page <N>"
             )
-            if has_contract_index:
-                extra += (
-                    "\n- The contract PDF is indexed by 1-indexed page! Use `expand(toc=true)`, "
-                    "`expand(contract_query=\"...\")`, and `expand(page_num=N)` to cite exact pages verbatim."
-                )
+        if config.enable_s1_prompt_hint and config.arm in (
+            ARM_3_FULL_TRIO,
+            ARM_4_HYBRID_ESCALATION,
+        ):
+            prompt += (
+                "\nFor bulk semantic scoring across many rows in SQLite, call local CUDA System 1 inside `bash`:\n"
+                "  python3 -m harness.s1_cli noul --statement \"...\" --db <db> --table <t> --id-col rowid --text-col <col> --out-col s1_prob\n"
+                "or in Python: `import s1_helper; probs = s1_helper.noul(items, statement)`."
+            )
     else:
-        # Arm 3 (full_trio) and Arm 4 (hybrid_escalation)
-        if config.pure_single_tool:
-            extra = (
-                "\nYou are running in Full 3-Pillar Pure 1-Tool Mode: ONE tool `bash` + Lossless Tree Memory CLI "
-                "+ Local CUDA System 1 (Laya).\n"
-                "- Use `bash` for SQL/Python/shell data analysis. Large outputs are stored losslessly in `tool_blobs`.\n"
-                "- For verbatim blob/node retrieval and indexed 1-indexed contract search inside `bash`, run:\n"
-                "    python3 -m harness.memory_cli expand --blob-id <blob_id> --start-line 1 --max-lines 80\n"
-                "    python3 -m harness.memory_cli expand --node-id <node_id>\n"
-                "    python3 -m harness.memory_cli toc\n"
-                "    python3 -m harness.memory_cli search-contract --query \"...\" --s1-rerank\n"
-                "    python3 -m harness.memory_cli read-page --page <N>\n"
-                "- For bulk semantic classification/scoring across thousands of rows in SQLite, call local CUDA Laya "
-                "directly from bash using:\n"
-                "    python3 -m harness.s1_cli noul --statement \"...\" --db <db> --table <t> --id-col rowid --text-col <col> --out-col s1_prob\n"
-                "  or in Python: `import s1_helper; probs = s1_helper.noul(items, statement)`.\n"
-                "- Every bash command is checked by the System 1 safety gate; keep commands strictly scoped to the workspace."
+        # Legacy 2-tool mode (pure_single_tool=False): bash + expand
+        prompt = (
+            "You are a precise, evidence-driven agent working inside a local workspace.\n"
+            "You have `bash` and `expand` (for lossless retrieval of offloaded `blob_id` outputs or history `node_id`s).\n"
+            "Verify exact results directly before answering; when finished, respond directly without tool calls."
+        )
+        if has_contract_index:
+            prompt += (
+                "\nAn indexed 1-indexed contract PDF is available via `expand(toc=true)`, "
+                "`expand(contract_query=\"...\")`, and `expand(page_num=N)`."
             )
-        else:
-            extra = (
-                "\nYou are running in Full 3-Pillar Mode: sandboxed `bash` + Lossless Tree Memory (`expand`) "
-                "+ Local CUDA System 1 (Laya).\n"
-                "- Use `bash` for SQL/Python/shell data analysis. Large outputs are stored losslessly in `tool_blobs`.\n"
-                "- Use `expand(blob_id=...|node_id=...|page_num=...|contract_query=...|toc=true)` for exact verbatim "
-                "retrieval and System 1-ranked contract search.\n"
-                "- For bulk semantic classification/scoring across thousands of rows in SQLite, call local CUDA Laya "
-                "directly from bash using:\n"
-                "    python3 -m harness.s1_cli noul --statement \"...\" --db <db> --table <t> --id-col rowid --text-col <col> --out-col s1_prob\n"
-                "  or in Python: `import s1_helper; probs = s1_helper.noul(items, statement)`.\n"
-                "- Every bash command is checked by the System 1 safety gate; keep commands strictly scoped to the workspace."
+        if config.enable_s1_prompt_hint and config.arm in (
+            ARM_3_FULL_TRIO,
+            ARM_4_HYBRID_ESCALATION,
+        ):
+            prompt += (
+                "\nFor bulk semantic scoring across many rows in SQLite, call local CUDA System 1 inside `bash`:\n"
+                "  python3 -m harness.s1_cli noul --statement \"...\" --db <db> --table <t> --id-col rowid --text-col <col> --out-col s1_prob\n"
+                "or in Python: `import s1_helper; probs = s1_helper.noul(items, statement)`."
             )
     if config.system_prompt_extra:
-        extra += "\n" + config.system_prompt_extra
-    return base + extra
+        prompt += "\n" + config.system_prompt_extra
+    return prompt
 
 
 # ---------------------------------------------------------------------------
@@ -1226,14 +1213,9 @@ class HarnessAgent:
                 )
                 if lv.is_loop:
                     loop_nudges += 1
-                    expand_hint = (
-                        "run `python3 -m harness.memory_cli ...`"
-                        if self.config.pure_single_tool
-                        else "use `expand`"
-                    )
                     nudge = (
-                        f"[SYSTEM-1 LOOP GUARD] {lv.reason}. "
-                        f"Change strategy now: inspect a different table/page, {expand_hint}, or summarize verified findings."
+                        "Loop detected: you repeated a similar/failing command. "
+                        "Inspect the actual file/error and try a meaningfully different bash command (or finish if done)."
                     )
                     self.memory.add_turn("user", nudge)
         else:

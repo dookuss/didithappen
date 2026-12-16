@@ -8,8 +8,10 @@ data/laya_splits/
 hf_export/*/model.safetensors
 hf_export/*/adapter/*.safetensors
 results/bigacr_runs/
+results/run_state/
 *.sqlite
 *.db
 *.db-wal
 *.db-shm
 .venv/
+.venv-bench/
