@@ -1,0 +1,176 @@
+{
+  "generated_at_utc": "2026-12-16T01:00:15.164700+00:00",
+  "runtime": {
+    "engine": "ollama",
+    "version": "0.40.22",
+    "install_mode": "zero-sudo user-space tarball (~/.local)",
+    "binary_path": "/home/dookus/.local/bin/ollama",
+    "lib_dir": "/home/dookus/.local/lib/ollama",
+    "models_dir": "/home/dookus/.ollama/models",
+    "daemon_manager": "systemd --user (transient unit ollama-local.service via systemd-run)",
+    "service_unit": "ollama-local.service",
+    "base_url": "http://127.0.0.1:11434",
+    "openai_chat_completions_url": "http://127.0.0.1:11434/v1/chat/completions",
+    "openai_base_url": "http://127.0.0.1:11434/v1",
+    "native_chat_url": "http://127.0.0.1:11434/api/chat",
+    "env_config": {
+      "OLLAMA_HOST": "127.0.0.1:11434",
+      "OLLAMA_MAX_LOADED_MODELS": 1,
+      "OLLAMA_NUM_PARALLEL": 1,
+      "OLLAMA_FLASH_ATTENTION": 1,
+      "OLLAMA_KV_CACHE_TYPE": "q8_0",
+      "OLLAMA_CONTEXT_LENGTH": 16384,
+      "LLAMA_ARG_FIT_TARGET": 512,
+      "OLLAMA_KEEP_ALIVE": "10m"
+    }
+  },
+  "hardware": {
+    "gpu": "NVIDIA GeForce RTX 2060",
+    "driver_version": "580.178.04",
+    "cuda_backend": "CUDA 13 (compute 7.5)",
+    "vram_total_mib": 6144,
+    "vram_used_mib_with_3b_and_laya": 5419,
+    "vram_free_mib_with_3b_and_laya": 494,
+    "compute_processes_snapshot": [
+      {
+        "pid": 1121,
+        "process": "/home/dookus/.local/share/laya-service/.venv/bin/python",
+        "vram_mib": 2624
+      },
+      {
+        "pid": 6579,
+        "process": "/opt/Antigravity/antigravity",
+        "vram_mib": 197
+      },
+      {
+        "pid": 284443,
+        "process": "/home/dookus/.local/lib/ollama/llama-server",
+        "vram_mib": 1342
+      }
+    ]
+  },
+  "default_model": "qwen2.5-coder:3b",
+  "models_available": [
+    {
+      "name": "qwen2.5-coder:7b",
+      "size_bytes": 4683087561,
+      "size_gb": 4.68,
+      "parameter_size": "7.6B",
+      "quantization_level": "Q4_K_M",
+      "family": "qwen2",
+      "digest": "dae161e27b0e90dd185"
+    },
+    {
+      "name": "qwen2.5-coder:3b",
+      "size_bytes": 1929912626,
+      "size_gb": 1.93,
+      "parameter_size": "3.1B",
+      "quantization_level": "Q4_K_M",
+      "family": "qwen2",
+      "digest": "f72c60cabf6237b07f6"
+    }
+  ],
+  "benchmarks": {
+    "qwen2.5-coder:3b": {
+      "role": "primary_fast_coding_agent",
+      "processor_split": "30%/70% CPU/GPU",
+      "context_length": 16384,
+      "ollama_vram_mib": 1342,
+      "vram_free_mib": 494,
+      "prompt_tok_per_s": 139.19,
+      "decode_tok_per_s": 21.36,
+      "openai_compat_verified": true,
+      "kv_cache_prefix_2k_test": {
+        "cold_prefix": {
+          "prompt_tokens": 2365,
+          "cached_tokens": 7,
+          "completion_tokens": 17,
+          "wall_s": 2.46,
+          "reply": "The default limit for route_policy_14 is 114 ms."
+        },
+        "warm_prefix_hit": {
+          "prompt_tokens": 2365,
+          "cached_tokens": 2356,
+          "completion_tokens": 18,
+          "wall_s": 1.014,
+          "reply": "The default limit used by route_policy_27 is 127 ms."
+        },
+        "cache_hit_ratio": 0.9962,
+        "wall_speedup_ratio": 2.43
+      },
+      "kv_cache_prefix_4k_test": {
+        "cold_prefix": {
+          "wall_s": 3.752,
+          "usage": {
+            "prompt_tokens": 4093,
+            "prompt_tokens_details": {
+              "cached_tokens": 5
+            },
+            "completion_tokens": 21,
+            "total_tokens": 4114
+          },
+          "reply": "The default threshold used by `module_helper_025` is 0.25."
+        },
+        "warm_prefix_hit": {
+          "wall_s": 1.114,
+          "usage": {
+            "prompt_tokens": 4093,
+            "prompt_tokens_details": {
+              "cached_tokens": 4084
+            },
+            "completion_tokens": 19,
+            "total_tokens": 4112
+          },
+          "reply": "The default threshold used by module_helper_037 is 0.37."
+        },
+        "wall_speedup_ratio": 3.37
+      }
+    },
+    "qwen2.5-coder:7b": {
+      "role": "optional_hybrid_stronger_coding",
+      "processor_split": "78%/22% CPU/GPU",
+      "context_length": 16384,
+      "ollama_vram_mib": 1234,
+      "vram_free_mib": 602,
+      "prompt_tok_per_s": 44.82,
+      "decode_tok_per_s": 6.9,
+      "openai_compat_verified": true
+    }
+  },
+  "laya_coexistence": {
+    "endpoint": "http://127.0.0.1:8797",
+    "service_disturbed": false,
+    "laya_pid": 1121,
+    "laya_vram_mib": 2624,
+    "health_status": "ok",
+    "device": "cuda",
+    "loaded_checkpoints": [
+      "english"
+    ],
+    "cpu_fallbacks": {
+      "english": {
+        "count": 0,
+        "last_reason": null
+      }
+    },
+    "oom_events": 0,
+    "latency_with_3b_loaded": {
+      "health_ms": 1.68,
+      "systemone_samples_ms": [
+        28.1,
+        22.2,
+        22.04
+      ],
+      "systemone_median_ms": 22.2,
+      "earlier_5call_median_ms": 23.73,
+      "earlier_5call_max_ms": 29.24,
+      "under_60ms_target": true
+    },
+    "latency_with_7b_loaded": {
+      "health_ms": 1.67,
+      "systemone_median_ms": 23.23,
+      "systemone_max_ms": 28.32,
+      "under_60ms_target": true
+    }
+  }
+}

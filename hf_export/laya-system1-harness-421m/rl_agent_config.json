@@ -1,0 +1,34 @@
+{
+  "encoder": "answerdotai/ModernBERT-large",
+  "head_layers": 2,
+  "max_len": 320,
+  "head_max_len": 200,
+  "max_prefixes": 6,
+  "act_costs": {
+    "escalate": 0.5
+  },
+  "cost_wrong_act": 3.0,
+  "amp_dtype": "bf16",
+  "model_name": "laya-system1-harness-421m",
+  "temperature": [
+    0.6419353485107422,
+    1.0,
+    1.0134871006011963
+  ],
+  "training": {
+    "base_model": "convaiinnovations/laya",
+    "method": "int8_frozen_fp32_lora_merged",
+    "lora_r": 16,
+    "lora_alpha": 32.0,
+    "lora_start_layer": 12,
+    "best_epoch": 3,
+    "epochs": 3,
+    "seed": 42,
+    "calibration_items": 680,
+    "calibration_n_by_bucket": {
+      "choice:3-5": 300,
+      "noul:2": 380
+    }
+  },
+  "fine_tuned": true
+}

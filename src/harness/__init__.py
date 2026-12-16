@@ -1,0 +1,89 @@
+"""3-Pillar Local System-1 Harness:
+1. Sandboxed 1-tool `bash` Code Mode (`sandbox.py`)
+2. Epoch-pinned O(log N) Lossless Tree Memory + Contract Page Index (`tree_memory.py`)
+3. Local CUDA System 1 (`Laya` / `Jev` / `Gemini Decision 2`) (`system1.py`, `s1_cli.py`)
+"""
+
+from .agent import (
+    ARM_0_FLAT_BASELINE,
+    ARM_1_BASH_ONLY,
+    ARM_2_BASH_TREE_MEMORY,
+    ARM_3_FULL_TRIO,
+    ARM_4_HYBRID_ESCALATION,
+    VALID_ARMS,
+    HarnessAgent,
+    HarnessConfig,
+    ReceiptLedger,
+    RunResult,
+    build_arm0_bloated_tools,
+)
+from .bigacr_engine import collect_page_proofs, run_bigacr_audit
+from .cli import check_health
+from .llm_client import (
+    LLMResponse,
+    LLMStats,
+    OpenAICompatibleClient,
+    ToolCall,
+    canonicalize_prompt,
+    common_prefix_len,
+    parse_fallback_tool_calls,
+)
+from .mcp_server import LocalHarnessMCPServer, MCP_TOOLS
+from .sandbox import BashSandbox, ExecResult
+from .system1 import (
+    ChoiceResult,
+    GeminiDecision2Backend,
+    HeuristicBackend,
+    JevBackend,
+    LayaBackend,
+    LoopVerdict,
+    NoulResult,
+    SafetyVerdict,
+    System1Backend,
+    System1Client,
+    System1Stats,
+    check_hard_safety_rules,
+)
+from .tree_memory import TreeMemory, extract_deterministic_facts
+
+__all__ = [
+    "ARM_0_FLAT_BASELINE",
+    "ARM_1_BASH_ONLY",
+    "ARM_2_BASH_TREE_MEMORY",
+    "ARM_3_FULL_TRIO",
+    "ARM_4_HYBRID_ESCALATION",
+    "VALID_ARMS",
+    "BashSandbox",
+    "ChoiceResult",
+    "ExecResult",
+    "GeminiDecision2Backend",
+    "HarnessAgent",
+    "HarnessConfig",
+    "HeuristicBackend",
+    "JevBackend",
+    "LLMResponse",
+    "LLMStats",
+    "LayaBackend",
+    "LocalHarnessMCPServer",
+    "LoopVerdict",
+    "MCP_TOOLS",
+    "NoulResult",
+    "OpenAICompatibleClient",
+    "ReceiptLedger",
+    "RunResult",
+    "SafetyVerdict",
+    "System1Backend",
+    "System1Client",
+    "System1Stats",
+    "ToolCall",
+    "TreeMemory",
+    "build_arm0_bloated_tools",
+    "canonicalize_prompt",
+    "check_hard_safety_rules",
+    "check_health",
+    "collect_page_proofs",
+    "common_prefix_len",
+    "extract_deterministic_facts",
+    "parse_fallback_tool_calls",
+    "run_bigacr_audit",
+]

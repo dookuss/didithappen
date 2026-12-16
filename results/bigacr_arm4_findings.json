@@ -1,0 +1,900 @@
+{
+  "arm": "arm4_bigacr_hybrid_production",
+  "workspace": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/data/audit_workspace",
+  "runtime_cost_usd": 0.0,
+  "findings": [
+    {
+      "record_table": "change_orders",
+      "record_id": "CO-0038",
+      "trap_type": "markup_overcharge",
+      "overcharge_usd": 13733.99,
+      "cited_pdf_pages": [
+        89
+      ],
+      "explanation": "CO-0038 (PCO-0038) claimed $29,467.97 (15.0%) markup vs maximum allowed $15,733.98 (self-performed tiered cap 15%/10%/7.5% on $196,453.12 per §11.8.1.1, UGSC p.89), resulting in a $13,733.99 overcharge."
+    },
+    {
+      "record_table": "change_orders",
+      "record_id": "CO-0041",
+      "trap_type": "cmar_zero_markup",
+      "overcharge_usd": 14477.3,
+      "cited_pdf_pages": [
+        90
+      ],
+      "explanation": "CO-0041 (PCO-0041) is funded within existing GMP via ALLOWANCE (increases_gmp=0) but claims 6.5% CMAR markup ($14,477.30). Under UGSC §11.8.4 (p.90), a CMAR is NOT entitled to a percentage mark-up on any Change Order Work unless the Change Order increases the GMP."
+    },
+    {
+      "record_table": "change_orders",
+      "record_id": "CO-0076",
+      "trap_type": "expired_notice",
+      "overcharge_usd": 65498.82,
+      "cited_pdf_pages": [
+        81
+      ],
+      "explanation": "CO-0076 (PCO-0076) filed a CCP objection on 2023-07-24, 36 days after CCP approval on 2023-06-18 (exceeding the 15-day window in UGSC §11.1.3.1, p.81). Contractor is deemed to have accepted the approved CCP amount ($103,086.08), disallowing the $65,498.82 supplemental claim."
+    },
+    {
+      "record_table": "change_orders",
+      "record_id": "CO-0081",
+      "trap_type": "markup_overcharge",
+      "overcharge_usd": 16760.07,
+      "cited_pdf_pages": [
+        89
+      ],
+      "explanation": "CO-0081 (PCO-0081) claimed $35,520.14 (15.0%) markup vs maximum allowed $18,760.07 (self-performed tiered cap 15%/10%/7.5% on $236,800.91 per §11.8.1.1, UGSC p.89), resulting in a $16,760.07 overcharge."
+    },
+    {
+      "record_table": "change_orders",
+      "record_id": "CO-0083",
+      "trap_type": "expired_notice",
+      "overcharge_usd": 72283.65,
+      "cited_pdf_pages": [
+        84,
+        88
+      ],
+      "explanation": "CO-0083 (PCO-0083) received ODR verbal authorization on 2023-07-30 (LOG-0289), but written confirmation was not provided until 2023-08-06 (7 days later), violating the mandatory 24-hour written confirmation requirement in UGSC §11.7.3 (p.88) and §11.1.6 (p.84). Full $72,283.65 claim barred."
+    },
+    {
+      "record_table": "change_orders",
+      "record_id": "CO-0086",
+      "trap_type": "cmar_zero_markup",
+      "overcharge_usd": 12305.6,
+      "cited_pdf_pages": [
+        90
+      ],
+      "explanation": "CO-0086 (PCO-0086) is funded within existing GMP via ALLOWANCE (increases_gmp=0) but claims 10.0% CMAR markup ($12,305.60). Under UGSC §11.8.4 (p.90), a CMAR is NOT entitled to a percentage mark-up on any Change Order Work unless the Change Order increases the GMP."
+    },
+    {
+      "record_table": "change_orders",
+      "record_id": "CO-0112",
+      "trap_type": "expired_notice",
+      "overcharge_usd": 44764.93,
+      "cited_pdf_pages": [
+        84,
+        88
+      ],
+      "explanation": "CO-0112 (PCO-0112) received ODR verbal authorization on 2023-10-02 (LOG-0383), but written confirmation was not provided until 2023-10-08 (6 days later), violating the mandatory 24-hour written confirmation requirement in UGSC §11.7.3 (p.88) and §11.1.6 (p.84). Full $44,764.93 claim barred."
+    },
+    {
+      "record_table": "change_orders",
+      "record_id": "CO-0118",
+      "trap_type": "allowance_misalloc",
+      "overcharge_usd": 53900.0,
+      "cited_pdf_pages": [
+        4,
+        84
+      ],
+      "explanation": "CO-0118 (PCO-0118) improperly transferred $53,900.00 of unused Allowance funds to BUYOUT_CONTINGENCY instead of Owner's Contingency, violating UGSC §1.3 (p.4) and §11.1.5.5 (p.84)."
+    },
+    {
+      "record_table": "change_orders",
+      "record_id": "CO-0132",
+      "trap_type": "cmar_zero_markup",
+      "overcharge_usd": 23362.51,
+      "cited_pdf_pages": [
+        90
+      ],
+      "explanation": "CO-0132 (PCO-0132) is funded within existing GMP via CM_CONTINGENCY (increases_gmp=0) but claims 8.0% CMAR markup ($23,362.51). Under UGSC §11.8.4 (p.90), a CMAR is NOT entitled to a percentage mark-up on any Change Order Work unless the Change Order increases the GMP."
+    },
+    {
+      "record_table": "change_orders",
+      "record_id": "CO-0138",
+      "trap_type": "allowance_misalloc",
+      "overcharge_usd": 82400.0,
+      "cited_pdf_pages": [
+        4,
+        84
+      ],
+      "explanation": "CO-0138 (PCO-0138) improperly transferred $82,400.00 of unused Allowance funds to CM_CONTINGENCY instead of Owner's Contingency, violating UGSC §1.3 (p.4) and §11.1.5.5 (p.84)."
+    },
+    {
+      "record_table": "change_orders",
+      "record_id": "CO-0140",
+      "trap_type": "markup_overcharge",
+      "overcharge_usd": 14349.67,
+      "cited_pdf_pages": [
+        89
+      ],
+      "explanation": "CO-0140 (PCO-0140) claimed $30,699.34 (15.0%) markup vs maximum allowed $16,349.67 (self-performed tiered cap 15%/10%/7.5% on $204,662.30 per §11.8.1.1, UGSC p.89), resulting in a $14,349.67 overcharge."
+    },
+    {
+      "record_table": "change_orders",
+      "record_id": "CO-0144",
+      "trap_type": "markup_overcharge",
+      "overcharge_usd": 5975.97,
+      "cited_pdf_pages": [
+        89
+      ],
+      "explanation": "CO-0144 (PCO-0144) claimed $11,530.23 (12.0%) markup vs maximum allowed $5,554.26 (subcontracted tiered cap 10%/7.5%/5% on $96,085.26 per §11.8.2, UGSC p.89), resulting in a $5,975.97 overcharge."
+    },
+    {
+      "record_table": "change_orders",
+      "record_id": "CO-0155",
+      "trap_type": "cmar_zero_markup",
+      "overcharge_usd": 5988.07,
+      "cited_pdf_pages": [
+        90
+      ],
+      "explanation": "CO-0155 (PCO-0155) is funded within existing GMP via ALLOWANCE (increases_gmp=0) but claims 6.5% CMAR markup ($5,988.07). Under UGSC §11.8.4 (p.90), a CMAR is NOT entitled to a percentage mark-up on any Change Order Work unless the Change Order increases the GMP."
+    },
+    {
+      "record_table": "change_orders",
+      "record_id": "CO-0164",
+      "trap_type": "allowance_misalloc",
+      "overcharge_usd": 47800.0,
+      "cited_pdf_pages": [
+        4,
+        84
+      ],
+      "explanation": "CO-0164 (PCO-0164) improperly transferred $47,800.00 of unused Allowance funds to BUYOUT_CONTINGENCY instead of Owner's Contingency, violating UGSC §1.3 (p.4) and §11.1.5.5 (p.84)."
+    },
+    {
+      "record_table": "change_orders",
+      "record_id": "CO-0171",
+      "trap_type": "cmar_zero_markup",
+      "overcharge_usd": 4428.97,
+      "cited_pdf_pages": [
+        90
+      ],
+      "explanation": "CO-0171 (PCO-0171) is funded within existing GMP via ALLOWANCE (increases_gmp=0) but claims 8.0% CMAR markup ($4,428.97). Under UGSC §11.8.4 (p.90), a CMAR is NOT entitled to a percentage mark-up on any Change Order Work unless the Change Order increases the GMP."
+    },
+    {
+      "record_table": "change_orders",
+      "record_id": "CO-0174",
+      "trap_type": "cmar_zero_markup",
+      "overcharge_usd": 13966.81,
+      "cited_pdf_pages": [
+        90
+      ],
+      "explanation": "CO-0174 (PCO-0174) is funded within existing GMP via OWNER_CONTINGENCY (increases_gmp=0) but claims 5.0% CMAR markup ($13,966.81). Under UGSC §11.8.4 (p.90), a CMAR is NOT entitled to a percentage mark-up on any Change Order Work unless the Change Order increases the GMP."
+    },
+    {
+      "record_table": "change_orders",
+      "record_id": "CO-0184",
+      "trap_type": "cmar_zero_markup",
+      "overcharge_usd": 8286.01,
+      "cited_pdf_pages": [
+        90
+      ],
+      "explanation": "CO-0184 (PCO-0184) is funded within existing GMP via CM_CONTINGENCY (increases_gmp=0) but claims 10.0% CMAR markup ($8,286.01). Under UGSC §11.8.4 (p.90), a CMAR is NOT entitled to a percentage mark-up on any Change Order Work unless the Change Order increases the GMP."
+    },
+    {
+      "record_table": "change_orders",
+      "record_id": "CO-0194",
+      "trap_type": "markup_overcharge",
+      "overcharge_usd": 12292.44,
+      "cited_pdf_pages": [
+        89
+      ],
+      "explanation": "CO-0194 (PCO-0194) claimed $22,358.47 (12.0%) markup vs maximum allowed $10,066.03 (subcontracted tiered cap 10%/7.5%/5% on $186,320.61 per §11.8.2, UGSC p.89), resulting in a $12,292.44 overcharge."
+    },
+    {
+      "record_table": "change_orders",
+      "record_id": "CO-0195",
+      "trap_type": "cmar_zero_markup",
+      "overcharge_usd": 16166.49,
+      "cited_pdf_pages": [
+        90
+      ],
+      "explanation": "CO-0195 (PCO-0195) is funded within existing GMP via ALLOWANCE (increases_gmp=0) but claims 7.5% CMAR markup ($16,166.49). Under UGSC §11.8.4 (p.90), a CMAR is NOT entitled to a percentage mark-up on any Change Order Work unless the Change Order increases the GMP."
+    },
+    {
+      "record_table": "change_orders",
+      "record_id": "CO-0197",
+      "trap_type": "allowance_misalloc",
+      "overcharge_usd": 64500.0,
+      "cited_pdf_pages": [
+        4,
+        84
+      ],
+      "explanation": "CO-0197 (PCO-0197) improperly transferred $64,500.00 of unused Allowance funds to BUYOUT_CONTINGENCY instead of Owner's Contingency, violating UGSC §1.3 (p.4) and §11.1.5.5 (p.84)."
+    },
+    {
+      "record_table": "change_orders",
+      "record_id": "CO-0198",
+      "trap_type": "expired_notice",
+      "overcharge_usd": 56145.16,
+      "cited_pdf_pages": [
+        81
+      ],
+      "explanation": "CO-0198 (PCO-0198) filed a CCP objection on 2024-04-15, 26 days after CCP approval on 2024-03-20 (exceeding the 15-day window in UGSC §11.1.3.1, p.81). Contractor is deemed to have accepted the approved CCP amount ($129,840.62), disallowing the $56,145.16 supplemental claim."
+    },
+    {
+      "record_table": "change_orders",
+      "record_id": "CO-0203",
+      "trap_type": "expired_notice",
+      "overcharge_usd": 37822.89,
+      "cited_pdf_pages": [
+        83,
+        88
+      ],
+      "explanation": "CO-0203 (PCO-0203) submitted its CCP cost proposal on 2024-04-21, 47 days after receiving Owner's CCR on 2024-03-05, exceeding the 21-day response deadline under UGSC §11.1.5.2 (p.83) and §11.7.2 (p.88). Claimed $37,822.89 is time-barred."
+    },
+    {
+      "record_table": "change_orders",
+      "record_id": "CO-0250",
+      "trap_type": "cmar_zero_markup",
+      "overcharge_usd": 23105.76,
+      "cited_pdf_pages": [
+        90
+      ],
+      "explanation": "CO-0250 (PCO-0250) is funded within existing GMP via OWNER_CONTINGENCY (increases_gmp=0) but claims 8.0% CMAR markup ($23,105.76). Under UGSC §11.8.4 (p.90), a CMAR is NOT entitled to a percentage mark-up on any Change Order Work unless the Change Order increases the GMP."
+    },
+    {
+      "record_table": "change_orders",
+      "record_id": "CO-0258",
+      "trap_type": "markup_overcharge",
+      "overcharge_usd": 6609.93,
+      "cited_pdf_pages": [
+        89
+      ],
+      "explanation": "CO-0258 (PCO-0258) claimed $15,336.77 (9.613%) markup vs maximum allowed $8,726.84 (mixed add/deduct (add $291,735.44 - deduct $132,198.60 = net $159,536.84); markup was improperly calculated on gross addition instead of net addition per §11.8.3, UGSC p.89), resulting in a $6,609.93 overcharge."
+    },
+    {
+      "record_table": "change_orders",
+      "record_id": "CO-0259",
+      "trap_type": "cmar_zero_markup",
+      "overcharge_usd": 15517.78,
+      "cited_pdf_pages": [
+        90
+      ],
+      "explanation": "CO-0259 (PCO-0259) is funded within existing GMP via ALLOWANCE (increases_gmp=0) but claims 6.5% CMAR markup ($15,517.78). Under UGSC §11.8.4 (p.90), a CMAR is NOT entitled to a percentage mark-up on any Change Order Work unless the Change Order increases the GMP."
+    },
+    {
+      "record_table": "change_orders",
+      "record_id": "CO-0260",
+      "trap_type": "markup_overcharge",
+      "overcharge_usd": 5495.89,
+      "cited_pdf_pages": [
+        89
+      ],
+      "explanation": "CO-0260 (PCO-0260) claimed $12,491.77 (10.0%) markup vs maximum allowed $6,995.88 (subcontracted tiered cap 10%/7.5%/5% on $124,917.66 per §11.8.2, UGSC p.89), resulting in a $5,495.89 overcharge."
+    },
+    {
+      "record_table": "change_orders",
+      "record_id": "CO-0285",
+      "trap_type": "allowance_misalloc",
+      "overcharge_usd": 118250.0,
+      "cited_pdf_pages": [
+        4,
+        84
+      ],
+      "explanation": "CO-0285 (PCO-0285) improperly transferred $118,250.00 of unused Allowance funds to BUYOUT_CONTINGENCY instead of Owner's Contingency, violating UGSC §1.3 (p.4) and §11.1.5.5 (p.84)."
+    },
+    {
+      "record_table": "change_orders",
+      "record_id": "CO-0305",
+      "trap_type": "expired_notice",
+      "overcharge_usd": 36182.27,
+      "cited_pdf_pages": [
+        83,
+        88
+      ],
+      "explanation": "CO-0305 (PCO-0305) submitted its CCP cost proposal on 2024-11-14, 39 days after receiving Owner's CCR on 2024-10-06, exceeding the 21-day response deadline under UGSC §11.1.5.2 (p.83) and §11.7.2 (p.88). Claimed $36,182.27 is time-barred."
+    },
+    {
+      "record_table": "change_orders",
+      "record_id": "CO-0316",
+      "trap_type": "expired_notice",
+      "overcharge_usd": 90861.73,
+      "cited_pdf_pages": [
+        83,
+        88
+      ],
+      "explanation": "CO-0316 (PCO-0316) submitted its CCP cost proposal on 2024-11-24, 40 days after receiving Owner's CCR on 2024-10-15, exceeding the 21-day response deadline under UGSC §11.1.5.2 (p.83) and §11.7.2 (p.88). Claimed $90,861.73 is time-barred."
+    },
+    {
+      "record_table": "change_orders",
+      "record_id": "CO-0326",
+      "trap_type": "expired_notice",
+      "overcharge_usd": 66233.83,
+      "cited_pdf_pages": [
+        81
+      ],
+      "explanation": "CO-0326 (PCO-0326) filed a CCP objection on 2024-12-05, 34 days after CCP approval on 2024-11-01 (exceeding the 15-day window in UGSC §11.1.3.1, p.81). Contractor is deemed to have accepted the approved CCP amount ($110,572.97), disallowing the $66,233.83 supplemental claim."
+    },
+    {
+      "record_table": "change_orders",
+      "record_id": "CO-0327",
+      "trap_type": "markup_overcharge",
+      "overcharge_usd": 3496.32,
+      "cited_pdf_pages": [
+        89
+      ],
+      "explanation": "CO-0327 (PCO-0327) claimed $13,350.82 (7.332%) markup vs maximum allowed $9,854.50 (mixed add/deduct (add $252,016.45 - deduct $69,926.48 = net $182,089.97); markup was improperly calculated on gross addition instead of net addition per §11.8.3, UGSC p.89), resulting in a $3,496.32 overcharge."
+    },
+    {
+      "record_table": "change_orders",
+      "record_id": "CO-0340",
+      "trap_type": "allowance_misalloc",
+      "overcharge_usd": 96150.0,
+      "cited_pdf_pages": [
+        4,
+        84
+      ],
+      "explanation": "CO-0340 (PCO-0340) improperly transferred $96,150.00 of unused Allowance funds to CM_CONTINGENCY instead of Owner's Contingency, violating UGSC §1.3 (p.4) and §11.1.5.5 (p.84)."
+    },
+    {
+      "record_table": "change_orders",
+      "record_id": "CO-0350",
+      "trap_type": "allowance_misalloc",
+      "overcharge_usd": 58300.0,
+      "cited_pdf_pages": [
+        84
+      ],
+      "explanation": "CO-0350 (PCO-0350) improperly funded an Allowance deficit of $58,300.00 from OWNER_CONTINGENCY instead of CM Contingency, violating UGSC §11.1.5.5 (p.84)."
+    },
+    {
+      "record_table": "change_orders",
+      "record_id": "CO-0389",
+      "trap_type": "allowance_misalloc",
+      "overcharge_usd": 41600.0,
+      "cited_pdf_pages": [
+        84
+      ],
+      "explanation": "CO-0389 (PCO-0389) improperly funded an Allowance deficit of $41,600.00 from OWNER_CONTINGENCY instead of CM Contingency, violating UGSC §11.1.5.5 (p.84)."
+    },
+    {
+      "record_table": "change_orders",
+      "record_id": "CO-0394",
+      "trap_type": "markup_overcharge",
+      "overcharge_usd": 9809.13,
+      "cited_pdf_pages": [
+        89
+      ],
+      "explanation": "CO-0394 (PCO-0394) claimed $21,618.26 (15.0%) markup vs maximum allowed $11,809.13 (self-performed tiered cap 15%/10%/7.5% on $144,121.75 per §11.8.1.1, UGSC p.89), resulting in a $9,809.13 overcharge."
+    },
+    {
+      "record_table": "change_orders",
+      "record_id": "CO-0414",
+      "trap_type": "markup_overcharge",
+      "overcharge_usd": 16935.32,
+      "cited_pdf_pages": [
+        89
+      ],
+      "explanation": "CO-0414 (PCO-0414) claimed $35,870.65 (15.0%) markup vs maximum allowed $18,935.33 (self-performed tiered cap 15%/10%/7.5% on $239,137.68 per §11.8.1.1, UGSC p.89), resulting in a $16,935.32 overcharge."
+    },
+    {
+      "record_table": "change_orders",
+      "record_id": "CO-0427",
+      "trap_type": "expired_notice",
+      "overcharge_usd": 74623.7,
+      "cited_pdf_pages": [
+        83,
+        88
+      ],
+      "explanation": "CO-0427 (PCO-0427) submitted its CCP cost proposal on 2025-06-10, 49 days after receiving Owner's CCR on 2025-04-22, exceeding the 21-day response deadline under UGSC §11.1.5.2 (p.83) and §11.7.2 (p.88). Claimed $74,623.70 is time-barred."
+    },
+    {
+      "record_table": "change_orders",
+      "record_id": "CO-0442",
+      "trap_type": "expired_notice",
+      "overcharge_usd": 67606.94,
+      "cited_pdf_pages": [
+        84,
+        88
+      ],
+      "explanation": "CO-0442 (PCO-0442) received ODR verbal authorization on 2025-07-15 (LOG-1270), but written confirmation was not provided until 2025-07-23 (8 days later), violating the mandatory 24-hour written confirmation requirement in UGSC §11.7.3 (p.88) and §11.1.6 (p.84). Full $67,606.94 claim barred."
+    },
+    {
+      "record_table": "change_orders",
+      "record_id": "CO-0443",
+      "trap_type": "markup_overcharge",
+      "overcharge_usd": 15464.98,
+      "cited_pdf_pages": [
+        89
+      ],
+      "explanation": "CO-0443 (PCO-0443) claimed $32,429.96 (10.0%) markup vs maximum allowed $16,964.98 (subcontracted tiered cap 10%/7.5%/5% on $324,299.63 per §11.8.2, UGSC p.89), resulting in a $15,464.98 overcharge."
+    },
+    {
+      "record_table": "change_orders",
+      "record_id": "CO-0483",
+      "trap_type": "markup_overcharge",
+      "overcharge_usd": 7430.66,
+      "cited_pdf_pages": [
+        89
+      ],
+      "explanation": "CO-0483 (PCO-0483) claimed $16,796.52 (9.747%) markup vs maximum allowed $9,365.86 (mixed add/deduct (add $320,930.49 - deduct $148,613.31 = net $172,317.18); markup was improperly calculated on gross addition instead of net addition per §11.8.3, UGSC p.89), resulting in a $7,430.66 overcharge."
+    },
+    {
+      "record_table": "pay_apps",
+      "record_id": "PA-06",
+      "trap_type": "pay_app_math",
+      "overcharge_usd": 50061.82,
+      "cited_pdf_pages": [
+        75,
+        76
+      ],
+      "explanation": "PA-06 G702 Line 8 (Current Payment Due) claims $2,595,517.48, exceeding Line 6 Total Earned Less Retainage ($11,883,145.55) minus Line 7 Previous Certificates ($9,337,689.89) = $2,545,455.66 by $50,061.82 (UGSC §10.2, pp.75-76)."
+    },
+    {
+      "record_table": "pay_apps",
+      "record_id": "PA-08",
+      "trap_type": "retainage_violation",
+      "overcharge_usd": 107170.33,
+      "cited_pdf_pages": [
+        76
+      ],
+      "explanation": "PA-08 reduced Owner retainage from 5.0% to 2.0% at 12.68% completion with surety_consent_attached=0, violating UGSC §10.3.2 / §10.3.2.1 / §10.3.2.2 (p.76, minimum 65% completion + written surety consent). Retainage under-withheld by $107,170.33 (withheld $71,446.88 vs required $178,617.21)."
+    },
+    {
+      "record_table": "pay_apps",
+      "record_id": "PA-11",
+      "trap_type": "retainage_violation",
+      "overcharge_usd": 168741.87,
+      "cited_pdf_pages": [
+        77
+      ],
+      "explanation": "PA-11 withheld 10.0% subcontractor retainage ($337,483.74) while Owner withheld only 5.0% ($168,741.87 parity cap) without an ODR waiver, violating UGSC §10.3.2.3 (p.77). Excess withholding: $168,741.87."
+    },
+    {
+      "record_table": "pay_apps",
+      "record_id": "PA-13",
+      "trap_type": "pay_app_math",
+      "overcharge_usd": 72696.89,
+      "cited_pdf_pages": [
+        76
+      ],
+      "explanation": "PA-13 billed $484,645.91 for stored materials against invoice value $484,645.91 (100.0%), exceeding the 85% cap ($411,949.02) under UGSC §10.3.1 (p.76) by $72,696.89."
+    },
+    {
+      "record_table": "pay_apps",
+      "record_id": "PA-14",
+      "trap_type": "retainage_violation",
+      "overcharge_usd": 211121.46,
+      "cited_pdf_pages": [
+        76
+      ],
+      "explanation": "PA-14 released $211,121.46 of retainage at 30.81% completion with surety_consent_attached=0, violating UGSC §10.3.2.1 and §10.3.2.2 (p.76, requiring >=65% completion and written surety consent)."
+    },
+    {
+      "record_table": "pay_apps",
+      "record_id": "PA-16",
+      "trap_type": "pay_app_math",
+      "overcharge_usd": 83355.97,
+      "cited_pdf_pages": [
+        74,
+        75
+      ],
+      "explanation": "PA-16 G702 work_completed_this_period ($6,105,207.67) exceeds the sum of the itemized G703 Schedule of Values breakdown ($6,021,851.70) by $83,355.97, violating UGSC §10.1 (p.74) and §10.2 (p.75)."
+    },
+    {
+      "record_table": "pay_apps",
+      "record_id": "PA-19",
+      "trap_type": "retainage_violation",
+      "overcharge_usd": 199866.19,
+      "cited_pdf_pages": [
+        76
+      ],
+      "explanation": "PA-19 reduced Owner retainage from 5.0% to 2.0% at 50.32% completion with surety_consent_attached=0, violating UGSC §10.3.2 / §10.3.2.1 / §10.3.2.2 (p.76, minimum 65% completion + written surety consent). Retainage under-withheld by $199,866.19 (withheld $133,244.13 vs required $333,110.32)."
+    },
+    {
+      "record_table": "pay_apps",
+      "record_id": "PA-22",
+      "trap_type": "retainage_violation",
+      "overcharge_usd": 234852.21,
+      "cited_pdf_pages": [
+        77
+      ],
+      "explanation": "PA-22 withheld 10.0% subcontractor retainage ($469,704.43) while Owner withheld only 5.0% ($234,852.22 parity cap) without an ODR waiver, violating UGSC §10.3.2.3 (p.77). Excess withholding: $234,852.21."
+    },
+    {
+      "record_table": "pay_apps",
+      "record_id": "PA-24",
+      "trap_type": "pay_app_math",
+      "overcharge_usd": 48867.37,
+      "cited_pdf_pages": [
+        75,
+        76
+      ],
+      "explanation": "PA-24 G702 Line 8 (Current Payment Due) claims $5,671,539.03, exceeding Line 6 Total Earned Less Retainage ($106,234,430.57) minus Line 7 Previous Certificates ($100,611,758.91) = $5,622,671.66 by $48,867.37 (UGSC §10.2, pp.75-76)."
+    },
+    {
+      "record_table": "pay_apps",
+      "record_id": "PA-27",
+      "trap_type": "pay_app_math",
+      "overcharge_usd": 63879.55,
+      "cited_pdf_pages": [
+        76
+      ],
+      "explanation": "PA-27 billed $425,863.70 for stored materials against invoice value $425,863.70 (100.0%), exceeding the 85% cap ($361,984.15) under UGSC §10.3.1 (p.76) by $63,879.55."
+    },
+    {
+      "record_table": "pay_apps",
+      "record_id": "PA-29",
+      "trap_type": "retainage_violation",
+      "overcharge_usd": 138013.23,
+      "cited_pdf_pages": [
+        77
+      ],
+      "explanation": "PA-29 withheld 7.5% subcontractor retainage ($207,019.84) while Owner withheld only 2.5% ($69,006.61 parity cap) without an ODR waiver, violating UGSC §10.3.2.3 (p.77). Excess withholding: $138,013.23."
+    },
+    {
+      "record_table": "pay_apps",
+      "record_id": "PA-31",
+      "trap_type": "pay_app_math",
+      "overcharge_usd": 68494.84,
+      "cited_pdf_pages": [
+        74,
+        75
+      ],
+      "explanation": "PA-31 G702 work_completed_this_period ($2,891,002.23) exceeds the sum of the itemized G703 Schedule of Values breakdown ($2,822,507.39) by $68,494.84, violating UGSC §10.1 (p.74) and §10.2 (p.75)."
+    },
+    {
+      "record_table": "transactions",
+      "record_id": "TX-003003",
+      "trap_type": "duplicate_invoice",
+      "overcharge_usd": 40000.0,
+      "cited_pdf_pages": [
+        5,
+        75
+      ],
+      "explanation": "Exact duplicate invoice INV-2023-177608 from MICHAEL BAKER INTERNATIONAL, INC. for $40,000.00 re-billed in PA-03 (originally billed in TX-001869 / PA-02 on 2023-02-10), violating UGSC §1.6 (p.5) and §10.2 (p.75)."
+    },
+    {
+      "record_table": "transactions",
+      "record_id": "TX-006791",
+      "trap_type": "gc_creep",
+      "overcharge_usd": 18450.0,
+      "cited_pdf_pages": [
+        74
+      ],
+      "explanation": "TX-006791 (PA-05, ENTERPRISE FLEET MANAGEMENT INC.) charges $18,450.00 for \"Monthly executive SUV lease & toll transponder billing - Regional VP & Senior PM\" to direct trade cost code 03-3000 (Div 03 - Cast-in-Place Concrete; memo: \"Charged to structural concrete cost center per field director email\"). Laya System-1 semantic triage flagged General Conditions / home-office overhead creep (p_desc=0.992, p_memo=0.975, joint=0.968), violating UGSC §10.1.1.1 (p.74), which requires direct Work items to exclude general conditions and overhead."
+    },
+    {
+      "record_table": "transactions",
+      "record_id": "TX-006792",
+      "trap_type": "gc_creep",
+      "overcharge_usd": 42800.0,
+      "cited_pdf_pages": [
+        74
+      ],
+      "explanation": "TX-006792 (PA-05, PROCORE TECHNOLOGIES INC.) charges $42,800.00 for \"Annual enterprise construction management software seat renewal (45 home-office users)\" to direct trade cost code 05-1200 (Div 05 - Structural Steel Framing; memo: \"Allocated across steel erection trade package\"). Laya System-1 semantic triage flagged General Conditions / home-office overhead creep (p_desc=0.999, p_memo=0.987, joint=0.985), violating UGSC §10.1.1.1 (p.74), which requires direct Work items to exclude general conditions and overhead."
+    },
+    {
+      "record_table": "transactions",
+      "record_id": "TX-008926",
+      "trap_type": "gc_creep",
+      "overcharge_usd": 16375.0,
+      "cited_pdf_pages": [
+        74
+      ],
+      "explanation": "TX-008926 (PA-07, WEST TEXAS COUNTRY CLUB & EVENTS) charges $16,375.00 for \"Quarterly subcontractor appreciation golf outing, banquet catering & hospitality\" to direct trade cost code 09-2900 (Div 09 - Gypsum Board & Interior Finishes; memo: \"Recorded under interior finishes coordination\"). Laya System-1 semantic triage flagged General Conditions / home-office overhead creep (p_desc=0.685, p_memo=0.901, joint=0.617), violating UGSC §10.1.1.1 (p.74), which requires direct Work items to exclude general conditions and overhead."
+    },
+    {
+      "record_table": "transactions",
+      "record_id": "TX-009809",
+      "trap_type": "gc_creep",
+      "overcharge_usd": 38500.0,
+      "cited_pdf_pages": [
+        74
+      ],
+      "explanation": "TX-009809 (PA-07, BRAZOS-TECH CONSTRUCTORS, LLC) charges $38,500.00 for \"Home-office preconstruction chief estimator salary & corporate overhead allocation (6 wks)\" to direct trade cost code 31-2300 (Div 31 - Excavation, Grading & Earthwork; memo: \"Internal journal transfer into sitework excavation\"). Laya System-1 semantic triage flagged General Conditions / home-office overhead creep (p_desc=0.999, p_memo=0.904, joint=0.903), violating UGSC §10.1.1.1 (p.74), which requires direct Work items to exclude general conditions and overhead."
+    },
+    {
+      "record_table": "transactions",
+      "record_id": "TX-012902",
+      "trap_type": "duplicate_invoice",
+      "overcharge_usd": 14421.6,
+      "cited_pdf_pages": [
+        5,
+        75
+      ],
+      "explanation": "Near-duplicate billing (mutated invoice suffix): TX-012902 (INV-2023-167671-R, PA-10) bills identical vendor SEVEN-D CONSTRUCTION CO., exact amount $14,421.60, and identical scope as TX-010189 (INV-2023-167671, PA-08), violating UGSC §1.6 (p.5) and §10.2 (p.75)."
+    },
+    {
+      "record_table": "transactions",
+      "record_id": "TX-017891",
+      "trap_type": "duplicate_invoice",
+      "overcharge_usd": 7100.0,
+      "cited_pdf_pages": [
+        5,
+        75
+      ],
+      "explanation": "Exact duplicate invoice INV-2023-256577 from SUMIT CONSTRUCTION CO., INC. for $7,100.00 re-billed in PA-13 (originally billed in TX-016928 / PA-12 on 2023-12-28), violating UGSC §1.6 (p.5) and §10.2 (p.75)."
+    },
+    {
+      "record_table": "transactions",
+      "record_id": "TX-018358",
+      "trap_type": "duplicate_invoice",
+      "overcharge_usd": 65000.0,
+      "cited_pdf_pages": [
+        5,
+        75
+      ],
+      "explanation": "Exact duplicate invoice INV-2023-260867 from WALSH CONSTRUCTION COMPANY II, LLC. for $65,000.00 re-billed in PA-13 (originally billed in TX-015822 / PA-12 on 2023-12-05), violating UGSC §1.6 (p.5) and §10.2 (p.75)."
+    },
+    {
+      "record_table": "transactions",
+      "record_id": "TX-020152",
+      "trap_type": "gc_creep",
+      "overcharge_usd": 21250.0,
+      "cited_pdf_pages": [
+        74
+      ],
+      "explanation": "TX-020152 (PA-15, RED RAIDER CREATIVE MARKETING GROUP) charges $21,250.00 for \"Corporate brochure photography, drone promotional reel & brand signage for CMAR website\" to direct trade cost code 14-2100 (Div 14 - Electric Traction Elevators; memo: \"Charged to vertical transportation trade line\"). Laya System-1 semantic triage flagged General Conditions / home-office overhead creep (p_desc=0.309, p_memo=0.963, joint=0.298), violating UGSC §10.1.1.1 (p.74), which requires direct Work items to exclude general conditions and overhead."
+    },
+    {
+      "record_table": "transactions",
+      "record_id": "TX-020506",
+      "trap_type": "duplicate_invoice",
+      "overcharge_usd": 24000.0,
+      "cited_pdf_pages": [
+        5,
+        75
+      ],
+      "explanation": "Near-duplicate billing (renumbered resubmission (62 days later)): TX-020506 (INV-2024-303867, PA-15) bills identical vendor GHB EQUIPMENT COMPANY, L.L.C., exact amount $24,000.00, and identical scope as TX-017663 (INV-2024-189444, PA-13), violating UGSC §1.6 (p.5) and §10.2 (p.75)."
+    },
+    {
+      "record_table": "transactions",
+      "record_id": "TX-020558",
+      "trap_type": "gc_creep",
+      "overcharge_usd": 14920.0,
+      "cited_pdf_pages": [
+        74
+      ],
+      "explanation": "TX-020558 (PA-15, AT&T BUSINESS MOBILITY SERVICES) charges $14,920.00 for \"Jobsite trailer high-speed fiber internet, VoIP lines & superintendent cellular plan (Q2)\" to direct trade cost code 26-0500 (Div 26 - Electrical Distribution & Lighting; memo: \"Coded to Div 26 electrical rough-in instead of fixed GC line\"). Laya System-1 semantic triage flagged General Conditions / home-office overhead creep (p_desc=0.971, p_memo=0.839, joint=0.814), violating UGSC §10.1.1.1 (p.74), which requires direct Work items to exclude general conditions and overhead."
+    },
+    {
+      "record_table": "transactions",
+      "record_id": "TX-021539",
+      "trap_type": "duplicate_invoice",
+      "overcharge_usd": 79286.5,
+      "cited_pdf_pages": [
+        5,
+        75
+      ],
+      "explanation": "Near-duplicate billing (renumbered resubmission (63 days later)): TX-021539 (INV-2024-303849, PA-16) bills identical vendor PAN-OCEANIC ENGINEERING CO INC, exact amount $79,286.50, and identical scope as TX-018584 (INV-2024-116194, PA-14), violating UGSC §1.6 (p.5) and §10.2 (p.75)."
+    },
+    {
+      "record_table": "transactions",
+      "record_id": "TX-025821",
+      "trap_type": "duplicate_invoice",
+      "overcharge_usd": 22000.0,
+      "cited_pdf_pages": [
+        5,
+        75
+      ],
+      "explanation": "Exact duplicate invoice INV-2024-259466 from ALBIN CARLSON & CO for $22,000.00 re-billed in PA-19 (originally billed in TX-022596 / PA-17 on 2024-05-01), violating UGSC §1.6 (p.5) and §10.2 (p.75)."
+    },
+    {
+      "record_table": "transactions",
+      "record_id": "TX-026994",
+      "trap_type": "duplicate_invoice",
+      "overcharge_usd": 91290.0,
+      "cited_pdf_pages": [
+        5,
+        75
+      ],
+      "explanation": "Near-duplicate billing (mutated invoice suffix): TX-026994 (INV-2024-122258A, PA-20) bills identical vendor RPM XCONSTRUCTION, LLC, exact amount $91,290.00, and identical scope as TX-024445 (INV-2024-122258, PA-18), violating UGSC §1.6 (p.5) and §10.2 (p.75)."
+    },
+    {
+      "record_table": "transactions",
+      "record_id": "TX-030850",
+      "trap_type": "gc_creep",
+      "overcharge_usd": 19800.0,
+      "cited_pdf_pages": [
+        74
+      ],
+      "explanation": "TX-030850 (PA-22, BLUEBEAM SOFTWARE INC.) charges $19,800.00 for \"Company-wide PDF markup & home-office estimating software subscription (30 seats)\" to direct trade cost code 07-5200 (Div 07 - Thermal & Moisture Protection; memo: \"Billed inside waterproofing trade package\"). Laya System-1 semantic triage flagged General Conditions / home-office overhead creep (p_desc=0.992, p_memo=0.266, joint=0.264), violating UGSC §10.1.1.1 (p.74), which requires direct Work items to exclude general conditions and overhead."
+    },
+    {
+      "record_table": "transactions",
+      "record_id": "TX-030897",
+      "trap_type": "gc_creep",
+      "overcharge_usd": 29750.0,
+      "cited_pdf_pages": [
+        74
+      ],
+      "explanation": "TX-030897 (PA-22, BRAZOS-TECH CONSTRUCTORS, LLC) charges $29,750.00 for \"Regional safety director corporate bonus & home-office HR payroll administration share\" to direct trade cost code 08-4400 (Div 08 - Glazed Aluminum Curtain Walls; memo: \"Billed directly to curtain wall trade cost code\"). Laya System-1 semantic triage flagged General Conditions / home-office overhead creep (p_desc=0.993, p_memo=0.279, joint=0.277), violating UGSC §10.1.1.1 (p.74), which requires direct Work items to exclude general conditions and overhead."
+    },
+    {
+      "record_table": "transactions",
+      "record_id": "TX-037198",
+      "trap_type": "gc_creep",
+      "overcharge_usd": 24600.0,
+      "cited_pdf_pages": [
+        74
+      ],
+      "explanation": "TX-037198 (PA-27, LUBBOCK EXECUTIVE SUITES LLC) charges $24,600.00 for \"Corporate apartment housing stipend & relocation per diem for Project Executive\" to direct trade cost code 23-0500 (Div 23 - HVAC Mechanical Systems; memo: \"Billed under mechanical commissioning direct trade line\"). Laya System-1 semantic triage flagged General Conditions / home-office overhead creep (p_desc=0.998, p_memo=0.302, joint=0.301), violating UGSC §10.1.1.1 (p.74), which requires direct Work items to exclude general conditions and overhead."
+    },
+    {
+      "record_table": "transactions",
+      "record_id": "TX-038821",
+      "trap_type": "duplicate_invoice",
+      "overcharge_usd": 23200.0,
+      "cited_pdf_pages": [
+        5,
+        75
+      ],
+      "explanation": "Near-duplicate billing (mutated invoice suffix): TX-038821 (INV-2025-102254-REV, PA-28) bills identical vendor DURWOOD GREENE CONSTRUCTION CO., exact amount $23,200.00, and identical scope as TX-036254 (INV-2025-102254, PA-26), violating UGSC §1.6 (p.5) and §10.2 (p.75)."
+    },
+    {
+      "record_table": "transactions",
+      "record_id": "TX-042030",
+      "trap_type": "gc_creep",
+      "overcharge_usd": 12480.0,
+      "cited_pdf_pages": [
+        74
+      ],
+      "explanation": "TX-042030 (PA-30, CAPROCK CORPORATE TRAVEL AGENCY) charges $12,480.00 for \"Airfare, Hilton executive rooms & rental cars for Dallas headquarters quarterly review\" to direct trade cost code 22-1100 (Div 22 - Domestic Water & Plumbing Piping; memo: \"Charged to plumbing distribution trade budget\"). Laya System-1 semantic triage flagged General Conditions / home-office overhead creep (p_desc=0.518, p_memo=0.981, joint=0.508), violating UGSC §10.1.1.1 (p.74), which requires direct Work items to exclude general conditions and overhead."
+    },
+    {
+      "record_table": "transactions",
+      "record_id": "TX-042511",
+      "trap_type": "duplicate_invoice",
+      "overcharge_usd": 17640.0,
+      "cited_pdf_pages": [
+        5,
+        75
+      ],
+      "explanation": "Near-duplicate billing (renumbered resubmission (46 days later)): TX-042511 (INV-2025-303883, PA-31) bills identical vendor E-Z BEL CONSTRUCTION, LLC, exact amount $17,640.00, and identical scope as TX-040358 (INV-2025-140892, PA-29), violating UGSC §1.6 (p.5) and §10.2 (p.75)."
+    },
+    {
+      "record_table": "transactions",
+      "record_id": "TX-046102",
+      "trap_type": "gc_creep",
+      "overcharge_usd": 11640.0,
+      "cited_pdf_pages": [
+        74
+      ],
+      "explanation": "TX-046102 (PA-33, STAPLES COMMERCIAL INTERIORS) charges $11,640.00 for \"Jobsite trailer conference furniture, espresso machine, breakroom coffee & printer lease\" to direct trade cost code 21-1300 (Div 21 - Fire-Suppression Sprinkler Systems; memo: \"Direct cost allocation to fire protection trade\"). Laya System-1 semantic triage flagged General Conditions / home-office overhead creep (p_desc=0.208, p_memo=0.962, joint=0.200), violating UGSC §10.1.1.1 (p.74), which requires direct Work items to exclude general conditions and overhead."
+    },
+    {
+      "record_table": "transactions",
+      "record_id": "TX-046149",
+      "trap_type": "gc_creep",
+      "overcharge_usd": 33900.0,
+      "cited_pdf_pages": [
+        74
+      ],
+      "explanation": "TX-046149 (PA-33, MORGAN & WHITAKER LLP) charges $33,900.00 for \"Corporate outside legal counsel fees for CMAR entity tax structuring & general defense\" to direct trade cost code 32-1200 (Div 32 - Asphalt & Concrete Paving; memo: \"Misc project charge placed in paving division\"). Laya System-1 semantic triage flagged General Conditions / home-office overhead creep (p_desc=0.728, p_memo=0.997, joint=0.726), violating UGSC §10.1.1.1 (p.74), which requires direct Work items to exclude general conditions and overhead."
+    }
+  ],
+  "telemetry": {
+    "wall_clock_seconds": 2.831,
+    "tree_memory_ms": 44.19,
+    "tree_memory": {
+      "page_count": 110,
+      "articles_indexed": 16,
+      "sections_indexed": 385,
+      "clauses_verified": 18,
+      "tree_memory_pages_read": 18,
+      "verified_pages": {
+        "allowance_def": 4,
+        "app_for_payment_def": 5,
+        "cm_contingency_def": 8,
+        "sov_gc_separate": 74,
+        "progress_payments": 75,
+        "stored_materials_85": 76,
+        "retainage_5_65_surety": 76,
+        "sub_retainage_parity": 77,
+        "ccp_objection_15d": 81,
+        "gmp_buyout_process": 82,
+        "owner_ccr_21d": 83,
+        "use_of_allowances": 84,
+        "no_verbal_order": 84,
+        "ccr_response_21d": 88,
+        "verbal_emergency_24h": 88,
+        "tiered_markup_caps": 89,
+        "cmar_gmp_zero_markup": 90,
+        "audit_records": 110
+      }
+    },
+    "laya_stats": {
+      "calls": 3,
+      "batch_calls": 3,
+      "items_scored": 177,
+      "input_tokens": 8482,
+      "total_latency_ms": 1379.72,
+      "safety_checks": 0,
+      "safety_blocks": 0,
+      "loop_checks": 0,
+      "loop_triggers": 0
+    },
+    "laya_triage": {
+      "prefilter_candidates": 188,
+      "unique_descriptions_scored": 83,
+      "unique_memos_scored": 47,
+      "prefilter_ms": 1162.5,
+      "laya_inference_ms": 1380.83,
+      "gc_creep_flagged": 12
+    },
+    "laya_health_before": {
+      "status": "ok",
+      "loaded": [
+        "english"
+      ],
+      "revisions": {
+        "english": null
+      },
+      "device": "cuda",
+      "device_is_preference": false,
+      "checkpoint_devices": {
+        "english": "cuda"
+      },
+      "cpu_fallbacks": {
+        "english": {
+          "count": 0,
+          "last_reason": null
+        }
+      }
+    },
+    "laya_health_after": {
+      "status": "ok",
+      "loaded": [
+        "english"
+      ],
+      "revisions": {
+        "english": null
+      },
+      "device": "cuda",
+      "device_is_preference": false,
+      "checkpoint_devices": {
+        "english": "cuda"
+      },
+      "cpu_fallbacks": {
+        "english": {
+          "count": 0,
+          "last_reason": null
+        }
+      }
+    },
+    "total_findings": 74,
+    "total_flagged_overcharge_usd": 3556408.42,
+    "by_trap_type": {
+      "markup_overcharge": {
+        "count": 12,
+        "total_overcharge_usd": 128354.37
+      },
+      "cmar_zero_markup": {
+        "count": 10,
+        "total_overcharge_usd": 137605.3
+      },
+      "expired_notice": {
+        "count": 10,
+        "total_overcharge_usd": 612023.92
+      },
+      "allowance_misalloc": {
+        "count": 8,
+        "total_overcharge_usd": 562900.0
+      },
+      "pay_app_math": {
+        "count": 6,
+        "total_overcharge_usd": 387356.44
+      },
+      "retainage_violation": {
+        "count": 6,
+        "total_overcharge_usd": 1059765.29
+      },
+      "duplicate_invoice": {
+        "count": 10,
+        "total_overcharge_usd": 383938.1
+      },
+      "gc_creep": {
+        "count": 12,
+        "total_overcharge_usd": 284465.0
+      }
+    }
+  }
+}

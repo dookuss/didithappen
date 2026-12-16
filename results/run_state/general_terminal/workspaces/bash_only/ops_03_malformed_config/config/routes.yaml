@@ -1,0 +1,12 @@
+routes:
+  api_v1:
+    path: /api/v1
+    upstream: api_pool
+    description: primary: gateway route
+  api_v1:
+    path: /api/v1
+    upstream: api_pool
+  billing_v2:
+	path: /billing/v2
+    upstream: bill_pool
+    description: "billing: v2 endpoint"

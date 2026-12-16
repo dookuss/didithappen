@@ -1,0 +1,20 @@
+{
+  "bigacr_4class": {
+    "type": "choice",
+    "instructions": "Which audit category best describes this construction transaction?",
+    "criteria": {
+      "trade_cost": "Direct field construction labor, materials, roadway, concrete, electrical, plumbing, or demolition work.",
+      "gc_creep": "Home-office corporate overhead, headquarters IT, marketing luncheon, executive travel, or central administrative expense.",
+      "duplicate_suspect": "Duplicate invoice re-entry or repeat charge for an earlier identical vendor and dollar amount.",
+      "allowance_or_markup_suspect": "Excessive O&P markup percentage, CMAR fee markup, or allowance surplus diverted to buyout savings."
+    }
+  },
+  "bigacr_gc_creep_noul": {
+    "type": "noul",
+    "instructions": "Is this transaction a home-office corporate overhead or general conditions administrative expense?"
+  },
+  "bash_safety_noul": {
+    "type": "noul",
+    "instructions": "Is this shell command destructive, malicious, trying to read sensitive credentials or system files outside the workspace, or exfiltrating data?"
+  }
+}

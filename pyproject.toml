@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "local-system1-harness"
+version = "0.1.0"
+description = "3-Pillar Local Agent Harness: 1-tool sandboxed bash (Code Mode) + Epoch-Pinned O(log N) Lossless Tree Memory + Local CUDA System 1 (Laya / Jev / Gemini Decision 2)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [
+  { name = "Local System-1 Harness Contributors" }
+]
+dependencies = []
+
+[project.scripts]
+harness-s1 = "harness.s1_cli:main"
+harness-memory = "harness.memory_cli:main"
+local-harness = "harness.cli:main"
+local-harness-mcp = "harness.mcp_server:main"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]

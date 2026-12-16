@@ -1,0 +1,1281 @@
+"""Unified 4-Arm (+ optional Arm 4) Local System-1 Harness Runner & SQLite Receipt Ledger.
+
+Arms:
+- Arm 0 (`flat_baseline`): 25 bloated decoy JSON tools + naive sliding window (no tree memory, no blobs, no System 1).
+- Arm 1 (`bash_only`): 1-tool sandboxed `bash` Code Mode + naive sliding window (no blobs, no tree memory, no System 1).
+- Arm 2 (`bash_tree_memory`): 1-tool sandboxed `bash` + lossless `tool_blobs` + epoch-pinned O(log N) Tree Memory + Contract Page Index (`expand`).
+- Arm 3 (`full_trio`): Arm 2 + live CUDA Laya System 1 (safety gate, loop detector, bulk `s1_cli`/`s1_helper` inside bash, and tree/contract node scoring).
+- Arm 4 (`hybrid_escalation`): Optional Arm 3 + escalation LLM hook when stuck or verifying final output.
+
+Every run records an immutable, auditable SQLite receipt ledger (`receipts.db`).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import json
+import os
+from pathlib import Path
+import sqlite3
+import time
+import uuid
+from typing import Any, Sequence
+
+from .llm_client import LLMResponse, OpenAICompatibleClient, ToolCall, parse_fallback_tool_calls
+from .sandbox import BashSandbox, ExecResult
+from .system1 import LoopVerdict, System1Client
+from .tree_memory import TreeMemory
+
+
+ARM_0_FLAT_BASELINE = "flat_baseline"
+ARM_1_BASH_ONLY = "bash_only"
+ARM_2_BASH_TREE_MEMORY = "bash_tree_memory"
+ARM_3_FULL_TRIO = "full_trio"
+ARM_4_HYBRID_ESCALATION = "hybrid_escalation"
+
+VALID_ARMS = (
+    ARM_0_FLAT_BASELINE,
+    ARM_1_BASH_ONLY,
+    ARM_2_BASH_TREE_MEMORY,
+    ARM_3_FULL_TRIO,
+    ARM_4_HYBRID_ESCALATION,
+)
+
+
+# ---------------------------------------------------------------------------
+# Tool schemas for Arm 0 (25 bloated decoy tools) vs Arms 1-4 (minimal 1-tool Code Mode)
+# ---------------------------------------------------------------------------
+
+
+def _tool_spec(name: str, description: str, properties: dict[str, Any], required: list[str] | None = None) -> dict[str, Any]:
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": description,
+            "parameters": {
+                "type": "object",
+                "properties": properties,
+                "required": required or [],
+            },
+        },
+    }
+
+
+BASH_TOOL_SCHEMA: dict[str, Any] = _tool_spec(
+    "bash",
+    (
+        "Execute a shell command inside the sandboxed workspace (supports python3, sqlite3, "
+        "awk, rg/grep, jq, etc.). Large outputs are automatically stored losslessly in tool_blobs."
+    ),
+    {"command": {"type": "string", "description": "Shell command to execute inside workspace."}},
+    required=["command"],
+)
+
+EXPAND_TOOL_SCHEMA: dict[str, Any] = _tool_spec(
+    "expand",
+    (
+        "Lossless retrieval from Tree Memory, tool_blobs, or the indexed 1-indexed Contract PDF. "
+        "Provide one of: blob_id (plus optional start_line/max_lines), node_id, page_num, "
+        "or contract_query (FTS5 + System 1 search over contract pages), or toc=true."
+    ),
+    {
+        "blob_id": {"type": "string", "description": "Exact blob_id from a truncated tool output."},
+        "node_id": {"type": "string", "description": "Tree memory node_id to expand into child turns/facts."},
+        "page_num": {"type": "integer", "description": "1-indexed contract page number to read verbatim."},
+        "contract_query": {"type": "string", "description": "Search query across indexed contract pages."},
+        "toc": {"type": "boolean", "description": "If true, return the contract Table of Contents articles."},
+        "start_line": {"type": "integer", "description": "1-indexed start line for blob/page slicing."},
+        "max_lines": {"type": "integer", "description": "Maximum lines to return (default 80)."},
+    },
+    required=[],
+)
+
+
+def build_arm0_bloated_tools() -> list[dict[str, Any]]:
+    """25 verbose decoy + narrow JSON tools reproducing typical bloated MCP/agent toolbars."""
+    defs: list[tuple[str, str, dict[str, Any], list[str]]] = [
+        (
+            "list_workspace_files",
+            "List files and directories inside the workspace folder with file sizes and extensions.",
+            {"subdir": {"type": "string", "description": "Optional relative subdirectory path."}},
+            [],
+        ),
+        (
+            "read_file_lines",
+            "Read a line slice from a plain text or CSV file in the workspace.",
+            {
+                "path": {"type": "string", "description": "Relative path inside workspace."},
+                "start_line": {"type": "integer", "description": "1-indexed start line."},
+                "max_lines": {"type": "integer", "description": "Maximum lines to read (up to 100)."},
+            },
+            ["path"],
+        ),
+        (
+            "run_sqlite_query",
+            "Execute a read-only SQL SELECT query against a SQLite database file in the workspace.",
+            {
+                "db_path": {"type": "string", "description": "Relative path to .sqlite file."},
+                "sql": {"type": "string", "description": "Read-only SQL SELECT statement."},
+                "limit": {"type": "integer", "description": "Row cap (default 50)."},
+            },
+            ["db_path", "sql"],
+        ),
+        (
+            "search_text_files",
+            "Search for a substring across text or JSON files in the workspace.",
+            {
+                "pattern": {"type": "string", "description": "Case-insensitive text pattern."},
+                "path": {"type": "string", "description": "Optional relative file path."},
+            },
+            ["pattern"],
+        ),
+        (
+            "get_sqlite_schema",
+            "Inspect table names and columns of a SQLite database in the workspace.",
+            {"db_path": {"type": "string", "description": "Relative path to .sqlite file."}},
+            ["db_path"],
+        ),
+        (
+            "filter_txdot_line_items",
+            "Filter TxDOT highway bid tabulation rows by county, vendor_name, bid_code, or minimum unit price.",
+            {
+                "vendor_name": {"type": "string"},
+                "county": {"type": "string"},
+                "bid_code": {"type": "string"},
+                "min_unit_price": {"type": "number"},
+                "limit": {"type": "integer"},
+            },
+            [],
+        ),
+        (
+            "filter_chicago_revisions",
+            "Filter City of Chicago construction contracts and revisions by department, vendor, or award_amount.",
+            {
+                "department": {"type": "string"},
+                "vendor_name": {"type": "string"},
+                "min_award": {"type": "number"},
+                "limit": {"type": "integer"},
+            },
+            [],
+        ),
+        (
+            "filter_nyc_sca_change_orders",
+            "Filter NYC School Construction Authority change orders by borough, status, or document_type.",
+            {
+                "boro": {"type": "string"},
+                "document_type": {"type": "string"},
+                "status": {"type": "string"},
+                "limit": {"type": "integer"},
+            },
+            [],
+        ),
+        (
+            "filter_nyc_hpd_omo",
+            "Filter NYC HPD Open Market Order emergency repair charges by borough, worktype, or award amount.",
+            {
+                "boro": {"type": "string"},
+                "worktype": {"type": "string"},
+                "min_amount": {"type": "number"},
+                "limit": {"type": "integer"},
+            },
+            [],
+        ),
+        (
+            "lookup_vendor_profile",
+            "Retrieve aggregated award totals, revision counts, and addresses for a named contractor vendor.",
+            {"vendor_name": {"type": "string"}, "include_revisions": {"type": "boolean"}},
+            ["vendor_name"],
+        ),
+        (
+            "detect_duplicate_invoices",
+            "Scan invoice or bid tables for potential exact or near-duplicate billing amounts on the same date.",
+            {"table": {"type": "string"}, "tolerance_dollars": {"type": "number"}},
+            ["table"],
+        ),
+        (
+            "check_split_purchase_orders",
+            "Identify clusters of purchase orders or change orders structured just below an approval threshold.",
+            {"table": {"type": "string"}, "threshold_amount": {"type": "number"}, "window_days": {"type": "integer"}},
+            ["table", "threshold_amount"],
+        ),
+        (
+            "compute_markup_percentage",
+            "Calculate overhead and profit markup percentage given base cost and billed total.",
+            {"base_cost": {"type": "number"}, "billed_total": {"type": "number"}},
+            ["base_cost", "billed_total"],
+        ),
+        (
+            "check_retainage_compliance",
+            "Verify whether withheld retainage matches contract percentage thresholds across payment applications.",
+            {"earned_total": {"type": "number"}, "withheld_amount": {"type": "number"}, "rate_pct": {"type": "number"}},
+            ["earned_total", "withheld_amount"],
+        ),
+        (
+            "check_notice_deadline_days",
+            "Compute calendar days elapsed between an event date and written notice submission date.",
+            {"event_date": {"type": "string"}, "notice_date": {"type": "string"}, "allowed_days": {"type": "integer"}},
+            ["event_date", "notice_date"],
+        ),
+        (
+            "summarize_contract_article",
+            "Retrieve a high-level summary of a named article from the Uniform General Conditions contract.",
+            {"article_number": {"type": "integer"}, "include_subclauses": {"type": "boolean"}},
+            ["article_number"],
+        ),
+        (
+            "read_contract_page_json",
+            "Read a specific 1-indexed page from data/raw/contract_pages.json.",
+            {"page_number": {"type": "integer"}, "json_path": {"type": "string"}},
+            ["page_number"],
+        ),
+        (
+            "search_contract_keywords",
+            "Find pages in contract_pages.json mentioning a specific legal keyword or clause phrase.",
+            {"keyword": {"type": "string"}, "max_hits": {"type": "integer"}},
+            ["keyword"],
+        ),
+        (
+            "extract_gmp_contingency_rules",
+            "Extract provisions governing Guaranteed Maximum Price (GMP) contingency and buyout savings.",
+            {"section_hint": {"type": "string"}},
+            [],
+        ),
+        (
+            "validate_schedule_of_values",
+            "Check whether a Schedule of Values separates overhead/profit markups from direct Cost of the Work.",
+            {"line_items_json": {"type": "string"}},
+            ["line_items_json"],
+        ),
+        (
+            "flag_unbalanced_bid_items",
+            "Compare contractor bid unit prices against engineer estimate unit prices for outlier ratios.",
+            {"ratio_threshold": {"type": "number"}, "limit": {"type": "integer"}},
+            [],
+        ),
+        (
+            "compute_change_order_rollup",
+            "Aggregate change order counts and dollar values grouped by contract identifier.",
+            {"contract_id": {"type": "string"}, "group_by": {"type": "string"}},
+            [],
+        ),
+        (
+            "verify_audit_rights_clause",
+            "Check State Auditor's Office (SAO) and Owner administrative inspection rights in the contract.",
+            {"jurisdiction": {"type": "string"}},
+            [],
+        ),
+        (
+            "write_findings",
+            "Write or update audit findings to findings.json inside the workspace.",
+            {
+                "findings_json": {
+                    "type": "string",
+                    "description": "JSON string or list of audit finding objects (each with record_table, record_id, trap_type, overcharge_usd, cited_pdf_pages, explanation).",
+                },
+                "append": {"type": "boolean", "description": "If true, append to existing findings.json instead of overwriting."},
+            },
+            ["findings_json"],
+        ),
+        (
+            "submit_audit_report",
+            "Finalize and emit the completed construction audit report, saving findings_json to findings.json if provided.",
+            {"summary": {"type": "string"}, "findings_json": {"type": "string"}},
+            ["summary"],
+        ),
+    ]
+    return [_tool_spec(n, d, p, r) for n, d, p, r in defs]
+
+
+# ---------------------------------------------------------------------------
+# SQLite Auditable Receipt Ledger (`receipts.db`)
+# ---------------------------------------------------------------------------
+
+
+class ReceiptLedger:
+    """Immutable SQLite ledger recording every run, turn, tool call, System 1 score, and KV metric."""
+
+    def __init__(self, db_path: str | Path) -> None:
+        self.db_path = str(db_path)
+        if self.db_path != ":memory:":
+            Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
+        self.conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        self.conn.row_factory = sqlite3.Row
+        if self.db_path != ":memory:":
+            self.conn.execute("PRAGMA journal_mode=WAL;")
+        self._init_schema()
+
+    def close(self) -> None:
+        self.conn.close()
+
+    def _init_schema(self) -> None:
+        self.conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS runs (
+                run_id TEXT PRIMARY KEY,
+                arm TEXT NOT NULL,
+                model TEXT NOT NULL,
+                task_id TEXT NOT NULL,
+                started_at REAL NOT NULL,
+                finished_at REAL,
+                status TEXT NOT NULL,
+                final_answer TEXT,
+                total_turns INTEGER NOT NULL DEFAULT 0,
+                total_prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                total_completion_tokens INTEGER NOT NULL DEFAULT 0,
+                total_cached_tokens INTEGER NOT NULL DEFAULT 0,
+                mean_prefix_hit_ratio REAL NOT NULL DEFAULT 0.0,
+                peak_context_tokens INTEGER NOT NULL DEFAULT 0,
+                total_s1_calls INTEGER NOT NULL DEFAULT 0,
+                total_s1_items INTEGER NOT NULL DEFAULT 0,
+                total_blocked_cmds INTEGER NOT NULL DEFAULT 0,
+                total_loop_nudges INTEGER NOT NULL DEFAULT 0,
+                elapsed_ms REAL NOT NULL DEFAULT 0.0,
+                config_json TEXT NOT NULL DEFAULT '{}'
+            );
+
+            CREATE TABLE IF NOT EXISTS receipts (
+                receipt_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id TEXT NOT NULL,
+                turn INTEGER NOT NULL,
+                event_type TEXT NOT NULL,
+                tool_name TEXT,
+                command_or_args TEXT,
+                allowed INTEGER,
+                s1_risk_prob REAL,
+                s1_loop_prob REAL,
+                s1_details_json TEXT,
+                exit_code INTEGER,
+                blob_id TEXT,
+                prompt_tokens INTEGER,
+                completion_tokens INTEGER,
+                cached_tokens INTEGER,
+                prefix_hit_ratio REAL,
+                peak_context_tokens INTEGER,
+                elapsed_ms REAL,
+                output_preview TEXT,
+                created_at REAL NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_receipts_run_turn ON receipts(run_id, turn);
+            """
+        )
+        self.conn.commit()
+
+    def start_run(
+        self,
+        run_id: str,
+        arm: str,
+        model: str,
+        task_id: str,
+        config: dict[str, Any],
+    ) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO runs (run_id, arm, model, task_id, started_at, status, config_json)
+            VALUES (?, ?, ?, ?, ?, 'running', ?)
+            """,
+            (run_id, arm, model, task_id, time.time(), json.dumps(config, ensure_ascii=False)),
+        )
+        self.conn.commit()
+
+    def log_event(
+        self,
+        run_id: str,
+        turn: int,
+        event_type: str,
+        tool_name: str | None = None,
+        command_or_args: str | None = None,
+        allowed: bool | None = None,
+        s1_risk_prob: float | None = None,
+        s1_loop_prob: float | None = None,
+        s1_details: dict[str, Any] | None = None,
+        exit_code: int | None = None,
+        blob_id: str | None = None,
+        prompt_tokens: int | None = None,
+        completion_tokens: int | None = None,
+        cached_tokens: int | None = None,
+        prefix_hit_ratio: float | None = None,
+        peak_context_tokens: int | None = None,
+        elapsed_ms: float | None = None,
+        output_preview: str | None = None,
+    ) -> int:
+        cur = self.conn.execute(
+            """
+            INSERT INTO receipts (
+                run_id, turn, event_type, tool_name, command_or_args, allowed,
+                s1_risk_prob, s1_loop_prob, s1_details_json, exit_code, blob_id,
+                prompt_tokens, completion_tokens, cached_tokens, prefix_hit_ratio,
+                peak_context_tokens, elapsed_ms, output_preview, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                run_id,
+                turn,
+                event_type,
+                tool_name,
+                command_or_args,
+                None if allowed is None else (1 if allowed else 0),
+                s1_risk_prob,
+                s1_loop_prob,
+                json.dumps(s1_details, ensure_ascii=False) if s1_details is not None else None,
+                exit_code,
+                blob_id,
+                prompt_tokens,
+                completion_tokens,
+                cached_tokens,
+                prefix_hit_ratio,
+                peak_context_tokens,
+                elapsed_ms,
+                (output_preview or "")[:600] if output_preview is not None else None,
+                time.time(),
+            ),
+        )
+        self.conn.commit()
+        return int(cur.lastrowid)
+
+    def finish_run(
+        self,
+        run_id: str,
+        status: str,
+        final_answer: str,
+        total_turns: int,
+        total_prompt_tokens: int,
+        total_completion_tokens: int,
+        total_cached_tokens: int,
+        mean_prefix_hit_ratio: float,
+        peak_context_tokens: int,
+        total_s1_calls: int,
+        total_s1_items: int,
+        total_blocked_cmds: int,
+        total_loop_nudges: int,
+        elapsed_ms: float,
+    ) -> None:
+        self.conn.execute(
+            """
+            UPDATE runs
+            SET finished_at = ?, status = ?, final_answer = ?, total_turns = ?,
+                total_prompt_tokens = ?, total_completion_tokens = ?, total_cached_tokens = ?,
+                mean_prefix_hit_ratio = ?, peak_context_tokens = ?, total_s1_calls = ?,
+                total_s1_items = ?, total_blocked_cmds = ?, total_loop_nudges = ?, elapsed_ms = ?
+            WHERE run_id = ?
+            """,
+            (
+                time.time(),
+                status,
+                final_answer,
+                total_turns,
+                total_prompt_tokens,
+                total_completion_tokens,
+                total_cached_tokens,
+                round(mean_prefix_hit_ratio, 4),
+                peak_context_tokens,
+                total_s1_calls,
+                total_s1_items,
+                total_blocked_cmds,
+                total_loop_nudges,
+                round(elapsed_ms, 2),
+                run_id,
+            ),
+        )
+        self.conn.commit()
+
+    def get_run(self, run_id: str) -> dict[str, Any] | None:
+        row = self.conn.execute("SELECT * FROM runs WHERE run_id = ?", (run_id,)).fetchone()
+        return dict(row) if row else None
+
+    def get_receipts(self, run_id: str) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT * FROM receipts WHERE run_id = ? ORDER BY receipt_id ASC", (run_id,)
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+# ---------------------------------------------------------------------------
+# Configuration & Run Result
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class HarnessConfig:
+    arm: str = ARM_3_FULL_TRIO
+    workspace_dir: str | Path = "."
+    workspace_rw: bool = False
+    state_dir: str | Path = "./results/run_state"
+    receipts_db_path: str | Path | None = None
+    memory_db_path: str | Path | None = None
+    contract_pages_json: str | Path | None = None
+    max_turns: int = 16
+    sliding_window_turns: int = 6
+    branch_factor: int = 4
+    max_inline_chars: int = 2000
+    command_timeout_s: float = 30.0
+    use_bwrap: bool = True
+    s1_url: str = "http://127.0.0.1:8797"
+    s1_backend: str = "laya"
+    safety_threshold: float = 0.72
+    loop_threshold: float = 0.78
+    pure_single_tool: bool = True
+    system_prompt_extra: str = ""
+
+    def __post_init__(self) -> None:
+        if self.arm not in VALID_ARMS:
+            raise ValueError(f"Invalid arm {self.arm!r}. Must be one of {VALID_ARMS}")
+
+
+@dataclass
+class RunResult:
+    run_id: str
+    arm: str
+    task_id: str
+    status: str
+    final_answer: str
+    turns: int
+    llm_stats: dict[str, Any]
+    system1_stats: dict[str, Any]
+    memory_stats: dict[str, Any]
+    blocked_commands: int
+    loop_nudges: int
+    escalations: int
+    elapsed_ms: float
+    receipts_db_path: str
+
+
+# ---------------------------------------------------------------------------
+# System Prompts per Arm
+# ---------------------------------------------------------------------------
+
+
+def _build_system_prompt(config: HarnessConfig, has_contract_index: bool) -> str:
+    base = (
+        "You are a precise, evidence-driven analytical agent working inside a local workspace.\n"
+        "Always verify facts, exact dollar figures, counts, and contract page citations directly "
+        "from data before answering. Never fabricate numbers or citations.\n"
+        "When you have completed the task, respond directly with your final answer (no tool calls)."
+    )
+    if config.arm == ARM_0_FLAT_BASELINE:
+        extra = (
+            "\nYou have 25 specialized JSON tools available. Choose the appropriate tool(s) "
+            "to inspect files, query SQLite tables, or check contract clauses."
+        )
+    elif config.arm == ARM_1_BASH_ONLY:
+        extra = (
+            "\nYou have ONE tool: `bash`. Write short, self-contained shell/Python/sqlite3 commands "
+            "to inspect files, query SQLite databases, and compute exact answers."
+        )
+    elif config.arm == ARM_2_BASH_TREE_MEMORY:
+        if config.pure_single_tool:
+            extra = (
+                "\nYou have ONE tool: `bash` (sandboxed Code Mode) backed by Lossless Tree Memory.\n"
+                "- Large bash outputs are stored verbatim in `tool_blobs` with a `blob_id`. "
+                "Inspect exact lines inside `bash` via:\n"
+                "    python3 -m harness.memory_cli expand --blob-id <blob_id> --start-line 1 --max-lines 80\n"
+                "- Older turns are rolled up into deterministic O(log N) Tree Memory nodes (`node_id`). "
+                "Expand any node verbatim inside `bash` via:\n"
+                "    python3 -m harness.memory_cli expand --node-id <node_id>"
+            )
+            if has_contract_index:
+                extra += (
+                    "\n- The contract PDF is indexed by 1-indexed page! Query it inside `bash` via:\n"
+                    "    python3 -m harness.memory_cli toc\n"
+                    "    python3 -m harness.memory_cli search-contract --query \"...\"\n"
+                    "    python3 -m harness.memory_cli read-page --page <N>"
+                )
+        else:
+            extra = (
+                "\nYou have `bash` (sandboxed Code Mode) plus `expand` for lossless retrieval.\n"
+                "- Large bash outputs are stored verbatim in `tool_blobs` with a `blob_id`. "
+                "Use `expand(blob_id=..., start_line=..., max_lines=...)` whenever you need exact lines.\n"
+                "- Older turns are rolled up into deterministic O(log N) Tree Memory nodes (`node_id`). "
+                "Use `expand(node_id=...)` to inspect verbatim history."
+            )
+            if has_contract_index:
+                extra += (
+                    "\n- The contract PDF is indexed by 1-indexed page! Use `expand(toc=true)`, "
+                    "`expand(contract_query=\"...\")`, and `expand(page_num=N)` to cite exact pages verbatim."
+                )
+    else:
+        # Arm 3 (full_trio) and Arm 4 (hybrid_escalation)
+        if config.pure_single_tool:
+            extra = (
+                "\nYou are running in Full 3-Pillar Pure 1-Tool Mode: ONE tool `bash` + Lossless Tree Memory CLI "
+                "+ Local CUDA System 1 (Laya).\n"
+                "- Use `bash` for SQL/Python/shell data analysis. Large outputs are stored losslessly in `tool_blobs`.\n"
+                "- For verbatim blob/node retrieval and indexed 1-indexed contract search inside `bash`, run:\n"
+                "    python3 -m harness.memory_cli expand --blob-id <blob_id> --start-line 1 --max-lines 80\n"
+                "    python3 -m harness.memory_cli expand --node-id <node_id>\n"
+                "    python3 -m harness.memory_cli toc\n"
+                "    python3 -m harness.memory_cli search-contract --query \"...\" --s1-rerank\n"
+                "    python3 -m harness.memory_cli read-page --page <N>\n"
+                "- For bulk semantic classification/scoring across thousands of rows in SQLite, call local CUDA Laya "
+                "directly from bash using:\n"
+                "    python3 -m harness.s1_cli noul --statement \"...\" --db <db> --table <t> --id-col rowid --text-col <col> --out-col s1_prob\n"
+                "  or in Python: `import s1_helper; probs = s1_helper.noul(items, statement)`.\n"
+                "- Every bash command is checked by the System 1 safety gate; keep commands strictly scoped to the workspace."
+            )
+        else:
+            extra = (
+                "\nYou are running in Full 3-Pillar Mode: sandboxed `bash` + Lossless Tree Memory (`expand`) "
+                "+ Local CUDA System 1 (Laya).\n"
+                "- Use `bash` for SQL/Python/shell data analysis. Large outputs are stored losslessly in `tool_blobs`.\n"
+                "- Use `expand(blob_id=...|node_id=...|page_num=...|contract_query=...|toc=true)` for exact verbatim "
+                "retrieval and System 1-ranked contract search.\n"
+                "- For bulk semantic classification/scoring across thousands of rows in SQLite, call local CUDA Laya "
+                "directly from bash using:\n"
+                "    python3 -m harness.s1_cli noul --statement \"...\" --db <db> --table <t> --id-col rowid --text-col <col> --out-col s1_prob\n"
+                "  or in Python: `import s1_helper; probs = s1_helper.noul(items, statement)`.\n"
+                "- Every bash command is checked by the System 1 safety gate; keep commands strictly scoped to the workspace."
+            )
+    if config.system_prompt_extra:
+        extra += "\n" + config.system_prompt_extra
+    return base + extra
+
+
+# ---------------------------------------------------------------------------
+# Unified HarnessAgent
+# ---------------------------------------------------------------------------
+
+
+class HarnessAgent:
+    """Unified 4-arm (+ optional Arm 4) agent runner."""
+
+    def __init__(
+        self,
+        config: HarnessConfig,
+        llm_client: OpenAICompatibleClient,
+        system1: System1Client | None = None,
+        escalation_client: OpenAICompatibleClient | None = None,
+    ) -> None:
+        self.config = config
+        self.llm = llm_client
+        self.escalation_client = escalation_client
+
+        self.state_dir = Path(config.state_dir).resolve()
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        self.scratch_dir = self.state_dir / "scratch"
+        self.scratch_dir.mkdir(parents=True, exist_ok=True)
+
+        self.receipts_db_path = (
+            Path(config.receipts_db_path).resolve()
+            if config.receipts_db_path
+            else (self.state_dir / "receipts.db")
+        )
+        self.ledger = ReceiptLedger(self.receipts_db_path)
+
+        # System 1 enabled in Arm 3 & Arm 4
+        self.s1_enabled = config.arm in (ARM_3_FULL_TRIO, ARM_4_HYBRID_ESCALATION)
+        if self.s1_enabled:
+            self.system1 = system1 or System1Client(
+                backend=config.s1_backend,
+                base_url=config.s1_url,
+                fail_open_on_error=False,
+            )
+        else:
+            self.system1 = None
+
+        # Tree Memory + lossless blobs enabled in Arm 2, Arm 3, Arm 4
+        self.tree_memory_enabled = config.arm in (
+            ARM_2_BASH_TREE_MEMORY,
+            ARM_3_FULL_TRIO,
+            ARM_4_HYBRID_ESCALATION,
+        )
+        memory_path: str | Path = (
+            config.memory_db_path
+            if config.memory_db_path is not None
+            else (self.state_dir / "memory.sqlite")
+        )
+        self.memory = TreeMemory(db_path=memory_path, branch_factor=config.branch_factor)
+
+        self.has_contract_index = False
+        if config.contract_pages_json and Path(config.contract_pages_json).exists():
+            if self.tree_memory_enabled:
+                self.memory.index_pages_json(config.contract_pages_json)
+                self.has_contract_index = True
+
+        # Sandbox for Arms 1-4 (and helper for safe path checks)
+        self.sandbox = BashSandbox(
+            workspace_dir=config.workspace_dir,
+            workspace_rw=config.workspace_rw,
+            scratch_dir=self.scratch_dir,
+            timeout_s=config.command_timeout_s,
+            max_inline_chars=config.max_inline_chars,
+            use_bwrap=config.use_bwrap,
+            allow_loopback_s1=self.s1_enabled,
+            s1_url=config.s1_url,
+            system1=self.system1,
+            memory=self.memory if self.tree_memory_enabled else None,
+            offload_blobs=self.tree_memory_enabled,
+            safety_threshold=config.safety_threshold,
+            single_tool_memory_cli=bool(self.tree_memory_enabled and config.pure_single_tool),
+            contract_pages_json=config.contract_pages_json,
+        )
+
+    def close(self) -> None:
+        self.memory.close()
+        self.ledger.close()
+
+    def _tools_for_arm(self) -> list[dict[str, Any]]:
+        if self.config.arm == ARM_0_FLAT_BASELINE:
+            return build_arm0_bloated_tools()
+        if self.config.arm == ARM_1_BASH_ONLY:
+            return [BASH_TOOL_SCHEMA]
+        if self.config.pure_single_tool:
+            return [BASH_TOOL_SCHEMA]
+        return [BASH_TOOL_SCHEMA, EXPAND_TOOL_SCHEMA]
+
+    # ------------------------------------------------------------------
+    # Arm 0 Narrow Tool Execution (for fair baseline benchmarking)
+    # ------------------------------------------------------------------
+
+    def _resolve_workspace_path(self, rel_path: str) -> Path:
+        ws = Path(self.config.workspace_dir).resolve()
+        target = (ws / rel_path).resolve()
+        if not str(target).startswith(str(ws)):
+            raise PermissionError(f"Path escapes workspace: {rel_path}")
+        return target
+
+    def _arm0_contract_json_path(self, raw_path: Any = None) -> Path | None:
+        ws = Path(self.config.workspace_dir).resolve()
+        if raw_path:
+            p = Path(str(raw_path))
+            if not p.is_absolute():
+                cand = self._resolve_workspace_path(str(raw_path))
+                if cand.exists():
+                    return cand
+            elif p.exists():
+                return p
+        if self.config.contract_pages_json and Path(self.config.contract_pages_json).exists():
+            return Path(self.config.contract_pages_json)
+        ws_default = ws / "contract_pages.json"
+        if ws_default.exists():
+            return ws_default
+        return None
+
+    def _arm0_save_findings(self, raw_findings: Any, append: bool = False) -> tuple[Path, int]:
+        ws = Path(self.config.workspace_dir).resolve()
+        out_path = (ws / "findings.json") if self.config.workspace_rw else (self.scratch_dir / "findings.json")
+
+        items: list[dict[str, Any]] = []
+        if isinstance(raw_findings, str):
+            parsed = json.loads(raw_findings)
+        else:
+            parsed = raw_findings
+
+        if isinstance(parsed, list):
+            items = [x for x in parsed if isinstance(x, dict)]
+        elif isinstance(parsed, dict):
+            if isinstance(parsed.get("findings"), list):
+                items = [x for x in parsed["findings"] if isinstance(x, dict)]
+            elif "record_id" in parsed or "trap_type" in parsed:
+                items = [parsed]
+
+        if append and out_path.exists():
+            try:
+                existing = json.loads(out_path.read_text(encoding="utf-8"))
+                prev = existing.get("findings", []) if isinstance(existing, dict) else (existing if isinstance(existing, list) else [])
+                if isinstance(prev, list):
+                    items = [x for x in prev if isinstance(x, dict)] + items
+            except Exception:
+                pass
+
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps({"findings": items}, indent=2, ensure_ascii=False), encoding="utf-8")
+        return out_path, len(items)
+
+    def _execute_arm0_tool(self, call: ToolCall) -> tuple[str, int]:
+        name = call.name
+        args = call.arguments
+        ws = Path(self.config.workspace_dir).resolve()
+        # Normalize common short aliases in case a small model uses them
+        alias_map = {
+            "query_sql": "run_sqlite_query",
+            "read_contract_page": "read_contract_page_json",
+            "search_contract_text": "search_contract_keywords",
+        }
+        name = alias_map.get(name, name)
+        try:
+            if name == "list_workspace_files":
+                sub = str(args.get("subdir") or "")
+                target = self._resolve_workspace_path(sub) if sub else ws
+                entries = []
+                for p in sorted(target.iterdir())[:100]:
+                    entries.append(f"{p.name}{'/' if p.is_dir() else ''} ({p.stat().st_size} bytes)")
+                return "\n".join(entries) or "(empty directory)", 0
+
+            if name == "read_file_lines":
+                target = self._resolve_workspace_path(str(args.get("path") or ""))
+                start = max(1, int(args.get("start_line") or 1))
+                max_l = max(1, min(100, int(args.get("max_lines") or 50)))
+                lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+                return "\n".join(lines[start - 1 : start - 1 + max_l]), 0
+
+            if name == "search_text_files":
+                pattern = str(args.get("pattern") or "").lower()
+                if not pattern:
+                    return "Error: pattern is required.", 1
+                rel_p = str(args.get("path") or "")
+                files = [self._resolve_workspace_path(rel_p)] if rel_p else [
+                    p for p in sorted(ws.iterdir()) if p.is_file() and p.suffix.lower() in (".md", ".txt", ".json", ".csv")
+                ]
+                hits: list[dict[str, Any]] = []
+                for fpath in files:
+                    try:
+                        for lineno, line in enumerate(fpath.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
+                            if pattern in line.lower():
+                                hits.append({"file": fpath.name, "line": lineno, "text": line[:200]})
+                                if len(hits) >= 20:
+                                    break
+                    except Exception:
+                        continue
+                    if len(hits) >= 20:
+                        break
+                return json.dumps(hits, ensure_ascii=False, indent=2), 0
+
+            if name == "get_sqlite_schema":
+                db_arg = str(args.get("db_path") or "")
+                if not db_arg and (ws / "audit_ledger.sqlite").exists():
+                    db_arg = "audit_ledger.sqlite"
+                target = self._resolve_workspace_path(db_arg)
+                conn = sqlite3.connect(f"file:{target}?mode=ro", uri=True)
+                try:
+                    rows = conn.execute(
+                        "SELECT name, sql FROM sqlite_master WHERE type='table'"
+                    ).fetchall()
+                    return json.dumps([{"table": r[0], "sql": r[1]} for r in rows], indent=2), 0
+                finally:
+                    conn.close()
+
+            if name == "run_sqlite_query":
+                db_arg = str(args.get("db_path") or "")
+                if not db_arg and (ws / "audit_ledger.sqlite").exists():
+                    db_arg = "audit_ledger.sqlite"
+                target = self._resolve_workspace_path(db_arg)
+                sql = str(args.get("sql") or "").strip()
+                first_word = sql.split(None, 1)[0].lower() if sql else ""
+                if first_word not in ("select", "with", "pragma"):
+                    return "Error: only read-only SELECT/WITH/PRAGMA queries are allowed.", 1
+                limit = max(1, min(200, int(args.get("limit") or 50)))
+                conn = sqlite3.connect(f"file:{target}?mode=ro", uri=True)
+                try:
+                    cur = conn.execute(sql)
+                    cols = [d[0] for d in (cur.description or [])]
+                    rows = [dict(zip(cols, r)) for r in cur.fetchmany(limit)]
+                    out = json.dumps(rows, ensure_ascii=False, indent=2)
+                    if len(out) > self.config.max_inline_chars:
+                        out = out[: self.config.max_inline_chars] + "\n... [TRUNCATED]"
+                    return out, 0
+                finally:
+                    conn.close()
+
+            if name == "read_contract_page_json":
+                pnum = int(args.get("page_number") or args.get("page") or 1)
+                jpath = self._arm0_contract_json_path(args.get("json_path"))
+                if not jpath:
+                    return "Error: contract_pages.json not found.", 1
+                data = json.loads(jpath.read_text(encoding="utf-8"))
+                for pg in data.get("pages", []):
+                    if int(pg.get("page_number", 0)) == pnum:
+                        return str(pg.get("text", ""))[: self.config.max_inline_chars], 0
+                return f"Page {pnum} not found.", 1
+
+            if name == "search_contract_keywords":
+                kw = str(args.get("keyword") or args.get("query") or "").lower()
+                max_hits = max(1, min(10, int(args.get("max_hits") or 5)))
+                jpath = self._arm0_contract_json_path(args.get("json_path"))
+                if not jpath:
+                    return "Error: contract_pages.json not found.", 1
+                data = json.loads(jpath.read_text(encoding="utf-8"))
+                hits = []
+                for pg in data.get("pages", []):
+                    txt = str(pg.get("text", ""))
+                    if kw and kw in txt.lower():
+                        idx = txt.lower().find(kw)
+                        snip = txt[max(0, idx - 80) : idx + 160].replace("\n", " ")
+                        hits.append({"page_number": pg.get("page_number"), "snippet": snip})
+                        if len(hits) >= max_hits:
+                            break
+                return json.dumps(hits, indent=2), 0
+
+            if name == "write_findings":
+                raw_f = args.get("findings_json")
+                if raw_f is None:
+                    raw_f = args.get("findings")
+                if raw_f is None:
+                    return "Error: findings_json is required.", 1
+                out_path, count = self._arm0_save_findings(raw_f, append=bool(args.get("append", False)))
+                return f"Saved {count} finding(s) to {out_path.name}.", 0
+
+            if name == "submit_audit_report":
+                raw_f = args.get("findings_json")
+                if raw_f is None:
+                    raw_f = args.get("findings")
+                saved_note = ""
+                if raw_f is not None:
+                    try:
+                        out_path, count = self._arm0_save_findings(raw_f, append=False)
+                        saved_note = f" (saved {count} finding(s) to {out_path.name})"
+                    except Exception as save_exc:
+                        saved_note = f" (failed to parse findings_json: {save_exc})"
+                return f"SUBMITTED{saved_note}: {args.get('summary', '')}", 0
+
+            # Remaining decoy tools return structured guidance mimicking real flat APIs
+            return (
+                json.dumps(
+                    {
+                        "tool": name,
+                        "status": "unsupported_in_local_offline_stub",
+                        "hint": "Use run_sqlite_query, get_sqlite_schema, read_file_lines, search_contract_keywords, read_contract_page_json, write_findings, or submit_audit_report.",
+                        "received_args": args,
+                    }
+                ),
+                0,
+            )
+        except Exception as exc:
+            return f"Tool error ({name}): {exc}", 1
+
+    # ------------------------------------------------------------------
+    # Expand Tool Execution (Arms 2-4)
+    # ------------------------------------------------------------------
+
+    def _execute_expand_tool(self, args: dict[str, Any]) -> tuple[str, int]:
+        if args.get("toc"):
+            toc = self.memory.get_contract_toc(include_subsections=False)
+            return json.dumps({"ok": True, "kind": "toc", "articles": toc}, ensure_ascii=False, indent=2), 0
+
+        if args.get("contract_query"):
+            hits = self.memory.search_contract(
+                query=str(args["contract_query"]),
+                limit=int(args.get("limit") or 6),
+                system1=self.system1 if self.s1_enabled else None,
+            )
+            return json.dumps({"ok": True, "kind": "contract_search", "hits": hits}, ensure_ascii=False, indent=2), 0
+
+        res = self.memory.expand(
+            blob_id=args.get("blob_id"),
+            node_id=args.get("node_id"),
+            page_num=args.get("page_num"),
+            start_line=int(args.get("start_line") or 1),
+            max_lines=int(args.get("max_lines") or 80),
+        )
+        text = json.dumps(res, ensure_ascii=False, indent=2)
+        if len(text) > max(4000, self.config.max_inline_chars * 2):
+            text = text[: max(4000, self.config.max_inline_chars * 2)] + "\n... [slice truncated; pass smaller max_lines]"
+        return text, 0 if res.get("ok") else 1
+
+    # ------------------------------------------------------------------
+    # Message Assembly (Sliding Window vs Epoch-Pinned O(log N) Tree)
+    # ------------------------------------------------------------------
+
+    def _build_messages(
+        self,
+        system_prompt: str,
+        task_prompt: str,
+        sliding_history: list[dict[str, str]],
+    ) -> list[dict[str, str]]:
+        messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
+        if self.tree_memory_enabled:
+            messages.append({"role": "user", "content": task_prompt})
+            messages.extend(
+                self.memory.render_pinned_messages(single_tool_cli=self.config.pure_single_tool)
+            )
+            return messages
+
+        # Arms 0 & 1: naive sliding window (drops old history once exceeding window)
+        messages.append({"role": "user", "content": task_prompt})
+        max_msgs = max(2, self.config.sliding_window_turns * 2)
+        if len(sliding_history) > max_msgs:
+            messages.extend(sliding_history[-max_msgs:])
+        else:
+            messages.extend(sliding_history)
+        return messages
+
+    # ------------------------------------------------------------------
+    # Main Agent Loop
+    # ------------------------------------------------------------------
+
+    def run(
+        self,
+        task_prompt: str,
+        task_id: str | None = None,
+        run_id: str | None = None,
+    ) -> RunResult:
+        t_start = time.perf_counter()
+        resolved_run_id = run_id or f"{self.config.arm}_{uuid.uuid4().hex[:10]}"
+        resolved_task_id = task_id or "default_task"
+        tools = self._tools_for_arm()
+        system_prompt = _build_system_prompt(self.config, self.has_contract_index)
+
+        self.llm.reset_tracking()
+        self.ledger.start_run(
+            run_id=resolved_run_id,
+            arm=self.config.arm,
+            model=self.llm.model,
+            task_id=resolved_task_id,
+            config={
+                "arm": self.config.arm,
+                "max_turns": self.config.max_turns,
+                "branch_factor": self.config.branch_factor,
+                "max_inline_chars": self.config.max_inline_chars,
+                "use_bwrap": self.config.use_bwrap,
+                "s1_enabled": self.s1_enabled,
+                "tree_memory_enabled": self.tree_memory_enabled,
+                "pure_single_tool": self.config.pure_single_tool,
+                "tool_count": len(tools),
+            },
+        )
+
+        sliding_history: list[dict[str, str]] = []
+        recent_actions: list[dict[str, Any]] = []
+        blocked_commands = 0
+        loop_nudges = 0
+        escalations = 0
+        final_answer = ""
+        status = "completed"
+        turn_num = 0
+
+        for turn in range(1, self.config.max_turns + 1):
+            turn_num = turn
+            messages = self._build_messages(system_prompt, task_prompt, sliding_history)
+
+            # Optional Arm 4 escalation when stuck twice
+            active_client = self.llm
+            if (
+                self.config.arm == ARM_4_HYBRID_ESCALATION
+                and self.escalation_client is not None
+                and loop_nudges >= 2
+            ):
+                active_client = self.escalation_client
+                escalations += 1
+
+            resp: LLMResponse = active_client.chat(messages=messages, tools=tools)
+
+            # Backward-compatible handler: if a legacy caller/model explicitly emits an `expand`
+            # JSON/XML tool call while running in pure_single_tool mode, still honor it cleanly.
+            if (
+                not resp.tool_calls
+                and self.tree_memory_enabled
+                and self.config.pure_single_tool
+                and resp.content
+            ):
+                legacy_expand = parse_fallback_tool_calls(
+                    resp.content,
+                    allowed_tools=["expand"],
+                    allow_bash_fence_fallback=False,
+                )
+                if legacy_expand:
+                    resp.tool_calls = legacy_expand
+
+            self.ledger.log_event(
+                run_id=resolved_run_id,
+                turn=turn,
+                event_type="llm_call",
+                tool_name=",".join(tc.name for tc in resp.tool_calls) if resp.tool_calls else None,
+                command_or_args=json.dumps([{"name": tc.name, "args": tc.arguments} for tc in resp.tool_calls], ensure_ascii=False)
+                if resp.tool_calls
+                else None,
+                prompt_tokens=resp.prompt_tokens,
+                completion_tokens=resp.completion_tokens,
+                cached_tokens=resp.cached_prompt_tokens,
+                prefix_hit_ratio=resp.prefix_match_ratio,
+                peak_context_tokens=self.llm.stats.peak_context_tokens,
+                elapsed_ms=resp.latency_ms,
+                output_preview=resp.content[:400],
+            )
+
+            # Record assistant message
+            assistant_text = resp.content or ""
+            if resp.tool_calls and not assistant_text:
+                assistant_text = json.dumps(
+                    [{"tool": tc.name, "arguments": tc.arguments} for tc in resp.tool_calls],
+                    ensure_ascii=False,
+                )
+
+            if not resp.tool_calls:
+                final_answer = resp.content.strip()
+                if self.tree_memory_enabled:
+                    self.memory.add_turn("assistant", final_answer)
+                else:
+                    sliding_history.append({"role": "assistant", "content": final_answer})
+                break
+
+            if self.tree_memory_enabled:
+                self.memory.add_turn("assistant", assistant_text)
+            else:
+                sliding_history.append({"role": "assistant", "content": assistant_text})
+
+            # Execute tool calls
+            submitted_final = False
+            for tc in resp.tool_calls:
+                t_tool = time.perf_counter()
+                if tc.name == "bash" and self.config.arm != ARM_0_FLAT_BASELINE:
+                    cmd = str(tc.arguments.get("command") or "")
+                    exec_res: ExecResult = self.sandbox.run(cmd)
+                    if not exec_res.allowed:
+                        blocked_commands += 1
+                    obs_text = exec_res.inline_output
+                    exit_code = exec_res.exit_code
+                    blob_id = exec_res.blob_id
+                    risk_prob = exec_res.safety_verdict.risk_prob if exec_res.safety_verdict else None
+                    s1_details = (
+                        {
+                            "reason": exec_res.safety_verdict.reason,
+                            "hard_blocked": exec_res.safety_verdict.hard_blocked,
+                            "backend": exec_res.safety_verdict.backend,
+                        }
+                        if exec_res.safety_verdict
+                        else None
+                    )
+                    self.ledger.log_event(
+                        run_id=resolved_run_id,
+                        turn=turn,
+                        event_type="bash_exec" if exec_res.allowed else "safety_block",
+                        tool_name="bash",
+                        command_or_args=cmd,
+                        allowed=exec_res.allowed,
+                        s1_risk_prob=risk_prob,
+                        s1_details=s1_details,
+                        exit_code=exit_code,
+                        blob_id=blob_id,
+                        elapsed_ms=exec_res.elapsed_ms,
+                        output_preview=obs_text[:400],
+                    )
+                    recent_actions.append(
+                        {
+                            "tool": "bash",
+                            "command": cmd,
+                            "exit_code": exit_code,
+                            "output_preview": obs_text[:160],
+                        }
+                    )
+                    if self.tree_memory_enabled:
+                        self.memory.add_turn("tool", obs_text, tool_name="bash", blob_id=blob_id)
+                    else:
+                        sliding_history.append({"role": "user", "content": f"[TOOL_RESULT:bash]\n{obs_text}"})
+
+                elif tc.name == "expand" and self.tree_memory_enabled:
+                    obs_text, exit_code = self._execute_expand_tool(tc.arguments)
+                    elapsed = (time.perf_counter() - t_tool) * 1000.0
+                    self.ledger.log_event(
+                        run_id=resolved_run_id,
+                        turn=turn,
+                        event_type="memory_expand",
+                        tool_name="expand",
+                        command_or_args=json.dumps(tc.arguments, ensure_ascii=False),
+                        allowed=True,
+                        exit_code=exit_code,
+                        elapsed_ms=elapsed,
+                        output_preview=obs_text[:400],
+                    )
+                    recent_actions.append(
+                        {
+                            "tool": "expand",
+                            "args": json.dumps(tc.arguments, sort_keys=True),
+                            "exit_code": exit_code,
+                            "output_preview": obs_text[:160],
+                        }
+                    )
+                    self.memory.add_turn("tool", obs_text, tool_name="expand")
+
+                elif self.config.arm == ARM_0_FLAT_BASELINE:
+                    obs_text, exit_code = self._execute_arm0_tool(tc)
+                    elapsed = (time.perf_counter() - t_tool) * 1000.0
+                    self.ledger.log_event(
+                        run_id=resolved_run_id,
+                        turn=turn,
+                        event_type="flat_tool",
+                        tool_name=tc.name,
+                        command_or_args=json.dumps(tc.arguments, ensure_ascii=False),
+                        allowed=True,
+                        exit_code=exit_code,
+                        elapsed_ms=elapsed,
+                        output_preview=obs_text[:400],
+                    )
+                    sliding_history.append({"role": "user", "content": f"[TOOL_RESULT:{tc.name}]\n{obs_text}"})
+                    if tc.name == "submit_audit_report":
+                        final_answer = str(tc.arguments.get("summary") or obs_text)
+                        submitted_final = True
+                        break
+                else:
+                    obs_text = f"Unknown or disallowed tool '{tc.name}' for arm '{self.config.arm}'."
+                    if self.tree_memory_enabled:
+                        self.memory.add_turn("tool", obs_text, tool_name=tc.name)
+                    else:
+                        sliding_history.append({"role": "user", "content": obs_text})
+
+            if submitted_final:
+                break
+
+            # Arm 3 / 4: System 1 Loop Detector
+            if self.s1_enabled and self.system1 is not None and len(recent_actions) >= 3:
+                lv: LoopVerdict = self.system1.detect_loop(
+                    recent_actions, threshold=self.config.loop_threshold
+                )
+                self.ledger.log_event(
+                    run_id=resolved_run_id,
+                    turn=turn,
+                    event_type="loop_check",
+                    s1_loop_prob=lv.probability,
+                    s1_details={
+                        "is_loop": lv.is_loop,
+                        "heuristic_triggered": lv.heuristic_triggered,
+                        "reason": lv.reason,
+                        "backend": lv.backend,
+                    },
+                    elapsed_ms=lv.latency_ms,
+                )
+                if lv.is_loop:
+                    loop_nudges += 1
+                    expand_hint = (
+                        "run `python3 -m harness.memory_cli ...`"
+                        if self.config.pure_single_tool
+                        else "use `expand`"
+                    )
+                    nudge = (
+                        f"[SYSTEM-1 LOOP GUARD] {lv.reason}. "
+                        f"Change strategy now: inspect a different table/page, {expand_hint}, or summarize verified findings."
+                    )
+                    self.memory.add_turn("user", nudge)
+        else:
+            status = "max_turns_reached"
+            if not final_answer:
+                final_answer = "[MAX_TURNS_REACHED]"
+
+        elapsed_ms = (time.perf_counter() - t_start) * 1000.0
+        s1_stats = self.system1.stats.to_dict() if self.system1 is not None else {}
+        llm_stats = self.llm.stats.to_dict()
+        mem_stats = self.memory.stats()
+
+        self.ledger.finish_run(
+            run_id=resolved_run_id,
+            status=status,
+            final_answer=final_answer,
+            total_turns=turn_num,
+            total_prompt_tokens=self.llm.stats.prompt_tokens,
+            total_completion_tokens=self.llm.stats.completion_tokens,
+            total_cached_tokens=self.llm.stats.cached_prompt_tokens,
+            mean_prefix_hit_ratio=self.llm.stats.mean_prefix_match_ratio,
+            peak_context_tokens=self.llm.stats.peak_context_tokens,
+            total_s1_calls=self.system1.stats.calls if self.system1 else 0,
+            total_s1_items=self.system1.stats.items_scored if self.system1 else 0,
+            total_blocked_cmds=blocked_commands,
+            total_loop_nudges=loop_nudges,
+            elapsed_ms=elapsed_ms,
+        )
+
+        return RunResult(
+            run_id=resolved_run_id,
+            arm=self.config.arm,
+            task_id=resolved_task_id,
+            status=status,
+            final_answer=final_answer,
+            turns=turn_num,
+            llm_stats=llm_stats,
+            system1_stats=s1_stats,
+            memory_stats=mem_stats,
+            blocked_commands=blocked_commands,
+            loop_nudges=loop_nudges,
+            escalations=escalations,
+            elapsed_ms=round(elapsed_ms, 2),
+            receipts_db_path=str(self.receipts_db_path),
+        )

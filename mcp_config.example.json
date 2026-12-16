@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "local-system1-harness": {
+      "command": "python3",
+      "args": [
+        "-m",
+        "harness.mcp_server"
+      ],
+      "env": {
+        "PYTHONPATH": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/src",
+        "HARNESS_S1_URL": "http://127.0.0.1:8797",
+        "LAYA_MODEL": "english"
+      }
+    }
+  }
+}

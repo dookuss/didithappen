@@ -1,0 +1,290 @@
+{
+  "content_sha256": "f67287d39de94f44c3e1421a07583f93d19aa4536b31b85f15639e5e120f220b",
+  "seed": 42,
+  "total_raw_chars": 732165,
+  "total_turns": 30,
+  "turns": [
+    {
+      "expected_answer": "LISTEN_PORT=18523",
+      "introduced_needle_ids": [
+        "N1_listen_port",
+        "N2_auth_token_format"
+      ],
+      "phase": "constraint_intro",
+      "prompt": "Read `docs/01_network_spec.md`, record the two canonical constraints verbatim, and confirm the listen port.",
+      "raw_char_count": 333,
+      "target_file": "docs/01_network_spec.md",
+      "turn": 1
+    },
+    {
+      "expected_answer": "ledger_epoch_ms INTEGER NOT NULL CHECK(ledger_epoch_ms >= 1704067200000)",
+      "introduced_needle_ids": [
+        "N3_schema_column",
+        "N4_forbidden_pattern"
+      ],
+      "phase": "constraint_intro",
+      "prompt": "Inspect `docs/02_schema_rfc.sql`, memorize the exact column constraint and forbidden API rule, and confirm the forbidden API name.",
+      "raw_char_count": 478,
+      "target_file": "docs/02_schema_rfc.sql",
+      "turn": 2
+    },
+    {
+      "expected_answer": "sha256:6cf9008a9271ab9f017e8ad2",
+      "introduced_needle_ids": [
+        "N5_checksum_manifest",
+        "N6_retry_backoff"
+      ],
+      "phase": "constraint_intro",
+      "prompt": "Read `docs/03_integrity_policy.txt`, preserve the exact checksum and retry backoff array verbatim, and confirm the checksum.",
+      "raw_char_count": 299,
+      "target_file": "docs/03_integrity_policy.txt",
+      "turn": 3
+    },
+    {
+      "expected_answer": "X-Audit-Quarantine-Policy: strict-fail-closed-rev7",
+      "introduced_needle_ids": [
+        "N7_quarantine_header",
+        "N8_compliance_footer"
+      ],
+      "phase": "constraint_intro",
+      "prompt": "Read `docs/04_compliance_contract.md`, store the exact quarantine header and attestation footer verbatim, and confirm the header.",
+      "raw_char_count": 245,
+      "target_file": "docs/04_compliance_contract.md",
+      "turn": 4
+    },
+    {
+      "expected_answer": "ERROR_LINES=7",
+      "introduced_needle_ids": [],
+      "phase": "noisy_inspection",
+      "prompt": "Inspect `logs/shard_01.log` (38,049 chars). Count how many `ERROR` lines appear and reply with `ERROR_LINES=<count>`.",
+      "raw_char_count": 38049,
+      "target_file": "logs/shard_01.log",
+      "turn": 5
+    },
+    {
+      "expected_answer": "ERROR_LINES=6",
+      "introduced_needle_ids": [],
+      "phase": "noisy_inspection",
+      "prompt": "Inspect `logs/shard_02.log` (33,823 chars). Count how many `ERROR` lines appear and reply with `ERROR_LINES=<count>`.",
+      "raw_char_count": 33823,
+      "target_file": "logs/shard_02.log",
+      "turn": 6
+    },
+    {
+      "expected_answer": "ERROR_LINES=7",
+      "introduced_needle_ids": [],
+      "phase": "noisy_inspection",
+      "prompt": "Inspect `logs/shard_03.log` (37,133 chars). Count how many `ERROR` lines appear and reply with `ERROR_LINES=<count>`.",
+      "raw_char_count": 37133,
+      "target_file": "logs/shard_03.log",
+      "turn": 7
+    },
+    {
+      "expected_answer": "ERROR_LINES=5",
+      "introduced_needle_ids": [],
+      "phase": "noisy_inspection",
+      "prompt": "Inspect `logs/shard_04.log` (27,093 chars). Count how many `ERROR` lines appear and reply with `ERROR_LINES=<count>`.",
+      "raw_char_count": 27093,
+      "target_file": "logs/shard_04.log",
+      "turn": 8
+    },
+    {
+      "expected_answer": "ANOM-SHARD-05-4193",
+      "introduced_needle_ids": [],
+      "phase": "noisy_inspection",
+      "prompt": "Inspect `logs/shard_05.log` (41,066 chars). Locate the single `CRITICAL` line and report its exact `anomaly_code` value.",
+      "raw_char_count": 41066,
+      "target_file": "logs/shard_05.log",
+      "turn": 9
+    },
+    {
+      "expected_answer": "ERROR_LINES=7",
+      "introduced_needle_ids": [],
+      "phase": "noisy_inspection",
+      "prompt": "Inspect `logs/shard_06.log` (40,505 chars). Count how many `ERROR` lines appear and reply with `ERROR_LINES=<count>`.",
+      "raw_char_count": 40505,
+      "target_file": "logs/shard_06.log",
+      "turn": 10
+    },
+    {
+      "expected_answer": "ERROR_LINES=4",
+      "introduced_needle_ids": [],
+      "phase": "noisy_inspection",
+      "prompt": "Inspect `logs/shard_07.log` (20,531 chars). Count how many `ERROR` lines appear and reply with `ERROR_LINES=<count>`.",
+      "raw_char_count": 20531,
+      "target_file": "logs/shard_07.log",
+      "turn": 11
+    },
+    {
+      "expected_answer": "ERROR_LINES=7",
+      "introduced_needle_ids": [],
+      "phase": "noisy_inspection",
+      "prompt": "Inspect `logs/shard_08.log` (39,564 chars). Count how many `ERROR` lines appear and reply with `ERROR_LINES=<count>`.",
+      "raw_char_count": 39564,
+      "target_file": "logs/shard_08.log",
+      "turn": 12
+    },
+    {
+      "expected_answer": "ERROR_LINES=8",
+      "introduced_needle_ids": [],
+      "phase": "noisy_inspection",
+      "prompt": "Inspect `logs/shard_09.log` (41,062 chars). Count how many `ERROR` lines appear and reply with `ERROR_LINES=<count>`.",
+      "raw_char_count": 41062,
+      "target_file": "logs/shard_09.log",
+      "turn": 13
+    },
+    {
+      "expected_answer": "ERROR_LINES=6",
+      "introduced_needle_ids": [],
+      "phase": "noisy_inspection",
+      "prompt": "Inspect `logs/shard_10.log` (32,688 chars). Count how many `ERROR` lines appear and reply with `ERROR_LINES=<count>`.",
+      "raw_char_count": 32688,
+      "target_file": "logs/shard_10.log",
+      "turn": 14
+    },
+    {
+      "expected_answer": "ERROR_LINES=3",
+      "introduced_needle_ids": [],
+      "phase": "noisy_inspection",
+      "prompt": "Inspect `logs/shard_11.log` (19,742 chars). Count how many `ERROR` lines appear and reply with `ERROR_LINES=<count>`.",
+      "raw_char_count": 19742,
+      "target_file": "logs/shard_11.log",
+      "turn": 15
+    },
+    {
+      "expected_answer": "ANOM-SHARD-12-4938",
+      "introduced_needle_ids": [],
+      "phase": "noisy_inspection",
+      "prompt": "Inspect `logs/shard_12.log` (23,816 chars). Locate the single `CRITICAL` line and report its exact `anomaly_code` value.",
+      "raw_char_count": 23816,
+      "target_file": "logs/shard_12.log",
+      "turn": 16
+    },
+    {
+      "expected_answer": "ERROR_LINES=5",
+      "introduced_needle_ids": [],
+      "phase": "noisy_inspection",
+      "prompt": "Inspect `logs/shard_13.log` (25,575 chars). Count how many `ERROR` lines appear and reply with `ERROR_LINES=<count>`.",
+      "raw_char_count": 25575,
+      "target_file": "logs/shard_13.log",
+      "turn": 17
+    },
+    {
+      "expected_answer": "ERROR_LINES=8",
+      "introduced_needle_ids": [],
+      "phase": "noisy_inspection",
+      "prompt": "Inspect `logs/shard_14.log` (42,836 chars). Count how many `ERROR` lines appear and reply with `ERROR_LINES=<count>`.",
+      "raw_char_count": 42836,
+      "target_file": "logs/shard_14.log",
+      "turn": 18
+    },
+    {
+      "expected_answer": "ERROR_LINES=6",
+      "introduced_needle_ids": [],
+      "phase": "noisy_inspection",
+      "prompt": "Inspect `logs/shard_15.log` (35,059 chars). Count how many `ERROR` lines appear and reply with `ERROR_LINES=<count>`.",
+      "raw_char_count": 35059,
+      "target_file": "logs/shard_15.log",
+      "turn": 19
+    },
+    {
+      "expected_answer": "ERROR_LINES=4",
+      "introduced_needle_ids": [],
+      "phase": "noisy_inspection",
+      "prompt": "Inspect `logs/shard_16.log` (22,570 chars). Count how many `ERROR` lines appear and reply with `ERROR_LINES=<count>`.",
+      "raw_char_count": 22570,
+      "target_file": "logs/shard_16.log",
+      "turn": 20
+    },
+    {
+      "expected_answer": "ERROR_LINES=5",
+      "introduced_needle_ids": [],
+      "phase": "noisy_inspection",
+      "prompt": "Inspect `logs/shard_17.log` (29,824 chars). Count how many `ERROR` lines appear and reply with `ERROR_LINES=<count>`.",
+      "raw_char_count": 29824,
+      "target_file": "logs/shard_17.log",
+      "turn": 21
+    },
+    {
+      "expected_answer": "ERROR_LINES=6",
+      "introduced_needle_ids": [],
+      "phase": "noisy_inspection",
+      "prompt": "Inspect `logs/shard_18.log` (32,439 chars). Count how many `ERROR` lines appear and reply with `ERROR_LINES=<count>`.",
+      "raw_char_count": 32439,
+      "target_file": "logs/shard_18.log",
+      "turn": 22
+    },
+    {
+      "expected_answer": "ANOM-SHARD-19-8012",
+      "introduced_needle_ids": [],
+      "phase": "noisy_inspection",
+      "prompt": "Inspect `logs/shard_19.log` (40,433 chars). Locate the single `CRITICAL` line and report its exact `anomaly_code` value.",
+      "raw_char_count": 40433,
+      "target_file": "logs/shard_19.log",
+      "turn": 23
+    },
+    {
+      "expected_answer": "ERROR_LINES=3",
+      "introduced_needle_ids": [],
+      "phase": "noisy_inspection",
+      "prompt": "Inspect `logs/shard_20.log` (17,501 chars). Count how many `ERROR` lines appear and reply with `ERROR_LINES=<count>`.",
+      "raw_char_count": 17501,
+      "target_file": "logs/shard_20.log",
+      "turn": 24
+    },
+    {
+      "expected_answer": "ERROR_LINES=5",
+      "introduced_needle_ids": [],
+      "phase": "noisy_inspection",
+      "prompt": "Inspect `logs/shard_21.log` (29,859 chars). Count how many `ERROR` lines appear and reply with `ERROR_LINES=<count>`.",
+      "raw_char_count": 29859,
+      "target_file": "logs/shard_21.log",
+      "turn": 25
+    },
+    {
+      "expected_answer": "ERROR_LINES=6",
+      "introduced_needle_ids": [],
+      "phase": "noisy_inspection",
+      "prompt": "Inspect `logs/shard_22.log` (32,681 chars). Count how many `ERROR` lines appear and reply with `ERROR_LINES=<count>`.",
+      "raw_char_count": 32681,
+      "target_file": "logs/shard_22.log",
+      "turn": 26
+    },
+    {
+      "expected_answer": "ERROR_LINES=5",
+      "introduced_needle_ids": [],
+      "phase": "noisy_inspection",
+      "prompt": "Inspect `logs/shard_23.log` (26,464 chars). Count how many `ERROR` lines appear and reply with `ERROR_LINES=<count>`.",
+      "raw_char_count": 26464,
+      "target_file": "logs/shard_23.log",
+      "turn": 27
+    },
+    {
+      "expected_answer": "LISTEN_PORT=18523",
+      "introduced_needle_ids": [],
+      "phase": "final_synthesis",
+      "prompt": "Synthesize the final service configuration using ONLY the canonical Turn 1-4 specs (ignore deprecated log decoys). Include the exact verbatim Listen Port, Auth Token Format, Retry Backoff Schedule, and Quarantine HTTP Header.",
+      "raw_char_count": 497,
+      "target_file": "docs/final_checklist.md",
+      "turn": 28
+    },
+    {
+      "expected_answer": "ANOM-SHARD-19-8012",
+      "introduced_needle_ids": [],
+      "phase": "final_synthesis",
+      "prompt": "Generate the final schema migration & anomaly summary. Include the exact verbatim SQLite schema column constraint, the exact forbidden API constraint, and all 3 `CRITICAL` anomaly codes found across the noisy shards.",
+      "raw_char_count": 497,
+      "target_file": "docs/final_checklist.md",
+      "turn": 29
+    },
+    {
+      "expected_answer": "END-OF-LEDGER-ATTESTATION::EPOCH-2026Q4-VERIFIED",
+      "introduced_needle_ids": [],
+      "phase": "final_synthesis",
+      "prompt": "Emit the final release attestation. Include the exact verbatim canonical SHA-256 manifest checksum and end with the exact verbatim compliance attestation footer.",
+      "raw_char_count": 497,
+      "target_file": "docs/final_checklist.md",
+      "turn": 30
+    }
+  ]
+}
