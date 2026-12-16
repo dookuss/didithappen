@@ -86,7 +86,7 @@ class LLMStats:
 
 _RE_XML_TOOL_CALL = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.DOTALL | re.IGNORECASE)
 _RE_FENCED_JSON = re.compile(r"```(?:json|tool_call|tool)\s*(.*?)\s*```", re.DOTALL | re.IGNORECASE)
-_RE_FENCED_BASH = re.compile(r"```(?:bash|sh|shell)\s*(.*?)\s*```", re.DOTALL | re.IGNORECASE)
+_RE_FENCED_BASH = re.compile(r"```(?:bash|sh|shell)(?:[ \t]*\r?\n|\s+)(.*?)\s*```", re.DOTALL | re.IGNORECASE)
 
 
 def _safe_json_loads(raw: str) -> Any | None:
@@ -163,11 +163,41 @@ def parse_fallback_tool_calls(
     content: str,
     allowed_tools: Sequence[str] | None = None,
     allow_bash_fence_fallback: bool = True,
+    prefer_bash_fence: bool = False,
+    first_bash_only: bool = False,
 ) -> list[ToolCall]:
     """Parse `<tool_call>`, fenced JSON, or fenced bash tool invocations from text."""
     text = content or ""
     allowed_set = set(allowed_tools) if allowed_tools is not None else None
     calls: list[ToolCall] = []
+
+    def _extract_bash_fences() -> list[ToolCall]:
+        if not (
+            allow_bash_fence_fallback
+            and (allowed_set is None or "bash" in allowed_set)
+            and "FINAL_ANSWER" not in text
+        ):
+            return []
+        found: list[ToolCall] = []
+        for idx, match in enumerate(_RE_FENCED_BASH.finditer(text), start=1):
+            cmd = match.group(1).strip()
+            if cmd:
+                found.append(
+                    ToolCall(
+                        id=f"tc_bash_fence_{idx}",
+                        name="bash",
+                        arguments={"command": cmd},
+                        parse_mode="bash_fence",
+                    )
+                )
+                if first_bash_only:
+                    break
+        return found
+
+    if prefer_bash_fence:
+        bash_calls = _extract_bash_fences()
+        if bash_calls:
+            return bash_calls
 
     # 1. XML <tool_call>...</tool_call>
     for idx, match in enumerate(_RE_XML_TOOL_CALL.finditer(text), start=1):
@@ -224,23 +254,7 @@ def parse_fallback_tool_calls(
             return calls
 
     # 4. Fenced bash fallback (only when `bash` is allowed and no final answer marker)
-    if (
-        allow_bash_fence_fallback
-        and (allowed_set is None or "bash" in allowed_set)
-        and "FINAL_ANSWER" not in text
-    ):
-        for idx, match in enumerate(_RE_FENCED_BASH.finditer(text), start=1):
-            cmd = match.group(1).strip()
-            if cmd:
-                calls.append(
-                    ToolCall(
-                        id=f"tc_bash_fence_{idx}",
-                        name="bash",
-                        arguments={"command": cmd},
-                        parse_mode="bash_fence",
-                    )
-                )
-    return calls
+    return _extract_bash_fences()
 
 
 # ---------------------------------------------------------------------------
@@ -319,6 +333,15 @@ def _post_chat_completions(
 # ---------------------------------------------------------------------------
 
 
+def _is_transient_llm_error(exc: Exception) -> bool:
+    if isinstance(exc, (TimeoutError, ConnectionError, http.client.HTTPException, OSError)):
+        return True
+    msg = str(exc)
+    if "LLM HTTP 5" in msg or "LLM HTTP 429" in msg:
+        return True
+    return False
+
+
 class OpenAICompatibleClient:
     """OpenAI-compatible chat completions client with tool fallback & KV-cache tracking."""
 
@@ -331,6 +354,8 @@ class OpenAICompatibleClient:
         temperature: float = 0.0,
         max_tokens: int = 1024,
         allow_bash_fence_fallback: bool = True,
+        max_retries: int = 2,
+        retry_backoff_s: float = 2.0,
         transport: Callable[[str, dict[str, Any], dict[str, str], float], dict[str, Any]] | None = None,
     ) -> None:
         self.model = model
@@ -349,6 +374,8 @@ class OpenAICompatibleClient:
         self.temperature = float(temperature)
         self.max_tokens = int(max_tokens)
         self.allow_bash_fence_fallback = allow_bash_fence_fallback
+        self.max_retries = max(0, int(max_retries))
+        self.retry_backoff_s = max(0.0, float(retry_backoff_s))
         self._transport = transport or _post_chat_completions
 
         self.stats = LLMStats()
@@ -364,6 +391,9 @@ class OpenAICompatibleClient:
         tools: Sequence[dict[str, Any]] | None = None,
         temperature: float | None = None,
         max_tokens: int | None = None,
+        fallback_allowed_tools: Sequence[str] | None = None,
+        prefer_bash_fence: bool = False,
+        first_bash_only: bool = False,
     ) -> LLMResponse:
         prompt_str = canonicalize_prompt(messages, tools)
         total_prompt_chars = len(prompt_str)
@@ -393,7 +423,17 @@ class OpenAICompatibleClient:
 
         url = f"{self.base_url}/chat/completions"
         t0 = time.perf_counter()
-        raw = self._transport(url, payload, headers, self.timeout_s)
+        raw: dict[str, Any] | None = None
+        for attempt in range(self.max_retries + 1):
+            try:
+                raw = self._transport(url, payload, headers, self.timeout_s)
+                break
+            except Exception as exc:
+                if attempt >= self.max_retries or not _is_transient_llm_error(exc):
+                    raise
+                if self.retry_backoff_s > 0:
+                    time.sleep(self.retry_backoff_s * (attempt + 1))
+        assert raw is not None
         latency_ms = (time.perf_counter() - t0) * 1000.0
 
         choices = raw.get("choices") or []
@@ -409,6 +449,8 @@ class OpenAICompatibleClient:
                 for t in tools
                 if isinstance(t, dict) and isinstance(t.get("function"), dict) and "name" in t["function"]
             ]
+        elif fallback_allowed_tools is not None:
+            allowed_tool_names = list(fallback_allowed_tools)
 
         # Parse native OpenAI tool_calls first
         parsed_calls: list[ToolCall] = []
@@ -449,6 +491,8 @@ class OpenAICompatibleClient:
                 content,
                 allowed_tools=allowed_tool_names,
                 allow_bash_fence_fallback=self.allow_bash_fence_fallback,
+                prefer_bash_fence=prefer_bash_fence,
+                first_bash_only=first_bash_only,
             )
 
         usage = raw.get("usage") or {}

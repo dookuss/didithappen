@@ -5,6 +5,8 @@ data/raw/
 data/audit_workspace/
 data/ground_truth/
 data/laya_splits/
+data/third_party_exercism/
+data/third_party_exercism_setB/
 hf_export/*/model.safetensors
 hf_export/*/adapter/*.safetensors
 results/bigacr_runs/

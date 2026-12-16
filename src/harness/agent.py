@@ -509,7 +509,8 @@ class HarnessConfig:
     max_turns: int = 16
     sliding_window_turns: int = 6
     branch_factor: int = 4
-    max_inline_chars: int = 2000
+    tree_activate_tokens: int = 10_000
+    max_inline_chars: int = 8000
     command_timeout_s: float = 30.0
     use_bwrap: bool = True
     s1_url: str = "http://127.0.0.1:8797"
@@ -517,6 +518,7 @@ class HarnessConfig:
     safety_threshold: float = 0.72
     loop_threshold: float = 0.78
     pure_single_tool: bool = True
+    text_based_bash: bool = True
     enable_s1_prompt_hint: bool = False
     system_prompt_extra: str = ""
 
@@ -560,14 +562,23 @@ def _build_system_prompt(config: HarnessConfig, has_contract_index: bool) -> str
     elif config.arm == ARM_1_BASH_ONLY or config.pure_single_tool:
         # Invisible-harness minimal prompt: identical crisp prompt as `bash_only` across
         # bash_only, bash_tree_memory, full_trio, and hybrid_escalation in pure_single_tool mode.
-        prompt = (
-            "You are a precise, evidence-driven analytical agent working inside a local workspace.\n"
-            "Always verify facts, exact figures, and counts directly from data before answering. "
-            "Never fabricate numbers or citations.\n"
-            "When you have completed the task, respond directly with your final answer (no tool calls).\n"
-            "You have ONE tool: `bash`. Write short, self-contained shell/Python/sqlite3 commands "
-            "to inspect files, edit code/data when needed, and compute exact answers."
-        )
+        if config.text_based_bash:
+            prompt = (
+                "You are a precise, evidence-driven analytical agent working inside a local workspace.\n"
+                "Always verify facts, exact figures, and counts directly from data before answering. "
+                "Never fabricate numbers or citations.\n"
+                "To execute a shell command inside the workspace, include ONE ```bash code block in your response; "
+                "when you have finished the task, respond with plain text and NO ```bash block."
+            )
+        else:
+            prompt = (
+                "You are a precise, evidence-driven analytical agent working inside a local workspace.\n"
+                "Always verify facts, exact figures, and counts directly from data before answering. "
+                "Never fabricate numbers or citations.\n"
+                "When you have completed the task, respond directly with your final answer (no tool calls).\n"
+                "You have ONE tool: `bash`. Write short, self-contained shell/Python/sqlite3 commands "
+                "to inspect files, edit code/data when needed, and compute exact answers."
+            )
         if has_contract_index and config.arm in (
             ARM_2_BASH_TREE_MEMORY,
             ARM_3_FULL_TRIO,
@@ -672,7 +683,11 @@ class HarnessAgent:
             if config.memory_db_path is not None
             else (self.state_dir / "memory.sqlite")
         )
-        self.memory = TreeMemory(db_path=memory_path, branch_factor=config.branch_factor)
+        self.memory = TreeMemory(
+            db_path=memory_path,
+            branch_factor=config.branch_factor,
+            tree_activate_tokens=config.tree_activate_tokens,
+        )
 
         self.has_contract_index = False
         if config.contract_pages_json and Path(config.contract_pages_json).exists():
@@ -701,6 +716,13 @@ class HarnessAgent:
     def close(self) -> None:
         self.memory.close()
         self.ledger.close()
+
+    def _is_text_based_bash(self) -> bool:
+        return bool(
+            self.config.text_based_bash
+            and self.config.arm != ARM_0_FLAT_BASELINE
+            and (self.config.arm == ARM_1_BASH_ONLY or self.config.pure_single_tool)
+        )
 
     def _tools_for_arm(self) -> list[dict[str, Any]]:
         if self.config.arm == ARM_0_FLAT_BASELINE:
@@ -963,8 +985,12 @@ class HarnessAgent:
         messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
         if self.tree_memory_enabled:
             messages.append({"role": "user", "content": task_prompt})
+            base_tokens = max(1, (len(system_prompt) + len(task_prompt) + 3) // 4)
             messages.extend(
-                self.memory.render_pinned_messages(single_tool_cli=self.config.pure_single_tool)
+                self.memory.render_pinned_messages(
+                    single_tool_cli=self.config.pure_single_tool,
+                    base_tokens=base_tokens,
+                )
             )
             return messages
 
@@ -991,6 +1017,8 @@ class HarnessAgent:
         resolved_run_id = run_id or f"{self.config.arm}_{uuid.uuid4().hex[:10]}"
         resolved_task_id = task_id or "default_task"
         tools = self._tools_for_arm()
+        text_bash_mode = self._is_text_based_bash()
+        llm_tools = None if text_bash_mode else tools
         system_prompt = _build_system_prompt(self.config, self.has_contract_index)
 
         self.llm.reset_tracking()
@@ -1003,12 +1031,14 @@ class HarnessAgent:
                 "arm": self.config.arm,
                 "max_turns": self.config.max_turns,
                 "branch_factor": self.config.branch_factor,
+                "tree_activate_tokens": self.config.tree_activate_tokens,
                 "max_inline_chars": self.config.max_inline_chars,
                 "use_bwrap": self.config.use_bwrap,
                 "s1_enabled": self.s1_enabled,
                 "tree_memory_enabled": self.tree_memory_enabled,
                 "pure_single_tool": self.config.pure_single_tool,
-                "tool_count": len(tools),
+                "text_based_bash": text_bash_mode,
+                "tool_count": 0 if text_bash_mode else len(tools),
             },
         )
 
@@ -1035,7 +1065,25 @@ class HarnessAgent:
                 active_client = self.escalation_client
                 escalations += 1
 
-            resp: LLMResponse = active_client.chat(messages=messages, tools=tools)
+            try:
+                resp: LLMResponse = active_client.chat(
+                    messages=messages,
+                    tools=llm_tools,
+                    fallback_allowed_tools=["bash"] if text_bash_mode else None,
+                    prefer_bash_fence=text_bash_mode,
+                    first_bash_only=text_bash_mode,
+                )
+            except Exception as exc:
+                err_msg = f"{type(exc).__name__}: {exc}"
+                status = "llm_error"
+                final_answer = f"[LLM_ERROR] {err_msg}"
+                self.ledger.log_event(
+                    run_id=resolved_run_id,
+                    turn=turn,
+                    event_type="llm_error",
+                    output_preview=err_msg[:400],
+                )
+                break
 
             # Backward-compatible handler: if a legacy caller/model explicitly emits an `expand`
             # JSON/XML tool call while running in pure_single_tool mode, still honor it cleanly.

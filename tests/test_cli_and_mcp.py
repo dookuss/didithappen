@@ -167,6 +167,7 @@ class TestBwrapNoTtyNoiseAndSingleToolMode(unittest.TestCase):
                 max_inline_chars=450,
                 use_bwrap=True,
                 pure_single_tool=True,
+                text_based_bash=False,
             )
             agent = HarnessAgent(cfg, llm_client=llm)
             try:

@@ -791,5 +791,206 @@ class TestFourArmEndToEnd(unittest.TestCase):
             ledger.close()
 
 
+# ---------------------------------------------------------------------------
+# 6. v3 General Architecture Upgrades Tests
+# ---------------------------------------------------------------------------
+
+
+class TestV3GeneralArchitectureUpgrades(unittest.TestCase):
+    def test_default_inline_cap_is_8000(self) -> None:
+        cfg = HarnessConfig()
+        self.assertEqual(cfg.max_inline_chars, 8000)
+        self.assertEqual(cfg.tree_activate_tokens, 10_000)
+        self.assertTrue(cfg.text_based_bash)
+
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            sb = BashSandbox(workspace_dir=ws, use_bwrap=False)
+            self.assertEqual(sb.max_inline_chars, 8000)
+            # ~5000-char source listing should stay verbatim inline (not truncated)
+            (ws / "medium.py").write_text("x = 1\n" * 800, encoding="utf-8")
+            r_med = sb.run("cat medium.py")
+            self.assertEqual(r_med.exit_code, 0)
+            self.assertFalse(r_med.truncated)
+            self.assertIsNone(r_med.blob_id)
+
+            # >8000-char dump should offload losslessly to tool_blobs when TreeMemory attached
+            mem = TreeMemory(":memory:")
+            sb2 = BashSandbox(workspace_dir=ws, use_bwrap=False, memory=mem, offload_blobs=True)
+            (ws / "huge.log").write_text("LOG_LINE_0123456789\n" * 600, encoding="utf-8")
+            r_big = sb2.run("cat huge.log")
+            self.assertTrue(r_big.truncated)
+            self.assertIsNotNone(r_big.blob_id)
+            mem.close()
+
+    def test_budget_gated_passthrough_and_automatic_ologn_switch(self) -> None:
+        mem = TreeMemory(":memory:", branch_factor=4, tree_activate_tokens=600)
+
+        # Add 10 short turns (~200 tokens total < 600 threshold) -> stays in verbatim pass-through
+        for i in range(1, 11):
+            role = "assistant" if i % 2 == 1 else "tool"
+            mem.add_turn(role, f"Short turn {i} exact_val=V{i}", tool_name="bash" if role == "tool" else None)
+
+        msgs_pass = mem.render_pinned_messages(base_tokens=100)
+        self.assertEqual(len(msgs_pass), 10)
+        self.assertFalse(mem.stats()["tree_view_active"])
+        self.assertFalse(any("Notes from earlier turns:" in m["content"] for m in msgs_pass))
+        # Background SQLite tree STILL built losslessly while in pass-through mode!
+        self.assertGreaterEqual(mem.stats()["frontier_nodes"], 2)
+        self.assertEqual(mem.stats()["turns"], 10)
+
+        # Verify 100% prefix match (byte-identical append-only) while below threshold
+        p_before = canonicalize_prompt(msgs_pass)
+        mem.add_turn("assistant", "Short turn 11 exact_val=V11")
+        msgs_pass2 = mem.render_pinned_messages(base_tokens=100)
+        p_after = canonicalize_prompt(msgs_pass2)
+        self.assertEqual(common_prefix_len(p_before, p_after), len(p_before))
+        self.assertFalse(mem.stats()["tree_view_active"])
+
+        # Push raw turns cleanly above threshold (600 tokens) -> automatic O(log N) switch!
+        for i in range(12, 21):
+            role = "assistant" if i % 2 == 1 else "tool"
+            mem.add_turn(
+                role,
+                f"Long turn {i} payload: " + ("abcdefghij " * 40),
+                tool_name="bash" if role == "tool" else None,
+            )
+
+        msgs_tree = mem.render_pinned_messages(base_tokens=100)
+        self.assertTrue(mem.stats()["tree_view_active"])
+        self.assertTrue(msgs_tree[0]["content"].startswith("Notes from earlier turns:"))
+        self.assertLess(len(msgs_tree), 20)
+        # Early turn facts remain preserved in the O(log N) frontier & lossless SQLite log
+        self.assertIn("exact_val=V1", msgs_tree[0]["content"])
+        self.assertEqual(mem.stats()["turns"], 20)
+        mem.close()
+
+    def test_text_based_bash_mode_loop_retry_and_partial_error_result(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td) / "workspace"
+            ws.mkdir()
+            (ws / "data.txt").write_text("ALPHA=42\n", encoding="utf-8")
+
+            seen_payloads: list[dict[str, Any]] = []
+            call_count = {"n": 0}
+
+            def flaky_text_transport(
+                url: str, payload: dict[str, Any], headers: dict[str, str], timeout_s: float
+            ) -> dict[str, Any]:
+                call_count["n"] += 1
+                seen_payloads.append(payload)
+                # Simulate transient HTTP 500 on first attempt -> should retry cleanly
+                if call_count["n"] == 1:
+                    raise RuntimeError("LLM HTTP 500 from http://mock.local/v1/chat/completions: transient parser error")
+                if call_count["n"] == 2:
+                    # Two bash blocks emitted: only the FIRST should be executed in text_based_bash mode
+                    return {
+                        "choices": [
+                            {
+                                "message": {
+                                    "role": "assistant",
+                                    "content": (
+                                        "Let me check data.txt first.\n"
+                                        "```bash\ncat data.txt\n```\n"
+                                        "```bash\necho SHOULD_NOT_RUN\n```"
+                                    ),
+                                }
+                            }
+                        ]
+                    }
+                # Final answer includes a JSON snippet with "name" (must NOT be misparsed as a tool call!)
+                return {
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": 'Verified from data.txt: `ALPHA=42`.\n```json\n{"name": "Adam", "value": 42}\n```',
+                            }
+                        }
+                    ]
+                }
+
+            llm = OpenAICompatibleClient(
+                model="mock-qwen3-coder:30b",
+                base_url="http://mock.local/v1",
+                max_retries=2,
+                retry_backoff_s=0.0,
+                transport=flaky_text_transport,
+            )
+            ag = HarnessAgent(
+                HarnessConfig(
+                    arm=ARM_3_FULL_TRIO,
+                    workspace_dir=ws,
+                    state_dir=Path(td) / "st_text",
+                    s1_backend="heuristic",
+                    pure_single_tool=True,
+                    text_based_bash=True,
+                    use_bwrap=False,
+                ),
+                llm_client=llm,
+            )
+            res = ag.run("Read ALPHA from data.txt.", task_id="text_bash_test")
+            ag.close()
+
+            self.assertEqual(res.status, "completed")
+            self.assertEqual(res.turns, 2)
+            self.assertIn("ALPHA=42", res.final_answer)
+            # Confirm tools=None was sent on every HTTP call (no "tools" key in payload!)
+            for p in seen_payloads:
+                self.assertNotIn("tools", p)
+            # Confirm only the first bash block executed (not SHOULD_NOT_RUN)
+            ledger = ReceiptLedger(res.receipts_db_path)
+            bash_events = [r for r in ledger.get_receipts(res.run_id) if r["event_type"] == "bash_exec"]
+            ledger.close()
+            self.assertEqual(len(bash_events), 1)
+            self.assertEqual(bash_events[0]["command_or_args"], "cat data.txt")
+
+            # Verify unrecoverable LLM error mid-run returns partial RunResult cleanly (no crash!)
+            err_calls = {"n": 0}
+
+            def mid_run_fail_transport(
+                url: str, payload: dict[str, Any], headers: dict[str, str], timeout_s: float
+            ) -> dict[str, Any]:
+                err_calls["n"] += 1
+                if err_calls["n"] == 1:
+                    return {
+                        "choices": [
+                            {
+                                "message": {
+                                    "role": "assistant",
+                                    "content": "```sh\ncat data.txt\n```",
+                                }
+                            }
+                        ]
+                    }
+                raise RuntimeError("LLM HTTP 500 from http://mock.local/v1/chat/completions: permanent failure")
+
+            llm_err = OpenAICompatibleClient(
+                model="mock-qwen3-coder:30b",
+                base_url="http://mock.local/v1",
+                max_retries=1,
+                retry_backoff_s=0.0,
+                transport=mid_run_fail_transport,
+            )
+            ag_err = HarnessAgent(
+                HarnessConfig(
+                    arm=ARM_2_BASH_TREE_MEMORY,
+                    workspace_dir=ws,
+                    state_dir=Path(td) / "st_err",
+                    pure_single_tool=True,
+                    text_based_bash=True,
+                    use_bwrap=False,
+                ),
+                llm_client=llm_err,
+            )
+            res_err = ag_err.run("Read data.txt then fail.", task_id="mid_err_test")
+            ag_err.close()
+
+            self.assertEqual(res_err.status, "llm_error")
+            self.assertEqual(res_err.turns, 2)
+            self.assertIn("[LLM_ERROR]", res_err.final_answer)
+            self.assertEqual(res_err.llm_stats["calls"], 1)  # Turn 1 telemetry preserved!
+
+
 if __name__ == "__main__":
     unittest.main()

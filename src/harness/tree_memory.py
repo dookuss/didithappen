@@ -248,10 +248,13 @@ class TreeMemory:
         db_path: str | Path = ":memory:",
         branch_factor: int = 4,
         read_only: bool = False,
+        tree_activate_tokens: int = 0,
     ) -> None:
         self.db_path = str(db_path)
         self.branch_factor = max(2, int(branch_factor))
         self.read_only = bool(read_only)
+        self.tree_activate_tokens = max(0, int(tree_activate_tokens))
+        self._tree_view_active: bool = False
         if self.read_only:
             if self.db_path == ":memory:":
                 raise ValueError("Cannot open ':memory:' TreeMemory in read_only mode.")
@@ -669,6 +672,16 @@ class TreeMemory:
         ).fetchall()
         return [dict(r) for r in rows]
 
+    def get_all_turns(self) -> list[dict[str, Any]]:
+        """Return every immutable turn stored in SQLite in chronological order."""
+        rows = self.conn.execute(
+            """
+            SELECT * FROM turns
+            ORDER BY turn_id ASC
+            """
+        ).fetchall()
+        return [dict(r) for r in rows]
+
     def get_hot_tail_turns(self, keep_prev_epochs: int = 0) -> list[dict[str, Any]]:
         """Return turns in the current active epoch (and optionally `keep_prev_epochs` prior epochs)."""
         min_epoch = max(0, self._current_epoch - max(0, int(keep_prev_epochs)))
@@ -682,14 +695,53 @@ class TreeMemory:
         ).fetchall()
         return [dict(r) for r in rows]
 
-    def render_pinned_messages(self, single_tool_cli: bool = False) -> list[dict[str, str]]:
-        """Render epoch-pinned O(log N) memory + growing hot tail as chat messages.
+    @staticmethod
+    def _format_turn_message(t: dict[str, Any]) -> dict[str, str]:
+        role = t["role"]
+        content = t["content"]
+        if role not in ("user", "assistant", "system"):
+            # Normalize tool observations into deterministic user blocks for universal OpenAI compatibility
+            tool_label = t["tool_name"] or role
+            content = f"[TOOL_RESULT:{tool_label}]\n{content}"
+            role = "user"
+        return {"role": role, "content": content}
 
-        Within an epoch (B turns), the rolled-up frontier and the immediately preceding
-        completed epoch stay byte-identical while the active epoch only appends, keeping
-        4..8 verbatim recent messages live so small models retain immediate file/tool context
-        while preserving high KV-cache prefix hits.
+    def estimate_raw_turn_tokens(self) -> int:
+        """Estimate total tokens across all verbatim turns stored in SQLite."""
+        total = 0
+        for t in self.get_all_turns():
+            msg = self._format_turn_message(t)
+            total += _estimate_tokens(msg["content"]) + 4
+        return total
+
+    def render_pinned_messages(
+        self,
+        single_tool_cli: bool = False,
+        base_tokens: int = 0,
+        tree_activate_tokens: int | None = None,
+    ) -> list[dict[str, str]]:
+        """Render budget-gated lossless pass-through OR epoch-pinned O(log N) tree frontier.
+
+        While `base_tokens + raw_turn_tokens <= threshold` (when `threshold > 0`), returns all
+        verbatim turns in append-only order so short/medium tasks enjoy 100% lossless verbatim
+        context and near-100% local KV-cache prefix reuse. Once raw context exceeds `threshold`
+        (or when `threshold == 0`), seamlessly switches to the pre-built O(log N) lossless tree
+        frontier + epoch-pinned growing hot tail.
         """
+        threshold = (
+            self.tree_activate_tokens
+            if tree_activate_tokens is None
+            else max(0, int(tree_activate_tokens))
+        )
+        if threshold > 0:
+            all_turns = self.get_all_turns()
+            formatted_all = [self._format_turn_message(t) for t in all_turns]
+            raw_turn_tokens = sum(_estimate_tokens(m["content"]) + 4 for m in formatted_all)
+            if (max(0, int(base_tokens)) + raw_turn_tokens) <= threshold:
+                self._tree_view_active = False
+                return formatted_all
+
+        self._tree_view_active = True
         messages: list[dict[str, str]] = []
         # Keep the immediately preceding completed epoch verbatim in the hot tail so a model
         # never wakes up with 0 recent messages right after an epoch boundary.
@@ -705,14 +757,7 @@ class TreeMemory:
             messages.append({"role": "user", "content": tree_msg})
 
         for t in self.get_hot_tail_turns(keep_prev_epochs=1):
-            role = t["role"]
-            content = t["content"]
-            if role not in ("user", "assistant", "system"):
-                # Normalize tool observations into deterministic user blocks for universal OpenAI compatibility
-                tool_label = t["tool_name"] or role
-                content = f"[TOOL_RESULT:{tool_label}]\n{content}"
-                role = "user"
-            messages.append({"role": role, "content": content})
+            messages.append(self._format_turn_message(t))
         return messages
 
     def render_context_text(self) -> str:
@@ -760,6 +805,9 @@ class TreeMemory:
             "turns": turns_n,
             "current_epoch": self._current_epoch,
             "branch_factor": self.branch_factor,
+            "tree_activate_tokens": self.tree_activate_tokens,
+            "tree_view_active": self._tree_view_active,
+            "raw_turns_tokens_est": self.estimate_raw_turn_tokens(),
             "hot_tail_turns": hot_n,
             "frontier_nodes": frontier_n,
             "total_tree_nodes": nodes_n,

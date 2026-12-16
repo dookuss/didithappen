@@ -74,7 +74,7 @@ class BashSandbox:
         workspace_rw: bool = False,
         scratch_dir: str | Path | None = None,
         timeout_s: float = 30.0,
-        max_inline_chars: int = 2000,
+        max_inline_chars: int = 8000,
         use_bwrap: bool = True,
         allow_loopback_s1: bool = False,
         s1_url: str = "http://127.0.0.1:8797",
