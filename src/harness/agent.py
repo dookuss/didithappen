@@ -41,6 +41,14 @@ VALID_ARMS = (
     ARM_4_HYBRID_ESCALATION,
 )
 
+COMPLETION_SENTINEL = "COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"
+MAX_CONSECUTIVE_FORMAT_ERRORS = 4
+FORMAT_ERROR_REPROMPT = (
+    "Format error: no ```bash command block found. "
+    "Put your shell command inside a single ```bash ... ``` block (do not just show code in prose). "
+    f"When the task is completely done and verified, run `echo {COMPLETION_SENTINEL}`."
+)
+
 
 # ---------------------------------------------------------------------------
 # Tool schemas for Arm 0 (25 bloated decoy tools) vs Arms 1-4 (minimal 1-tool Code Mode)
@@ -567,8 +575,9 @@ def _build_system_prompt(config: HarnessConfig, has_contract_index: bool) -> str
                 "You are a precise, evidence-driven analytical agent working inside a local workspace.\n"
                 "Always verify facts, exact figures, and counts directly from data before answering. "
                 "Never fabricate numbers or citations.\n"
-                "To execute a shell command inside the workspace, include ONE ```bash code block in your response; "
-                "when you have finished the task, respond with plain text and NO ```bash block."
+                "Every action must contain exactly ONE ```bash ... ``` code block to execute a shell command inside the workspace. "
+                f"Only when the task is completely finished and verified, run `echo {COMPLETION_SENTINEL}` inside your final ```bash block "
+                f"(or output `{COMPLETION_SENTINEL}` on its own line after verification)."
             )
         else:
             prompt = (
@@ -1047,6 +1056,7 @@ class HarnessAgent:
         blocked_commands = 0
         loop_nudges = 0
         escalations = 0
+        consecutive_format_errors = 0
         final_answer = ""
         status = "completed"
         turn_num = 0
@@ -1127,12 +1137,40 @@ class HarnessAgent:
                 )
 
             if not resp.tool_calls:
-                final_answer = resp.content.strip()
+                if not text_bash_mode or COMPLETION_SENTINEL in (resp.content or ""):
+                    final_answer = resp.content.strip()
+                    if self.tree_memory_enabled:
+                        self.memory.add_turn("assistant", final_answer)
+                    else:
+                        sliding_history.append({"role": "assistant", "content": final_answer})
+                    break
+
+                # In text_based_bash mode, a reply without a ```bash block and without the explicit
+                # completion sentinel is a format error (e.g. prose or a ```python snippet), not completion.
+                consecutive_format_errors += 1
                 if self.tree_memory_enabled:
-                    self.memory.add_turn("assistant", final_answer)
+                    self.memory.add_turn("assistant", assistant_text)
                 else:
-                    sliding_history.append({"role": "assistant", "content": final_answer})
-                break
+                    sliding_history.append({"role": "assistant", "content": assistant_text})
+                self.ledger.log_event(
+                    run_id=resolved_run_id,
+                    turn=turn,
+                    event_type="format_error",
+                    s1_details={
+                        "consecutive_format_errors": consecutive_format_errors,
+                        "max_consecutive_format_errors": MAX_CONSECUTIVE_FORMAT_ERRORS,
+                    },
+                    output_preview=(resp.content or "")[:400],
+                )
+                if consecutive_format_errors >= MAX_CONSECUTIVE_FORMAT_ERRORS:
+                    status = "format_error_limit"
+                    final_answer = resp.content.strip() or "[FORMAT_ERROR_LIMIT]"
+                    break
+                if self.tree_memory_enabled:
+                    self.memory.add_turn("user", FORMAT_ERROR_REPROMPT)
+                else:
+                    sliding_history.append({"role": "user", "content": FORMAT_ERROR_REPROMPT})
+                continue
 
             if self.tree_memory_enabled:
                 self.memory.add_turn("assistant", assistant_text)
@@ -1144,6 +1182,7 @@ class HarnessAgent:
             for tc in resp.tool_calls:
                 t_tool = time.perf_counter()
                 if tc.name == "bash" and self.config.arm != ARM_0_FLAT_BASELINE:
+                    consecutive_format_errors = 0
                     cmd = str(tc.arguments.get("command") or "")
                     exec_res: ExecResult = self.sandbox.run(cmd)
                     if not exec_res.allowed:
@@ -1188,7 +1227,22 @@ class HarnessAgent:
                     else:
                         sliding_history.append({"role": "user", "content": f"[TOOL_RESULT:bash]\n{obs_text}"})
 
+                    if (
+                        text_bash_mode
+                        and exec_res.allowed
+                        and exit_code == 0
+                        and COMPLETION_SENTINEL in (exec_res.stdout or "")
+                    ):
+                        stdout_clean = (exec_res.stdout or "").strip()
+                        if assistant_text.strip() and stdout_clean and stdout_clean != COMPLETION_SENTINEL:
+                            final_answer = f"{assistant_text.strip()}\n\n{stdout_clean}"
+                        else:
+                            final_answer = assistant_text.strip() or stdout_clean
+                        submitted_final = True
+                        break
+
                 elif tc.name == "expand" and self.tree_memory_enabled:
+                    consecutive_format_errors = 0
                     obs_text, exit_code = self._execute_expand_tool(tc.arguments)
                     elapsed = (time.perf_counter() - t_tool) * 1000.0
                     self.ledger.log_event(

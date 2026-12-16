@@ -615,7 +615,16 @@ class TestFourArmEndToEnd(unittest.TestCase):
                             }
                         ]
                     },
-                    {"choices": [{"message": {"role": "assistant", "content": "Arm 1 total is $23,200.00."}}]},
+                    {
+                        "choices": [
+                            {
+                                "message": {
+                                    "role": "assistant",
+                                    "content": "Arm 1 total is $23,200.00.\nCOMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT",
+                                }
+                            }
+                        ]
+                    },
                 ]
             )
             ag1 = HarnessAgent(
@@ -650,7 +659,10 @@ class TestFourArmEndToEnd(unittest.TestCase):
                             {
                                 "message": {
                                     "role": "assistant",
-                                    "content": "Arm 2 verified Section 11.8.4 on page 90: GMP 0% markup unless GMP increases.",
+                                    "content": (
+                                        "Arm 2 verified Section 11.8.4 on page 90: GMP 0% markup unless GMP increases.\n"
+                                        "COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"
+                                    ),
                                 }
                             }
                         ]
@@ -719,7 +731,10 @@ class TestFourArmEndToEnd(unittest.TestCase):
                             {
                                 "message": {
                                     "role": "assistant",
-                                    "content": "Arm 3 flagged change_order #1 ($15,000) under Section 11.8.4 (page 90).",
+                                    "content": (
+                                        "Arm 3 flagged change_order #1 ($15,000) under Section 11.8.4 (page 90).\n"
+                                        "COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"
+                                    ),
                                 }
                             }
                         ]
@@ -756,7 +771,21 @@ class TestFourArmEndToEnd(unittest.TestCase):
             loop_cmd = '<tool_call>{"name":"bash","arguments":{"command":"echo repeating"}}</tool_call>'
             llm4_small = _make_mock_llm([{"choices": [{"message": {"role": "assistant", "content": loop_cmd}}]}] * 6)
             llm4_big = _make_mock_llm(
-                [{"choices": [{"message": {"role": "assistant", "content": "Escalated model broke the loop cleanly."}}]}]
+                [
+                    {
+                        "choices": [
+                            {
+                                "message": {
+                                    "role": "assistant",
+                                    "content": (
+                                        "Escalated model broke the loop cleanly.\n"
+                                        "COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"
+                                    ),
+                                }
+                            }
+                        ]
+                    }
+                ]
             )
             ag4 = HarnessAgent(
                 HarnessConfig(
@@ -904,7 +933,11 @@ class TestV3GeneralArchitectureUpgrades(unittest.TestCase):
                         {
                             "message": {
                                 "role": "assistant",
-                                "content": 'Verified from data.txt: `ALPHA=42`.\n```json\n{"name": "Adam", "value": 42}\n```',
+                                "content": (
+                                    'Verified from data.txt: `ALPHA=42`.\n'
+                                    '```json\n{"name": "Adam", "value": 42}\n```\n'
+                                    "COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"
+                                ),
                             }
                         }
                     ]
@@ -990,6 +1023,213 @@ class TestV3GeneralArchitectureUpgrades(unittest.TestCase):
             self.assertEqual(res_err.turns, 2)
             self.assertIn("[LLM_ERROR]", res_err.final_answer)
             self.assertEqual(res_err.llm_stats["calls"], 1)  # Turn 1 telemetry preserved!
+
+    def test_v31_prose_python_triggers_format_error_reprompt_and_recovers(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td) / "workspace"
+            ws.mkdir()
+
+            seen_messages: list[list[dict[str, Any]]] = []
+            turn_i = {"n": 0}
+
+            def recover_transport(
+                url: str, payload: dict[str, Any], headers: dict[str, str], timeout_s: float
+            ) -> dict[str, Any]:
+                turn_i["n"] += 1
+                seen_messages.append(list(payload.get("messages", [])))
+                if turn_i["n"] == 1:
+                    # Turn 1: prose + ```python snippet (NO ```bash fence, NO completion sentinel)
+                    return {
+                        "choices": [
+                            {
+                                "message": {
+                                    "role": "assistant",
+                                    "content": (
+                                        "Here is the Python implementation:\n"
+                                        "```python\n"
+                                        "def answer():\n"
+                                        "    return 42\n"
+                                        "```"
+                                    ),
+                                }
+                            }
+                        ]
+                    }
+                if turn_i["n"] == 2:
+                    # Turn 2: model sees format-error reprompt and writes the file via ```bash
+                    return {
+                        "choices": [
+                            {
+                                "message": {
+                                    "role": "assistant",
+                                    "content": (
+                                        "Writing the solution to `sol.py` and verifying:\n"
+                                        "```bash\n"
+                                        "cat <<'EOF' > sol.py\n"
+                                        "def answer():\n"
+                                        "    return 42\n"
+                                        "EOF\n"
+                                        "python3 -c 'import sol; assert sol.answer() == 42; print(\"OK\")'\n"
+                                        "```"
+                                    ),
+                                }
+                            }
+                        ]
+                    }
+                return {
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": "Verified `sol.py` returns 42.\nCOMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT",
+                            }
+                        }
+                    ]
+                }
+
+            llm = OpenAICompatibleClient(
+                model="mock-qwen3-coder:30b",
+                base_url="http://mock.local/v1",
+                transport=recover_transport,
+            )
+            ag = HarnessAgent(
+                HarnessConfig(
+                    arm=ARM_3_FULL_TRIO,
+                    workspace_dir=ws,
+                    workspace_rw=True,
+                    state_dir=Path(td) / "st_recover",
+                    s1_backend="heuristic",
+                    pure_single_tool=True,
+                    text_based_bash=True,
+                    use_bwrap=False,
+                ),
+                llm_client=llm,
+            )
+            res = ag.run("Create sol.py with answer() returning 42.", task_id="v31_recover")
+            ag.close()
+
+            self.assertEqual(res.status, "completed")
+            self.assertEqual(res.turns, 3)
+            self.assertTrue((ws / "sol.py").exists())
+            self.assertIn("return 42", (ws / "sol.py").read_text(encoding="utf-8"))
+            # Turn 2 must have received the format-error reprompt from Turn 1
+            turn2_last = seen_messages[1][-1]
+            self.assertEqual(turn2_last["role"], "user")
+            self.assertIn("Format error: no ```bash command block found", turn2_last["content"])
+            self.assertIn("COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT", turn2_last["content"])
+
+            # Verify receipts.db logged the format_error event + recovered bash_exec
+            ledger = ReceiptLedger(res.receipts_db_path)
+            receipts = ledger.get_receipts(res.run_id)
+            ledger.close()
+            fmt_events = [r for r in receipts if r["event_type"] == "format_error"]
+            bash_events = [r for r in receipts if r["event_type"] == "bash_exec"]
+            self.assertEqual(len(fmt_events), 1)
+            self.assertEqual(len(bash_events), 1)
+
+            # Verify 4 consecutive format errors abort cleanly with status="format_error_limit"
+            broken_llm = _make_mock_llm(
+                [{"choices": [{"message": {"role": "assistant", "content": "Just prose, no bash."}}]}] * 6
+            )
+            ag_broken = HarnessAgent(
+                HarnessConfig(
+                    arm=ARM_3_FULL_TRIO,
+                    workspace_dir=ws,
+                    state_dir=Path(td) / "st_broken",
+                    s1_backend="heuristic",
+                    pure_single_tool=True,
+                    text_based_bash=True,
+                    use_bwrap=False,
+                    max_turns=10,
+                ),
+                llm_client=broken_llm,
+            )
+            res_broken = ag_broken.run("Do something.", task_id="v31_broken")
+            ag_broken.close()
+            self.assertEqual(res_broken.status, "format_error_limit")
+            self.assertEqual(res_broken.turns, 4)
+
+    def test_v31_echo_complete_sentinel_terminates_cleanly(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td) / "workspace"
+            ws.mkdir()
+            (ws / "val.py").write_text("X = 1\n", encoding="utf-8")
+
+            llm = _make_mock_llm(
+                [
+                    # Turn 1: failing verification chained with `&& echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`
+                    # Must NOT exit because exit_code != 0 and sentinel was not printed!
+                    {
+                        "choices": [
+                            {
+                                "message": {
+                                    "role": "assistant",
+                                    "content": (
+                                        "Checking val.py:\n"
+                                        "```bash\n"
+                                        "python3 -c 'import val; assert val.X == 99' && echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\n"
+                                        "```"
+                                    ),
+                                }
+                            }
+                        ]
+                    },
+                    # Turn 2: fix val.py and echo sentinel on success -> must exit cleanly!
+                    {
+                        "choices": [
+                            {
+                                "message": {
+                                    "role": "assistant",
+                                    "content": (
+                                        "Updated val.py to X = 99 and verified:\n"
+                                        "```bash\n"
+                                        "printf 'X = 99\\n' > val.py && python3 -c 'import val; assert val.X == 99; print(\"ALL_PASS\")' && echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\n"
+                                        "```"
+                                    ),
+                                }
+                            }
+                        ]
+                    },
+                    # Turn 3 should NEVER be called
+                    {
+                        "choices": [
+                            {
+                                "message": {
+                                    "role": "assistant",
+                                    "content": "```bash\necho SHOULD_NOT_RUN\n```",
+                                }
+                            }
+                        ]
+                    },
+                ]
+            )
+            ag = HarnessAgent(
+                HarnessConfig(
+                    arm=ARM_3_FULL_TRIO,
+                    workspace_dir=ws,
+                    workspace_rw=True,
+                    state_dir=Path(td) / "st_echo_done",
+                    s1_backend="heuristic",
+                    pure_single_tool=True,
+                    text_based_bash=True,
+                    use_bwrap=False,
+                    max_turns=6,
+                ),
+                llm_client=llm,
+            )
+            res = ag.run("Set X = 99 in val.py.", task_id="v31_echo_done")
+            ag.close()
+
+            self.assertEqual(res.status, "completed")
+            self.assertEqual(res.turns, 2)
+            self.assertIn("ALL_PASS", res.final_answer)
+            self.assertEqual((ws / "val.py").read_text(encoding="utf-8").strip(), "X = 99")
+            ledger = ReceiptLedger(res.receipts_db_path)
+            bash_events = [r for r in ledger.get_receipts(res.run_id) if r["event_type"] == "bash_exec"]
+            ledger.close()
+            self.assertEqual(len(bash_events), 2)
+            self.assertNotEqual(bash_events[0]["exit_code"], 0)
+            self.assertEqual(bash_events[1]["exit_code"], 0)
 
 
 if __name__ == "__main__":
