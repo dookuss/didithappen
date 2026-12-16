@@ -221,16 +221,26 @@ class TestSystem1LiveLaya(unittest.TestCase):
         res_jev = jev.query("state", {"noul_q": {"type": "noul", "instructions": "test"}})
         self.assertEqual(res_jev["answers"]["noul_q"]["noul"], 0.88)
 
-        # GeminiDecision2Backend with mock transport
+        # GeminiDecision2Backend with mock transport (official /v1beta/decisions schema)
         def mock_gem(url: str, payload: Any, method: str, headers: dict[str, str], timeout_s: float) -> dict[str, Any]:
+            self.assertEqual(url, "https://generativelanguage.googleapis.com/v1beta/decisions")
             self.assertEqual(headers.get("x-goog-api-key"), "test-gem-key")
-            return {"decisions": {"noul_q": {"type": "noul", "noul": 0.77, "confidence": 0.77}}}
+            self.assertEqual(payload.get("model"), "gemini-decision-2")
+            self.assertIn("input", payload)
+            return {
+                "answers": {"noul_q": {"type": "noul", "noul": 0.77, "confidence": 0.77}},
+                "usage": {"total_input_tokens": 42},
+            }
 
         gem = System1Client(
             backend=GeminiDecision2Backend(api_key="test-gem-key", transport=mock_gem)
         )
         res_gem = gem.query("state", {"noul_q": {"type": "noul", "instructions": "test"}})
         self.assertEqual(res_gem["answers"]["noul_q"]["noul"], 0.77)
+        self.assertEqual(res_gem["usage"]["input_tokens"], 42)
+        batch_gem = gem.noul_batch(["item 1", "item 2"], statement="test")
+        self.assertEqual(len(batch_gem), 2)
+        self.assertAlmostEqual(batch_gem[0].probability, 0.77)
 
         # HeuristicBackend offline
         heur = System1Client(backend=HeuristicBackend())

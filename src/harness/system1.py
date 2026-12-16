@@ -366,11 +366,12 @@ class JevBackend(LayaBackend):
 
 
 class GeminiDecision2Backend(System1Backend):
-    """Swap-ready cloud adapter for Gemini Decision 2 API (BigACR cloud mode).
+    """Official Google Gemini Decisions API adapter (`gemini-decision-2`).
 
+    Endpoint: `POST https://generativelanguage.googleapis.com/v1beta/decisions`
     Configured via environment variables:
-      - `GEMINI_API_KEY`
-      - `GEMINI_DECISION2_URL` (optional override; defaults to Google Generative Language API)
+      - `GEMINI_API_KEY` (or `GOOGLE_API_KEY`)
+      - `GEMINI_DECISION2_URL` (optional override; default `https://generativelanguage.googleapis.com/v1beta/decisions`)
       - `GEMINI_DECISION2_MODEL` (optional; default `gemini-decision-2`)
     """
 
@@ -382,40 +383,96 @@ class GeminiDecision2Backend(System1Backend):
         base_url: str | None = None,
         model: str | None = None,
         timeout_s: float = 60.0,
+        max_workers: int = 8,
         transport: Callable[[str, dict[str, Any] | None, str, dict[str, str], float], dict[str, Any]]
         | None = None,
     ) -> None:
-        self.api_key = api_key if api_key is not None else os.environ.get("GEMINI_API_KEY")
-        self.base_url = (
+        self.api_key = (
+            api_key
+            if api_key is not None
+            else (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"))
+        )
+        raw_url = (
             base_url
             or os.environ.get("GEMINI_DECISION2_URL")
-            or "https://generativelanguage.googleapis.com/v1beta"
+            or "https://generativelanguage.googleapis.com/v1beta/decisions"
         ).rstrip("/")
+        if not raw_url.endswith("/decisions"):
+            raw_url = f"{raw_url}/decisions"
+        self.endpoint_url = raw_url
+        self.base_url = raw_url
         self.model = model or os.environ.get("GEMINI_DECISION2_MODEL") or "gemini-decision-2"
         self.timeout_s = timeout_s
+        self.max_workers = max(1, int(max_workers))
         self._transport = transport or _http_json
 
     def health(self) -> dict[str, Any]:
         return {
-            "status": "configured" if self.api_key else "unconfigured",
+            "status": "ok" if self.api_key else "unconfigured",
             "backend": self.name,
             "model": self.model,
-            "base_url": self.base_url,
+            "endpoint_url": self.endpoint_url,
+            "device": "cloud",
         }
+
+    @staticmethod
+    def _normalize_questions(questions: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        """Ensure `choice` questions pass dict `criteria` as required by Gemini Decisions API."""
+        out: dict[str, dict[str, Any]] = {}
+        for qname, spec in questions.items():
+            q = dict(spec)
+            if q.get("type") == "choice" and isinstance(q.get("criteria"), list):
+                q["criteria"] = {str(lbl): str(lbl) for lbl in q["criteria"]}
+            out[qname] = q
+        return out
 
     def query(self, state: str, questions: dict[str, dict[str, Any]]) -> dict[str, Any]:
         if not self.api_key and self._transport is _http_json:
             raise RuntimeError(
-                "GeminiDecision2Backend requires GEMINI_API_KEY (and optional GEMINI_DECISION2_URL / GEMINI_DECISION2_MODEL)."
+                "GeminiDecision2Backend requires GEMINI_API_KEY (or GOOGLE_API_KEY) to be set."
             )
-        url = f"{self.base_url}/models/{self.model}:decide"
         headers = {"x-goog-api-key": self.api_key or ""}
-        payload = {"state": state, "questions": questions}
-        resp = self._transport(url, payload, "POST", headers, self.timeout_s)
-        # Normalize Decision 2 response into /v1/systemone shape if needed
-        if "answers" in resp:
-            return resp
-        return {"model": self.model, "answers": resp.get("decisions", {}), "usage": resp.get("usage", {})}
+        payload = {
+            "model": self.model,
+            "input": state,
+            "questions": self._normalize_questions(questions),
+        }
+        resp = self._transport(self.endpoint_url, payload, "POST", headers, self.timeout_s)
+        answers = resp.get("answers")
+        if answers is None:
+            answers = resp.get("decisions", {})
+        raw_usage = resp.get("usage") or {}
+        input_tokens = int(
+            raw_usage.get("total_input_tokens")
+            or raw_usage.get("input_tokens")
+            or 0
+        )
+        return {
+            "model": resp.get("model") or self.model,
+            "answers": answers,
+            "usage": {
+                **raw_usage,
+                "input_tokens": input_tokens,
+                "output_tokens": 0,
+            },
+        }
+
+    def query_batch(
+        self,
+        states: Sequence[str],
+        questions: dict[str, dict[str, Any]],
+        batch_size: int = 32,
+    ) -> list[dict[str, Any]]:
+        if not states:
+            return []
+        states_list = list(states)
+        if len(states_list) == 1 or self.max_workers <= 1:
+            return [self.query(s, questions) for s in states_list]
+        from concurrent.futures import ThreadPoolExecutor
+
+        workers = min(self.max_workers, len(states_list))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            return list(pool.map(lambda s: self.query(s, questions), states_list))
 
 
 class HeuristicBackend(System1Backend):
