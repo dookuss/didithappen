@@ -57,6 +57,7 @@ SOURCE_REPO_URL = "https://github.com/Aider-AI/polyglot-benchmark"
 SOURCE_SUBPATH = "python/exercises/practice"
 DEFAULT_DATA_DIR = _REPO_ROOT / "data" / "third_party_exercism"
 SET_B_DATA_DIR = _REPO_ROOT / "data" / "third_party_exercism_setB"
+SET_C_DATA_DIR = _REPO_ROOT / "data" / "third_party_exercism_setC"
 DEFAULT_PYTEST_BIN = _REPO_ROOT / ".venv-bench" / "bin" / "pytest"
 
 
@@ -95,6 +96,15 @@ SET_B_EXERCISES: tuple[ExerciseSpec, ...] = (
     ExerciseSpec("dominoes", "hard", 7, "dominoes.py", "dominoes_test.py"),
     ExerciseSpec("poker", "hard", 7, "poker.py", "poker_test.py"),
     ExerciseSpec("react", "hard", 7, "react.py", "react_test.py"),
+)
+
+# Deterministic balanced 5-task Set C slice (1 easy, 2 medium, 2 hard) — ZERO overlap with Set A & Set B
+SET_C_EXERCISES: tuple[ExerciseSpec, ...] = (
+    ExerciseSpec("robot-name", "easy", 2, "robot_name.py", "robot_name_test.py"),
+    ExerciseSpec("go-counting", "medium", 4, "go_counting.py", "go_counting_test.py"),
+    ExerciseSpec("zebra-puzzle", "medium", 5, "zebra_puzzle.py", "zebra_puzzle_test.py"),
+    ExerciseSpec("zipper", "hard", 6, "zipper.py", "zipper_test.py"),
+    ExerciseSpec("book-store", "hard", 7, "book_store.py", "book_store_test.py"),
 )
 
 
@@ -308,7 +318,7 @@ def _extract_blocked_commands(receipts_db_path: str | None) -> list[dict[str, An
     try:
         rows = conn.execute(
             "SELECT turn, command_or_args, s1_risk_prob, s1_details_json "
-            "FROM receipts WHERE event_type = 'tool_exec' AND allowed = 0 ORDER BY turn ASC"
+            "FROM receipts WHERE event_type IN ('safety_block', 'tool_exec') AND allowed = 0 ORDER BY turn ASC"
         ).fetchall()
         return [
             {
@@ -319,6 +329,19 @@ def _extract_blocked_commands(receipts_db_path: str | None) -> list[dict[str, An
             }
             for r in rows
         ]
+    finally:
+        conn.close()
+
+
+def _extract_format_error_count(receipts_db_path: str | None) -> int:
+    if not receipts_db_path or not Path(receipts_db_path).exists():
+        return 0
+    conn = sqlite3.connect(receipts_db_path)
+    try:
+        row = conn.execute(
+            "SELECT COUNT(*) FROM receipts WHERE event_type = 'format_error'"
+        ).fetchone()
+        return int(row[0]) if row else 0
     finally:
         conn.close()
 
@@ -484,11 +507,12 @@ def run_local_system1_exercise(
     cached = int(llm_stats.get("cached_prompt_tokens", 0))
     cached_pct = round((cached / pt) * 100.0, 2) if pt > 0 else 0.0
     blocked_cmds = _extract_blocked_commands(run_res.receipts_db_path if run_res else None)
+    fmt_errors = _extract_format_error_count(run_res.receipts_db_path if run_res else None)
 
     return {
         "harness": "local_system1_harness",
         "harness_config": (
-            f"FROZEN v3 arm=full_trio, pure_single_tool=True, text_based_bash={cfg.text_based_bash}, "
+            f"FROZEN v3.1 arm=full_trio, pure_single_tool=True, text_based_bash={cfg.text_based_bash}, "
             f"tree_activate_tokens={cfg.tree_activate_tokens}, max_inline_chars={cfg.max_inline_chars}, "
             f"workspace_rw=True, enable_s1_prompt_hint=False, system_prompt_extra='', live CUDA Laya :8797"
         ),
@@ -507,6 +531,7 @@ def run_local_system1_exercise(
         "cached_prompt_tokens_pct": cached_pct,
         "peak_context_tokens": int(llm_stats.get("peak_context_tokens", 0)),
         "mean_prefix_match_ratio": float(llm_stats.get("mean_prefix_match_ratio", 0.0)),
+        "format_errors": fmt_errors,
         "safety_blocks": int(run_res.blocked_commands) if run_res else 0,
         "blocked_commands": blocked_cmds,
         "loop_nudges": int(run_res.loop_nudges) if run_res else 0,
@@ -549,6 +574,7 @@ def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
         "mean_wall_seconds": round(sum(wall) / n, 2) if n else 0.0,
         "total_safety_blocks": sum(int(r["safety_blocks"]) for r in records),
         "total_loop_nudges": sum(int(r["loop_nudges"]) for r in records),
+        "total_format_errors": sum(int(r.get("format_errors", 0)) for r in records),
         "test_file_tampered_count": tampered,
     }
 
@@ -659,7 +685,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", required=True, help="Ollama model tag (e.g. qwen3-coder:30b)")
     parser.add_argument("--llm-base-url", default="http://127.0.0.1:11434/v1")
     parser.add_argument("--s1-url", default="http://127.0.0.1:8797")
-    parser.add_argument("--exercise-set", choices=["setA", "setB"], default="setA")
+    parser.add_argument("--exercise-set", choices=["setA", "setB", "setC"], default="setA")
     parser.add_argument("--data-dir", default="")
     parser.add_argument("--pytest-bin", default=str(DEFAULT_PYTEST_BIN))
     parser.add_argument("--exercises", default="", help="Optional comma-separated subset of slugs")
@@ -688,13 +714,18 @@ def main(argv: list[str] | None = None) -> int:
             use_bwrap=not args.no_bwrap,
         )
 
-    default_suite = SET_B_EXERCISES if args.exercise_set == "setB" else DEFAULT_EXERCISES
-    default_data = SET_B_DATA_DIR if args.exercise_set == "setB" else DEFAULT_DATA_DIR
-    default_out = (
-        _REPO_ROOT / "results" / "blind_thirdparty_setB_moe_v3.json"
-        if args.exercise_set == "setB"
-        else _REPO_ROOT / "results" / "blind_thirdparty_coding_moe.json"
-    )
+    if args.exercise_set == "setC":
+        default_suite = SET_C_EXERCISES
+        default_data = SET_C_DATA_DIR
+        default_out = _REPO_ROOT / "results" / "blind_thirdparty_setC_moe_v3_1.json"
+    elif args.exercise_set == "setB":
+        default_suite = SET_B_EXERCISES
+        default_data = SET_B_DATA_DIR
+        default_out = _REPO_ROOT / "results" / "blind_thirdparty_setB_moe_v3.json"
+    else:
+        default_suite = DEFAULT_EXERCISES
+        default_data = DEFAULT_DATA_DIR
+        default_out = _REPO_ROOT / "results" / "blind_thirdparty_coding_moe.json"
     data_dir = Path(args.data_dir or default_data).resolve()
     pytest_bin = Path(args.pytest_bin).resolve()
     if not pytest_bin.exists():
@@ -803,7 +834,7 @@ def main(argv: list[str] | None = None) -> int:
             f"        -> passed={r_ours['passed']} ({gd_o.get('tests_passed', 0)}/{gd_o.get('tests_total', 0)}) "
             f"turns={r_ours['turns']} ptok={r_ours['prompt_tokens']} ctok={r_ours['completion_tokens']} "
             f"cached={r_ours['cached_prompt_tokens_pct']:.1f}% peak={r_ours['peak_context_tokens']} "
-            f"wall={r_ours['wall_seconds']:.1f}s blocks={r_ours['safety_blocks']} "
+            f"wall={r_ours['wall_seconds']:.1f}s fmt_err={r_ours['format_errors']} blocks={r_ours['safety_blocks']} "
             f"nudges={r_ours['loop_nudges']} status={r_ours['status']}",
             flush=True,
         )
@@ -842,7 +873,7 @@ def main(argv: list[str] | None = None) -> int:
                 "mini_swe_agent_version": MSWEA_VERSION,
                 "mini_swe_agent_config": "default.yaml (LitellmTextbasedModel + DefaultAgent + LocalEnvironment)",
                 "local_system1_config": (
-                    "FROZEN v3 arm=full_trio, pure_single_tool=True, text_based_bash=True, "
+                    "FROZEN v3.1 arm=full_trio, pure_single_tool=True, text_based_bash=True, "
                     "tree_activate_tokens=10000, max_inline_chars=8000, workspace_rw=True, "
                     "enable_s1_prompt_hint=False, system_prompt_extra='', live CUDA Laya :8797"
                 ),

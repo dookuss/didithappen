@@ -7,6 +7,7 @@ data/ground_truth/
 data/laya_splits/
 data/third_party_exercism/
 data/third_party_exercism_setB/
+data/third_party_exercism_setC/
 hf_export/*/model.safetensors
 hf_export/*/adapter/*.safetensors
 results/bigacr_runs/

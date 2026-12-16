@@ -86,6 +86,8 @@ Official third-party Python exercises from `Aider-AI/polyglot-benchmark` (`7e061
 | **Set A** — `local-system1-harness` v2 (`full_trio`, native tool JSON) | `eb970ae` | 0 / 10 (0.0%) | 125 / 227 (55.1%) | 0.4853 | 6.30 | 112,319 | 10,942 | 67.57% | **3,108** | 0 / 29 | 4,612.3s |
 | **Set B (0 overlap)** — Upstream `mini-swe-agent v2.4.6` (`default.yaml`) | — | **6 / 10 (60.0%)** | **170 / 179 (94.97%)** | **0.9548** | 9.20 | 331,074 | 22,219 | **87.62%** | 11,556 | 0 / 0 | 2,917.1s |
 | **Set B (0 overlap)** — `local-system1-harness` v3 (`full_trio`, text bash + 10K gate + 8K inline) | `d099d55` | 0 / 10 (0.0%) | 8 / 179 (4.47%) | 0.0604 | 1.80 | 33,977 | 12,975 | 49.61% | **6,238** | 0 / 0 | 1,551.7s |
+| **Set C (0 overlap A&B)** — Upstream `mini-swe-agent v2.4.6` (`default.yaml`) | — | **2 / 5 (40.0%)** | **34 / 41 (82.93%)** | **0.6786** | 8.80 | **123,030** | **13,143** | **88.84%** | **6,717** | 0 / 0 | **1,945.9s** |
+| **Set C (0 overlap A&B)** — `local-system1-harness` v3.1 (`full_trio`, explicit submit + fmt reprompt) | `eab5786` | 0 / 5 (0.0%) | 4 / 40 (10.00%) | 0.1600 | 8.80 | 169,453 | 39,226 | 73.18% | 9,529 | 0 / 22 | 6,913.5s |
 
 **Set B Per-Task Breakdown (`results/blind_thirdparty_setB_moe_v3.json`, zero overlap with Set A):**
 
@@ -107,6 +109,25 @@ Official third-party Python exercises from `Aider-AI/polyglot-benchmark` (`7e061
 - **Honest forensic diagnosis (Set A → Set B):**
   - **What v3 fixed cleanly:** Bypassing Ollama's `qwen3-coder` XML tool parser (`tools=None`) eliminated **100%** of Set A's HTTP 500 crashes (**0 LLM errors** across all 10 Set B tasks); budget-gated `TreeMemory` (`tree_activate_tokens=10_000`) stayed cleanly in lossless pass-through mode (`tree_view_active=False` on all 10 tasks, peak context `6,238` tokens); `0` safety false positives, `0` loop nudges, `0` test tampering, and `cpu_fallbacks=0` on CUDA Laya `:8797`.
   - **Why v3 scored `0/10` (`1.80` mean turns) while `mini-swe-agent v2.4.6` scored `6/10` (`94.97%` unit tests):** In text-based bash mode, our v3 loop immediately treats ANY assistant reply without a ```` ```bash ```` fence as `status="completed"`. On 6/10 tasks, `qwen3-coder:30b` replied on Turn 1 with a ```` ```python ```` code block in prose (never writing the file to disk) and exited; on the other 4/10 tasks, it ran `cat`/`unittest` on Turns 1–2 and then emitted a ```` ```python ```` block on Turn 3 and exited. By contrast, `mini-swe-agent`'s text protocol requires an explicit completion command (`COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`) and injects a `FormatError` reprompt whenever a turn omits a bash action (recovering `proverb` 8/8 and `simple-linked-list` 20/20 after format errors). Fixing implicit-exit-on-missing-bash-fence (adding an explicit completion sentinel + format reprompt in text bash mode) is the single highest-leverage next v4 upgrade.
+
+**Set C Per-Task Breakdown (`results/blind_thirdparty_setC_moe_v3_1.json`, 5 brand-new tasks, zero overlap with Set A & Set B, starter stubs 0/5):**
+
+| Task | Tier (Diff) | `mini-swe-agent v2.4.6` | Frozen v3.1 `local-system1-harness` (`eab5786`) |
+|---|---|---|---:|
+| `robot-name` | easy (2) | FAIL 3/4 (10t, 335.9s, `LimitsExceeded`) | FAIL 3/4 (9t, 6 nudges, 181.7s, `completed`) |
+| `go-counting` | medium (4) | FAIL 0/1* (4t, 3 fmt_err, 216.4s, `RepeatedFormatError`) | FAIL 0/1* (10t, 4 nudges, 1,365.2s, `max_turns_reached`)† |
+| `zebra-puzzle` | medium (5) | **PASS 2/2** (10t, 414.9s, `Submitted`) | FAIL 0/1* (5t, 1 fmt_err, 469.2s, `completed`) |
+| `zipper` | hard (6) | FAIL 9/14 (10t, 315.7s, `LimitsExceeded`) | FAIL 0/14 (10t, 6 nudges, 1,944.9s, `max_turns_reached`) |
+| `book-store` | hard (7) | **PASS 20/20** (10t, 663.0s, `LimitsExceeded`) | FAIL 1/20 (10t, 6 nudges, 2,952.4s, `max_turns_reached`) |
+
+*\*`0/1` denotes a pytest collection/import error (e.g. missing `Board` or `drinks_water`/`owns_zebra` symbol). †On `go-counting`, frozen v3.1 actually passed **all 11/11 unit tests** on Turn 5 (`Ran 11 tests in 0.001s — OK`) and re-verified 11/11 on Turns 6 & 8, before false-positive Laya loop nudges triggered a Turn-9 full rewrite that destroyed `class Board`.*
+
+- **Honest forensic diagnosis (Set B → Set C, `eab5786`):**
+  - **What v3.1 fixed cleanly:** Adding `COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` + format-error reprompt completely eliminated v3's Turn-1 prose-exit bug (`MeanTurns` rose from `1.80 → 8.80`, matching `mini-swe-agent`; only `1` format error across all 5 tasks vs `4` for `mini-swe-agent`, with immediate T2→T3 recovery on `zebra-puzzle`; `0` LLM errors, `0` safety false positives, `0` test tampering, `cpu_fallbacks=0` on CUDA Laya `:8797`).
+  - **Why v3.1 still lost `0/5` (`10.0%` unit tests) vs `mini-swe-agent v2.4.6`'s `2/5` (`82.93%` unit tests):** Receipt forensics revealed two crisp, non-benchmark-specific architectural bugs:
+    1. **22/22 false-positive Laya zero-shot semantic loop nudges (`heur=False, thr=0.78`) actively sabotaged progressing & passing runs:** Every single nudge fired by Laya on Set C was a false positive on normal read→edit→test cycles (e.g., `ls → cat → python3 -c → unittest` on `book-store` Turn 4 at `p=0.8376`). Most starkly, on `go-counting`, Laya fired 3 consecutive loop nudges (`p=0.7888, 0.8596, 0.9517`) immediately after Turn 4 (`cat > go_counting.py`) and Turns 5–6 (`unittest` → `rc=0`, **11/11 OK**!), gaslighting the model into rewriting its passing `class Board` into a broken `def territory(...)` on Turn 9.
+    2. **Multi-block hallucinated monologue bloat (`39,226` vs `13,143` completion tokens, `3.55×` wall clock):** Unlike `mini-swe-agent`, which rejects responses with `>1` bash block and instructs the model to stop after one command, our harness silently ran `first_bash_only=True` while storing up to 2,048 tokens of hallucinated post-command fake output and multi-turn speculation verbatim into conversation memory, inflating wall time (`6,913.5s` vs `1,945.9s`), lowering KV cache reuse (`73.18%` vs `88.84%`), and confusing subsequent turns.
+  - **Clear next v3.2 targets:** (1) Gate semantic loop nudges so they never fire on `exit_code == 0` file writes/test passes (or fine-tune Laya's loop classifier on real edit-test vs true-loop trajectories); (2) enforce strict single-block output (truncate post-block hallucinated continuation or reject `>1` bash blocks with a crisp format reprompt).
 
 ---
 
@@ -140,4 +161,4 @@ Trained 3 epochs on RTX 2060 (**13.1 min**, **811 MiB peak VRAM**, 1.32% LoRA pa
 - **Standalone CLI:** `PYTHONPATH=src python3 -m harness.cli health|audit-bigacr|classify|contract-search|contract-page|run`
 - **Antigravity MCP Server (5 tools, zero deps):** `PYTHONPATH=src python3 -m harness.mcp_server` (config snippet in `mcp_config.example.json`)
 - **Hugging Face Export Pack (local, Apache-2.0, ready to upload):** `hf_export/laya-system1-harness-421m/` (merged 804 MB FP16 `model.safetensors` + 21.3 MB LoRA adapter + `README.md` model card + `LICENSE`)
-- **Verified Tests:** `33 / 33` passing (`24/24` harness/CLI/MCP/v3 + `9/9` general benchmark suites).
+- **Verified Tests:** `35 / 35` passing (`26/26` harness/CLI/MCP/v3.1 + `9/9` general benchmark suites).
