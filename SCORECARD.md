@@ -77,6 +77,37 @@ Fair same-model comparison against upstream Princeton `mini-swe-agent` (`v2.4.6`
 
 - **Honest diagnosis:** Removing `memory_cli` from the base system prompt and loop-guard nudges eliminated **100%** of v1's bogus `memory_cli expand --node-id 1` calls and cut prompt tokens another **16.3%** (`76,975 → 64,422`), **37.8% below `mini-swe-agent`** (`1.64×` faster, `43.0%` lower peak context, `0` safety FPs, `cpu_fallbacks=0` on CUDA Laya). Both upstream `mini-swe-agent` and `local-system1-harness` still hit `0/6` on `qwen2.5-coder:7b` (Q4_K_M), confirming the raw multi-file debugging ceiling is model-bound (e.g., invalid `sed` JSON escaping on `py_01`, running `git diff` in a non-git dir on `py_02`).
 
+### 2E. Blind Third-Party Coding Head-to-Head (`qwen3-coder:30b`, Aider Polyglot Exercism Python, Cold One-Shot)
+Official third-party Python exercises from `Aider-AI/polyglot-benchmark` (`7e0611e77b54`, `.meta`/`.approaches`/hints stripped, graded against pristine unmodified `*_test.py` via `pytest`, `temp=0.0`, `max_tokens=2048`, `max_turns=10`, `command_timeout=30s`, live CUDA Laya `:8797` verified `device="cuda"`, `cpu_fallbacks=0` before & after):
+
+| Blind Set & Harness | Frozen SHA | Pass | Unit Tests | Mean Partial | Mean Turns | Prompt Tokens | Completion Tokens | Real Cached% | Peak Ctx | Safety Blocks / Nudges | Total Wall |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **Set A** — Upstream `mini-swe-agent v2.4.6` (`default.yaml`) | — | **3 / 10 (30.0%)** | **153 / 227 (67.4%)** | **0.6020** | 9.20 | 449,197 | 31,890 | **88.16%** | 15,061 | 0 / 0 | 7,618.8s |
+| **Set A** — `local-system1-harness` v2 (`full_trio`, native tool JSON) | `eb970ae` | 0 / 10 (0.0%) | 125 / 227 (55.1%) | 0.4853 | 6.30 | 112,319 | 10,942 | 67.57% | **3,108** | 0 / 29 | 4,612.3s |
+| **Set B (0 overlap)** — Upstream `mini-swe-agent v2.4.6` (`default.yaml`) | — | **6 / 10 (60.0%)** | **170 / 179 (94.97%)** | **0.9548** | 9.20 | 331,074 | 22,219 | **87.62%** | 11,556 | 0 / 0 | 2,917.1s |
+| **Set B (0 overlap)** — `local-system1-harness` v3 (`full_trio`, text bash + 10K gate + 8K inline) | `d099d55` | 0 / 10 (0.0%) | 8 / 179 (4.47%) | 0.0604 | 1.80 | 33,977 | 12,975 | 49.61% | **6,238** | 0 / 0 | 1,551.7s |
+
+**Set B Per-Task Breakdown (`results/blind_thirdparty_setB_moe_v3.json`, zero overlap with Set A):**
+
+| Task | Tier (Diff) | `mini-swe-agent v2.4.6` | Frozen v3 `local-system1-harness` |
+|---|---|---|---:|
+| `proverb` | easy (2) | **PASS 8/8** (9t, 2 fmt_err, 211.6s) | FAIL 0/8 (3t, 100.3s) |
+| `pig-latin` | easy (3) | **PASS 22/22** (10t, 229.3s) | FAIL 0/22 (1t, 151.4s) |
+| `grade-school` | easy (3) | **PASS 20/20** (10t, 178.5s) | FAIL 0/20 (1t, 22.4s) |
+| `affine-cipher` | medium (4) | **PASS 16/16** (7t, 162.2s) | FAIL 0/16 (1t, 78.4s) |
+| `simple-linked-list` | medium (4) | **PASS 20/20** (7t, 1 fmt_err, 230.2s) | FAIL 0/20 (3t, 273.5s) |
+| `scale-generator` | medium (5) | FAIL 15/17 (10t, 579.2s) | FAIL 0/17 (1t, 148.5s) |
+| `dot-dsl` | medium (5) | FAIL 11/12 (10t, 363.1s) | FAIL 0/12 (3t, 73.3s) |
+| `dominoes` | hard (7) | **PASS 13/13** (9t, 154.6s) | FAIL 6/13* (1t, 149.6s) |
+| `poker` | hard (7) | FAIL 33/37 (10t, 435.6s) | FAIL 0/37 (1t, 193.1s) |
+| `react` | hard (7) | FAIL 12/14 (10t, 1 fmt_err, 372.8s) | FAIL 2/14* (3t, 361.2s) |
+
+*\*Starter stubs pass `6/13` on `dominoes` and `2/14` on `react`; `local-system1-harness` v3 never modified any file on disk before terminating.*
+
+- **Honest forensic diagnosis (Set A → Set B):**
+  - **What v3 fixed cleanly:** Bypassing Ollama's `qwen3-coder` XML tool parser (`tools=None`) eliminated **100%** of Set A's HTTP 500 crashes (**0 LLM errors** across all 10 Set B tasks); budget-gated `TreeMemory` (`tree_activate_tokens=10_000`) stayed cleanly in lossless pass-through mode (`tree_view_active=False` on all 10 tasks, peak context `6,238` tokens); `0` safety false positives, `0` loop nudges, `0` test tampering, and `cpu_fallbacks=0` on CUDA Laya `:8797`.
+  - **Why v3 scored `0/10` (`1.80` mean turns) while `mini-swe-agent v2.4.6` scored `6/10` (`94.97%` unit tests):** In text-based bash mode, our v3 loop immediately treats ANY assistant reply without a ```` ```bash ```` fence as `status="completed"`. On 6/10 tasks, `qwen3-coder:30b` replied on Turn 1 with a ```` ```python ```` code block in prose (never writing the file to disk) and exited; on the other 4/10 tasks, it ran `cat`/`unittest` on Turns 1–2 and then emitted a ```` ```python ```` block on Turn 3 and exited. By contrast, `mini-swe-agent`'s text protocol requires an explicit completion command (`COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`) and injects a `FormatError` reprompt whenever a turn omits a bash action (recovering `proverb` 8/8 and `simple-linked-list` 20/20 after format errors). Fixing implicit-exit-on-missing-bash-fence (adding an explicit completion sentinel + format reprompt in text bash mode) is the single highest-leverage next v4 upgrade.
+
 ---
 
 ## 3. Laya 421M Zero-Shot vs. Fine-Tuned (`laya-system1-harness-421m`, Apache-2.0)
@@ -109,4 +140,4 @@ Trained 3 epochs on RTX 2060 (**13.1 min**, **811 MiB peak VRAM**, 1.32% LoRA pa
 - **Standalone CLI:** `PYTHONPATH=src python3 -m harness.cli health|audit-bigacr|classify|contract-search|contract-page|run`
 - **Antigravity MCP Server (5 tools, zero deps):** `PYTHONPATH=src python3 -m harness.mcp_server` (config snippet in `mcp_config.example.json`)
 - **Hugging Face Export Pack (local, Apache-2.0, ready to upload):** `hf_export/laya-system1-harness-421m/` (merged 804 MB FP16 `model.safetensors` + 21.3 MB LoRA adapter + `README.md` model card + `LICENSE`)
-- **Verified Tests:** `30 / 30` passing (`21/21` harness/CLI/MCP + `9/9` general benchmark suites).
+- **Verified Tests:** `33 / 33` passing (`24/24` harness/CLI/MCP/v3 + `9/9` general benchmark suites).
