@@ -958,6 +958,7 @@ class TestV3GeneralArchitectureUpgrades(unittest.TestCase):
                     s1_backend="heuristic",
                     pure_single_tool=True,
                     text_based_bash=True,
+                    strict_single_bash_block=False,
                     use_bwrap=False,
                 ),
                 llm_client=llm,
@@ -1230,6 +1231,119 @@ class TestV3GeneralArchitectureUpgrades(unittest.TestCase):
             self.assertEqual(len(bash_events), 2)
             self.assertNotEqual(bash_events[0]["exit_code"], 0)
             self.assertEqual(bash_events[1]["exit_code"], 0)
+
+    def test_v32_default_heuristic_only_loop_skips_zeroshot_laya(self) -> None:
+        self.assertFalse(HarnessConfig().semantic_loop_detection)
+        self.assertTrue(HarnessConfig().strict_single_bash_block)
+
+        # Even if a stub semantic backend ALWAYS flags loop p=0.99, default heuristic-only
+        # loop detection must NOT fire on a progressing ls -> cat -> edit -> test sequence.
+        class _ParanoidBackend:
+            name = "paranoid_stub"
+
+            def health(self) -> dict[str, Any]:
+                return {"status": "ok"}
+
+            def query(self, state: str, questions: dict[str, dict[str, Any]]) -> dict[str, Any]:
+                return {
+                    "answers": {
+                        q: {"type": "noul", "noul": 0.99, "confidence": 0.99}
+                        for q in questions
+                    }
+                }
+
+            def query_batch(
+                self, states: list[str], questions: dict[str, dict[str, Any]], batch_size: int = 32
+            ) -> list[dict[str, Any]]:
+                return [self.query(s, questions) for s in states]
+
+        from harness.system1 import System1Backend
+
+        class _StubS1(System1Backend):
+            name = "paranoid_stub"
+
+            def query(self, state: str, questions: dict[str, dict[str, Any]]) -> dict[str, Any]:
+                return _ParanoidBackend().query(state, questions)
+
+        s1 = System1Client(backend=_StubS1())
+        progressing = [
+            {"tool": "bash", "command": "ls -la", "exit_code": 0, "output_preview": "app.py tests/"},
+            {"tool": "bash", "command": "cat app.py", "exit_code": 0, "output_preview": "def f(): return 1"},
+            {"tool": "bash", "command": "python3 -m unittest", "exit_code": 0, "output_preview": "Ran 11 tests OK"},
+        ]
+        lv = s1.detect_loop(progressing, use_semantic=False)
+        self.assertFalse(lv.is_loop)
+        self.assertEqual(lv.backend, "heuristic")
+
+        # Still catches real 3x identical repeats deterministically
+        stuck = [
+            {"tool": "bash", "command": "python3 -m unittest", "exit_code": 1, "output_preview": "AssertionError"},
+            {"tool": "bash", "command": "python3 -m unittest", "exit_code": 1, "output_preview": "AssertionError"},
+            {"tool": "bash", "command": "python3 -m unittest", "exit_code": 1, "output_preview": "AssertionError"},
+        ]
+        lv_stuck = s1.detect_loop(stuck, use_semantic=False)
+        self.assertTrue(lv_stuck.is_loop)
+        self.assertTrue(lv_stuck.heuristic_triggered)
+
+    def test_v32_single_bash_block_rejects_multi_block_and_trims_post_fence(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td) / "workspace"
+            ws.mkdir()
+
+            seen_messages: list[list[dict[str, Any]]] = []
+            turn_idx = {"i": 0}
+            scripted = [
+                # Turn 1: emits 2 bash blocks -> must reject without executing either!
+                (
+                    "Step 1:\n```bash\necho SHOULD_NOT_RUN > bad.txt\n```\n"
+                    "Step 2:\n```bash\necho ALSO_BAD > bad2.txt\n```"
+                ),
+                # Turn 2: emits 1 bash block + hallucinated fake output after fence -> must execute & trim!
+                (
+                    "Running clean command:\n```bash\nprintf 'ok' > good.txt && cat good.txt\n```\n"
+                    "HALLUCINATED_FAKE_STDOUT_SHOULD_BE_TRIMMED\nTurn 3 fake monologue..."
+                ),
+                # Turn 3: clean submit
+                "```bash\necho COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\n```",
+            ]
+
+            def _transport(url: str, payload: dict[str, Any], headers: dict[str, str], timeout: float) -> dict[str, Any]:
+                seen_messages.append(payload["messages"])
+                idx = min(turn_idx["i"], len(scripted) - 1)
+                turn_idx["i"] += 1
+                return {
+                    "model": "mock-v32",
+                    "choices": [{"message": {"role": "assistant", "content": scripted[idx]}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 100, "completion_tokens": 30},
+                }
+
+            llm = OpenAICompatibleClient(model="mock-v32", transport=_transport)
+            ag = HarnessAgent(
+                HarnessConfig(
+                    arm=ARM_3_FULL_TRIO,
+                    workspace_dir=ws,
+                    workspace_rw=True,
+                    state_dir=Path(td) / "st_v32",
+                    s1_backend="heuristic",
+                    pure_single_tool=True,
+                    text_based_bash=True,
+                    use_bwrap=False,
+                ),
+                llm_client=llm,
+            )
+            res = ag.run("Write good.txt.", task_id="v32_single_block")
+            ag.close()
+
+            self.assertEqual(res.status, "completed")
+            self.assertEqual(res.turns, 3)
+            self.assertFalse((ws / "bad.txt").exists())
+            self.assertFalse((ws / "bad2.txt").exists())
+            self.assertTrue((ws / "good.txt").exists())
+            # Turn 2 must have received the multiple-bash-blocks format error reprompt
+            self.assertIn("found 2 ```bash blocks", seen_messages[1][-1]["content"])
+            # Turn 3 history must NOT contain the hallucinated post-fence monologue from Turn 2
+            turn3_dump = "\n".join(m.get("content", "") for m in seen_messages[2])
+            self.assertNotIn("HALLUCINATED_FAKE_STDOUT_SHOULD_BE_TRIMMED", turn3_dump)
 
 
 if __name__ == "__main__":

@@ -21,7 +21,13 @@ import time
 import uuid
 from typing import Any, Sequence
 
-from .llm_client import LLMResponse, OpenAICompatibleClient, ToolCall, parse_fallback_tool_calls
+from .llm_client import (
+    LLMResponse,
+    OpenAICompatibleClient,
+    ToolCall,
+    _RE_FENCED_BASH,
+    parse_fallback_tool_calls,
+)
 from .sandbox import BashSandbox, ExecResult
 from .system1 import LoopVerdict, System1Client
 from .tree_memory import TreeMemory
@@ -525,6 +531,8 @@ class HarnessConfig:
     s1_backend: str = "laya"
     safety_threshold: float = 0.72
     loop_threshold: float = 0.78
+    semantic_loop_detection: bool = False
+    strict_single_bash_block: bool = True
     pure_single_tool: bool = True
     text_based_bash: bool = True
     enable_s1_prompt_hint: bool = False
@@ -1128,8 +1136,55 @@ class HarnessAgent:
                 output_preview=resp.content[:400],
             )
 
+            # Enforce single ```bash block per turn in text_based_bash mode:
+            # - Reject >1 bash blocks (prevents multi-turn hallucinated monologues)
+            # - Trim trailing hallucinated output after a single valid ```bash block
+            if text_bash_mode and self.config.strict_single_bash_block and resp.content:
+                bash_matches = list(_RE_FENCED_BASH.finditer(resp.content))
+                if len(bash_matches) > 1:
+                    consecutive_format_errors += 1
+                    multi_err_msg = (
+                        f"Format error: found {len(bash_matches)} ```bash blocks in one response. "
+                        "Output EXACTLY ONE ```bash ... ``` command block per turn and wait for real execution output."
+                    )
+                    trimmed_err_reply = resp.content[: bash_matches[0].end()].strip()
+                    if self.tree_memory_enabled:
+                        self.memory.add_turn("assistant", trimmed_err_reply)
+                    else:
+                        sliding_history.append({"role": "assistant", "content": trimmed_err_reply})
+                    self.ledger.log_event(
+                        run_id=resolved_run_id,
+                        turn=turn,
+                        event_type="format_error",
+                        s1_details={
+                            "reason": "multiple_bash_blocks",
+                            "bash_block_count": len(bash_matches),
+                            "consecutive_format_errors": consecutive_format_errors,
+                            "max_consecutive_format_errors": MAX_CONSECUTIVE_FORMAT_ERRORS,
+                        },
+                        output_preview=(resp.content or "")[:400],
+                    )
+                    if consecutive_format_errors >= MAX_CONSECUTIVE_FORMAT_ERRORS:
+                        status = "format_error_limit"
+                        final_answer = resp.content.strip() or "[FORMAT_ERROR_LIMIT]"
+                        break
+                    if self.tree_memory_enabled:
+                        self.memory.add_turn("user", multi_err_msg)
+                    else:
+                        sliding_history.append({"role": "user", "content": multi_err_msg})
+                    continue
+
             # Record assistant message
             assistant_text = resp.content or ""
+            if (
+                text_bash_mode
+                and self.config.strict_single_bash_block
+                and resp.tool_calls
+                and assistant_text
+            ):
+                bash_matches = list(_RE_FENCED_BASH.finditer(assistant_text))
+                if len(bash_matches) == 1:
+                    assistant_text = assistant_text[: bash_matches[0].end()].strip()
             if resp.tool_calls and not assistant_text:
                 assistant_text = json.dumps(
                     [{"tool": tc.name, "arguments": tc.arguments} for tc in resp.tool_calls],
@@ -1295,10 +1350,12 @@ class HarnessAgent:
             if submitted_final:
                 break
 
-            # Arm 3 / 4: System 1 Loop Detector
+            # Arm 3 / 4: Loop Detector (deterministic heuristics by default; optional fine-tuned semantic Noul)
             if self.s1_enabled and self.system1 is not None and len(recent_actions) >= 3:
                 lv: LoopVerdict = self.system1.detect_loop(
-                    recent_actions, threshold=self.config.loop_threshold
+                    recent_actions,
+                    threshold=self.config.loop_threshold,
+                    use_semantic=self.config.semantic_loop_detection,
                 )
                 self.ledger.log_event(
                     run_id=resolved_run_id,

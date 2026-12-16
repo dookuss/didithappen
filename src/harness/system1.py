@@ -710,8 +710,9 @@ class System1Client:
         self,
         recent_actions: Sequence[dict[str, Any]],
         threshold: float = 0.78,
+        use_semantic: bool = True,
     ) -> LoopVerdict:
-        """Detect repetitive or unproductive agent loops (heuristic + Laya Noul)."""
+        """Detect repetitive or unproductive agent loops (deterministic heuristics + optional System 1 Noul)."""
         self.stats.loop_checks += 1
         t0 = time.perf_counter()
         if len(recent_actions) < 3:
@@ -762,7 +763,17 @@ class System1Client:
                     latency_ms=(time.perf_counter() - t0) * 1000.0,
                 )
 
-        # Stage 2: Semantic Noul check via System 1
+        if not use_semantic:
+            return LoopVerdict(
+                is_loop=False,
+                probability=0.0,
+                reason="No deterministic loop detected (semantic loop detection disabled).",
+                heuristic_triggered=False,
+                backend="heuristic",
+                latency_ms=(time.perf_counter() - t0) * 1000.0,
+            )
+
+        # Stage 2: Optional semantic Noul check via System 1 (recommended only with a fine-tuned loop head)
         lines = []
         for idx, act in enumerate(recent_actions[-5:], start=1):
             tool = act.get("tool") or act.get("tool_name") or "bash"
