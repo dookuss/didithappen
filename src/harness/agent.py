@@ -21,6 +21,12 @@ import time
 import uuid
 from typing import Any, Sequence
 
+from .checkpoints import (
+    VerificationSignal,
+    WorkspaceCheckpointManager,
+    build_workspace_snapshot,
+    parse_verification_signal,
+)
 from .llm_client import (
     LLMResponse,
     OpenAICompatibleClient,
@@ -49,10 +55,15 @@ VALID_ARMS = (
 
 COMPLETION_SENTINEL = "COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"
 MAX_CONSECUTIVE_FORMAT_ERRORS = 4
+MAX_SUBMIT_CRITIC_REJECTIONS = 2
 FORMAT_ERROR_REPROMPT = (
     "Format error: no ```bash command block found. "
     "Put your shell command inside a single ```bash ... ``` block (do not just show code in prose). "
     f"When the task is completely done and verified, run `echo {COMPLETION_SENTINEL}`."
+)
+SUBMIT_CRITIC_NUDGE = (
+    "Verification check: recent output shows unresolved errors or unverified edits. "
+    "Inspect the failure, fix it, and re-verify before submitting."
 )
 
 
@@ -535,6 +546,11 @@ class HarnessConfig:
     strict_single_bash_block: bool = True
     pure_single_tool: bool = True
     text_based_bash: bool = True
+    enable_workspace_snapshot: bool = True
+    enable_checkpointing: bool = True
+    enable_submit_critic: bool = True
+    submit_critic_threshold: float = 0.72
+    enable_branch_pivot: bool = True
     enable_s1_prompt_hint: bool = False
     system_prompt_extra: str = ""
 
@@ -559,6 +575,9 @@ class RunResult:
     escalations: int
     elapsed_ms: float
     receipts_db_path: str
+    checkpoint_restores: int = 0
+    submit_critic_rejections: int = 0
+    branch_pivots: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -583,9 +602,14 @@ def _build_system_prompt(config: HarnessConfig, has_contract_index: bool) -> str
                 "You are a precise, evidence-driven analytical agent working inside a local workspace.\n"
                 "Always verify facts, exact figures, and counts directly from data before answering. "
                 "Never fabricate numbers or citations.\n"
-                "Every action must contain exactly ONE ```bash ... ``` code block to execute a shell command inside the workspace. "
-                f"Only when the task is completely finished and verified, run `echo {COMPLETION_SENTINEL}` inside your final ```bash block "
-                f"(or output `{COMPLETION_SENTINEL}` on its own line after verification)."
+                "Respond using this exact structure on every turn:\n"
+                "THOUGHT: <brief 1-2 sentence plan>\n"
+                "```bash\n"
+                "<single shell command>\n"
+                "```\n"
+                "Output EXACTLY ONE ```bash block per turn and wait for real execution output. "
+                "Never simulate output or paste code without writing it to disk. "
+                f"When completely done and verified, run `echo {COMPLETION_SENTINEL}`."
             )
         else:
             prompt = (
@@ -1021,6 +1045,131 @@ class HarnessAgent:
         return messages
 
     # ------------------------------------------------------------------
+    # Pre-Submit Critic Gate & Mid-Run Pivot Helpers
+    # ------------------------------------------------------------------
+
+    def _check_submit_critic(
+        self,
+        turn: int,
+        resolved_run_id: str,
+        recent_bash_outputs: list[dict[str, Any]],
+        checkpoints: WorkspaceCheckpointManager | None,
+        last_verification_signal: VerificationSignal | None,
+        submit_critic_rejections: int,
+    ) -> tuple[bool, float | None]:
+        """System-1 pre-submit critic gate.
+
+        Returns `(allowed, prob)`. Never rejects when the current workspace state already
+        has a clean verification pass (`exit_code == 0` with `0` failures).
+        """
+        if (
+            not self.config.enable_submit_critic
+            or not self.s1_enabled
+            or self.system1 is None
+            or turn >= self.config.max_turns
+            or submit_critic_rejections >= MAX_SUBMIT_CRITIC_REJECTIONS
+        ):
+            return True, None
+
+        # Safety guard: never gaslight a cleanly verified passing run
+        if checkpoints is not None and checkpoints.current_is_clean_pass():
+            return True, 1.0
+        if checkpoints is None and last_verification_signal is not None and last_verification_signal.clean_pass:
+            return True, 1.0
+
+        # Build concise evidence state from last 2-3 command outputs + verification status
+        cur_sig = (
+            checkpoints.current_record.signal
+            if (checkpoints is not None and checkpoints.current_record is not None)
+            else last_verification_signal
+        )
+        if cur_sig is not None:
+            ver_state = f"failed ({cur_sig.summary})" if not cur_sig.clean_pass else f"passed ({cur_sig.summary})"
+        elif checkpoints is not None and checkpoints.current_record is not None and checkpoints.current_record.turn > 0:
+            ver_state = "unverified_edits (workspace files modified without a passing verification run afterward)"
+        else:
+            ver_state = "no_verification_signal"
+
+        blocks: list[str] = [f"verification_state: {ver_state}"]
+        for item in recent_bash_outputs[-3:]:
+            cmd_preview = str(item.get("command") or "")[:240]
+            rc = item.get("exit_code", 0)
+            out_preview = str(item.get("output") or "")[-700:]
+            blocks.append(f"[Turn {item.get('turn')}] $ {cmd_preview}\nexit_code={rc}\n{out_preview}")
+        state = "\n\n".join(blocks)
+
+        statement = (
+            "Based on the recent command outputs, did the agent verify its changes cleanly "
+            "with zero remaining errors or failing tests?"
+        )
+        t0 = time.perf_counter()
+        try:
+            res = self.system1.noul_batch([state], statement=statement, batch_size=1)[0]
+            prob = float(res.probability)
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        except Exception:
+            return True, None
+
+        if prob < self.config.submit_critic_threshold:
+            self.ledger.log_event(
+                run_id=resolved_run_id,
+                turn=turn,
+                event_type="submit_critic_reject",
+                allowed=False,
+                s1_details={
+                    "prob": round(prob, 4),
+                    "threshold": self.config.submit_critic_threshold,
+                    "verification_state": ver_state,
+                    "rejection_count": submit_critic_rejections + 1,
+                    "backend": self.system1.backend.name,
+                },
+                elapsed_ms=elapsed_ms,
+                output_preview=state[:400],
+            )
+            return False, prob
+
+        return True, prob
+
+    def _build_branch_pivot_handoff(
+        self,
+        checkpoints: WorkspaceCheckpointManager | None,
+        last_failing_bash: dict[str, Any] | None,
+        restored_cp_id: str | None,
+        remaining_turns: int,
+    ) -> str:
+        """Build a concise deterministic fresh-context handoff for Branch 2."""
+        parts: list[str] = [
+            f"[Fresh-Context Branch Pivot — {remaining_turns} turns remaining]"
+        ]
+        ws_snap = build_workspace_snapshot(self.config.workspace_dir, max_files=40)
+        if ws_snap:
+            parts.append(ws_snap)
+        if checkpoints is not None and checkpoints.best_record is not None:
+            best = checkpoints.best_record
+            best_summary = best.signal.summary if best.signal else "captured"
+            if restored_cp_id:
+                parts.append(
+                    f"Restored cleanest known checkpoint `{restored_cp_id}` ({best_summary})."
+                )
+            else:
+                parts.append(
+                    f"Current workspace is at best known checkpoint `{best.checkpoint_id}` ({best_summary})."
+                )
+        if last_failing_bash is not None:
+            cmd = str(last_failing_bash.get("command") or "")[:300]
+            rc = last_failing_bash.get("exit_code")
+            out_tail = str(last_failing_bash.get("output") or "")[-2200:]
+            parts.append(
+                f"Last failing command (Turn {last_failing_bash.get('turn')}, exit_code={rc}):\n"
+                f"$ {cmd}\n{out_tail}"
+            )
+        parts.append(
+            "Start fresh from this clean workspace state. Diagnose the remaining failure directly, "
+            "inspect the relevant file(s), apply a clean fix, and verify before submitting."
+        )
+        return "\n\n".join(parts)
+
+    # ------------------------------------------------------------------
     # Main Agent Loop
     # ------------------------------------------------------------------
 
@@ -1037,6 +1186,21 @@ class HarnessAgent:
         text_bash_mode = self._is_text_based_bash()
         llm_tools = None if text_bash_mode else tools
         system_prompt = _build_system_prompt(self.config, self.has_contract_index)
+
+        # Turn-0 deterministic workspace file snapshot (saves blind directory-listing turns)
+        effective_task_prompt = task_prompt
+        if self.config.enable_workspace_snapshot:
+            ws_snapshot = build_workspace_snapshot(self.config.workspace_dir, max_files=40)
+            if ws_snapshot:
+                effective_task_prompt = f"{ws_snapshot}\n\n{task_prompt}"
+
+        # Automatic workspace checkpointing & anti-regression manager (writable workspaces only)
+        checkpoints: WorkspaceCheckpointManager | None = None
+        if self.config.workspace_rw and self.config.enable_checkpointing:
+            checkpoints = WorkspaceCheckpointManager(
+                workspace_dir=self.config.workspace_dir,
+                state_dir=self.state_dir,
+            )
 
         self.llm.reset_tracking()
         self.ledger.start_run(
@@ -1055,23 +1219,37 @@ class HarnessAgent:
                 "tree_memory_enabled": self.tree_memory_enabled,
                 "pure_single_tool": self.config.pure_single_tool,
                 "text_based_bash": text_bash_mode,
+                "enable_workspace_snapshot": self.config.enable_workspace_snapshot,
+                "enable_checkpointing": self.config.enable_checkpointing,
+                "enable_submit_critic": self.config.enable_submit_critic,
+                "enable_branch_pivot": self.config.enable_branch_pivot,
                 "tool_count": 0 if text_bash_mode else len(tools),
             },
         )
 
         sliding_history: list[dict[str, str]] = []
         recent_actions: list[dict[str, Any]] = []
+        recent_bash_outputs: list[dict[str, Any]] = []
+        last_verification_signal: VerificationSignal | None = None
+        last_failing_bash: dict[str, Any] | None = None
         blocked_commands = 0
         loop_nudges = 0
         escalations = 0
         consecutive_format_errors = 0
+        total_format_errors = 0
+        failed_command_count = 0
+        turns_since_progress = 0
+        checkpoint_restores = 0
+        submit_critic_rejections = 0
+        branch_pivots = 0
         final_answer = ""
         status = "completed"
         turn_num = 0
 
         for turn in range(1, self.config.max_turns + 1):
             turn_num = turn
-            messages = self._build_messages(system_prompt, task_prompt, sliding_history)
+            improved_this_turn = False
+            messages = self._build_messages(system_prompt, effective_task_prompt, sliding_history)
 
             # Optional Arm 4 escalation when stuck twice
             active_client = self.llm
@@ -1143,6 +1321,8 @@ class HarnessAgent:
                 bash_matches = list(_RE_FENCED_BASH.finditer(resp.content))
                 if len(bash_matches) > 1:
                     consecutive_format_errors += 1
+                    total_format_errors += 1
+                    turns_since_progress += 1
                     multi_err_msg = (
                         f"Format error: found {len(bash_matches)} ```bash blocks in one response. "
                         "Output EXACTLY ONE ```bash ... ``` command block per turn and wait for real execution output."
@@ -1193,6 +1373,25 @@ class HarnessAgent:
 
             if not resp.tool_calls:
                 if not text_bash_mode or COMPLETION_SENTINEL in (resp.content or ""):
+                    if text_bash_mode and COMPLETION_SENTINEL in (resp.content or ""):
+                        critic_ok, _critic_prob = self._check_submit_critic(
+                            turn=turn,
+                            resolved_run_id=resolved_run_id,
+                            recent_bash_outputs=recent_bash_outputs,
+                            checkpoints=checkpoints,
+                            last_verification_signal=last_verification_signal,
+                            submit_critic_rejections=submit_critic_rejections,
+                        )
+                        if not critic_ok:
+                            submit_critic_rejections += 1
+                            turns_since_progress += 1
+                            if self.tree_memory_enabled:
+                                self.memory.add_turn("assistant", assistant_text)
+                                self.memory.add_turn("user", SUBMIT_CRITIC_NUDGE)
+                            else:
+                                sliding_history.append({"role": "assistant", "content": assistant_text})
+                                sliding_history.append({"role": "user", "content": SUBMIT_CRITIC_NUDGE})
+                            continue
                     final_answer = resp.content.strip()
                     if self.tree_memory_enabled:
                         self.memory.add_turn("assistant", final_answer)
@@ -1201,8 +1400,10 @@ class HarnessAgent:
                     break
 
                 # In text_based_bash mode, a reply without a ```bash block and without the explicit
-                # completion sentinel is a format error (e.g. prose or a ```python snippet), not completion.
+                # completion sentinel is a format error (e.g. prose or a code snippet), not completion.
                 consecutive_format_errors += 1
+                total_format_errors += 1
+                turns_since_progress += 1
                 if self.tree_memory_enabled:
                     self.memory.add_turn("assistant", assistant_text)
                 else:
@@ -1277,6 +1478,44 @@ class HarnessAgent:
                             "output_preview": obs_text[:160],
                         }
                     )
+                    bash_obs_rec = {
+                        "turn": turn,
+                        "command": cmd,
+                        "exit_code": exit_code,
+                        "allowed": exec_res.allowed,
+                        "output": obs_text[:2400],
+                    }
+                    recent_bash_outputs.append(bash_obs_rec)
+                    if not exec_res.allowed or exit_code != 0:
+                        failed_command_count += 1
+                        last_failing_bash = bash_obs_rec
+
+                    # Automatic workspace checkpointing & general verification signal tracking
+                    if exec_res.allowed:
+                        if checkpoints is not None:
+                            new_cp = checkpoints.capture_if_modified(turn)
+                            if new_cp is not None:
+                                last_verification_signal = None
+                        sig = parse_verification_signal(
+                            cmd,
+                            exit_code,
+                            exec_res.stdout or "",
+                            exec_res.stderr or "",
+                        )
+                        if sig is not None:
+                            if checkpoints is not None:
+                                improved, sig = checkpoints.record_verification(
+                                    sig,
+                                    command=cmd,
+                                    output_text=(exec_res.stdout or "") + "\n" + (exec_res.stderr or ""),
+                                    system1=self.system1 if self.s1_enabled else None,
+                                )
+                                if improved:
+                                    improved_this_turn = True
+                            last_verification_signal = sig
+                            if not sig.clean_pass:
+                                last_failing_bash = bash_obs_rec
+
                     if self.tree_memory_enabled:
                         self.memory.add_turn("tool", obs_text, tool_name="bash", blob_id=blob_id)
                     else:
@@ -1288,6 +1527,22 @@ class HarnessAgent:
                         and exit_code == 0
                         and COMPLETION_SENTINEL in (exec_res.stdout or "")
                     ):
+                        critic_ok, _critic_prob = self._check_submit_critic(
+                            turn=turn,
+                            resolved_run_id=resolved_run_id,
+                            recent_bash_outputs=recent_bash_outputs,
+                            checkpoints=checkpoints,
+                            last_verification_signal=last_verification_signal,
+                            submit_critic_rejections=submit_critic_rejections,
+                        )
+                        if not critic_ok:
+                            submit_critic_rejections += 1
+                            if self.tree_memory_enabled:
+                                self.memory.add_turn("user", SUBMIT_CRITIC_NUDGE)
+                            else:
+                                sliding_history.append({"role": "user", "content": SUBMIT_CRITIC_NUDGE})
+                            break
+
                         stdout_clean = (exec_res.stdout or "").strip()
                         if assistant_text.strip() and stdout_clean and stdout_clean != COMPLETION_SENTINEL:
                             final_answer = f"{assistant_text.strip()}\n\n{stdout_clean}"
@@ -1350,6 +1605,11 @@ class HarnessAgent:
             if submitted_final:
                 break
 
+            if improved_this_turn:
+                turns_since_progress = 0
+            else:
+                turns_since_progress += 1
+
             # Arm 3 / 4: Loop Detector (deterministic heuristics by default; optional fine-tuned semantic Noul)
             if self.s1_enabled and self.system1 is not None and len(recent_actions) >= 3:
                 lv: LoopVerdict = self.system1.detect_loop(
@@ -1377,15 +1637,123 @@ class HarnessAgent:
                         "Inspect the actual file/error and try a meaningfully different bash command (or finish if done)."
                     )
                     self.memory.add_turn("user", nudge)
+
+            # Same-Budget Mid-Run Fresh-Context Branch Pivot (at most 1 pivot, strictly inside max_turns)
+            pivot_turn = max(3, int(round(self.config.max_turns * 0.6)))
+            has_clean_pass = (
+                checkpoints.has_clean_pass()
+                if checkpoints is not None
+                else bool(last_verification_signal and last_verification_signal.clean_pass)
+            )
+            if (
+                self.config.enable_branch_pivot
+                and self.config.workspace_rw
+                and self.config.max_turns >= 5
+                and branch_pivots == 0
+                and turn >= pivot_turn
+                and turn < self.config.max_turns - 1
+                and not has_clean_pass
+                and len(recent_bash_outputs) >= 1
+                and (
+                    turns_since_progress >= 2
+                    or loop_nudges > 0
+                    or failed_command_count >= 3
+                    or total_format_errors >= 2
+                )
+            ):
+                restored_cp_id: str | None = None
+                if (
+                    checkpoints is not None
+                    and checkpoints.best_checkpoint_id is not None
+                    and checkpoints.best_checkpoint_id != checkpoints.current_checkpoint_id
+                ):
+                    checkpoints.restore_checkpoint(checkpoints.best_checkpoint_id)
+                    restored_cp_id = checkpoints.best_checkpoint_id
+
+                remaining_turns = self.config.max_turns - turn
+                handoff_msg = self._build_branch_pivot_handoff(
+                    checkpoints=checkpoints,
+                    last_failing_bash=last_failing_bash,
+                    restored_cp_id=restored_cp_id,
+                    remaining_turns=remaining_turns,
+                )
+                branch_start_tid: int | None = None
+                if self.tree_memory_enabled:
+                    branch_start_tid = self.memory.start_fresh_branch()
+                    self.memory.add_turn("user", handoff_msg)
+                else:
+                    sliding_history = [{"role": "user", "content": handoff_msg}]
+
+                recent_actions.clear()
+                consecutive_format_errors = 0
+                turns_since_progress = 0
+                branch_pivots += 1
+
+                reasons: list[str] = []
+                if loop_nudges > 0:
+                    reasons.append("loop_detected")
+                if failed_command_count >= 3:
+                    reasons.append("noisy_failures")
+                if total_format_errors >= 2:
+                    reasons.append("format_errors")
+                if not reasons:
+                    reasons.append("stalled_without_progress")
+
+                self.ledger.log_event(
+                    run_id=resolved_run_id,
+                    turn=turn,
+                    event_type="branch_pivot",
+                    s1_details={
+                        "pivot_turn": turn,
+                        "remaining_turns": remaining_turns,
+                        "restored_checkpoint_id": restored_cp_id,
+                        "best_checkpoint_id": checkpoints.best_checkpoint_id if checkpoints else None,
+                        "best_signal": (
+                            checkpoints.best_record.signal.to_dict()
+                            if (checkpoints and checkpoints.best_record and checkpoints.best_record.signal)
+                            else None
+                        ),
+                        "branch_start_turn_id": branch_start_tid,
+                        "trigger_reasons": reasons,
+                    },
+                    output_preview=handoff_msg[:400],
+                )
         else:
             status = "max_turns_reached"
             if not final_answer:
                 final_answer = "[MAX_TURNS_REACHED]"
 
+        # Automatic Anti-Regression Guard: restore best verified checkpoint if final workspace regressed
+        if checkpoints is not None:
+            should_restore, restore_reason = checkpoints.should_restore_best()
+            if should_restore and checkpoints.best_checkpoint_id is not None:
+                prev_cp_id = checkpoints.current_checkpoint_id
+                prev_sig = (
+                    checkpoints.current_record.signal.to_dict()
+                    if (checkpoints.current_record and checkpoints.current_record.signal)
+                    else None
+                )
+                restore_info = checkpoints.restore_checkpoint(checkpoints.best_checkpoint_id)
+                checkpoint_restores += 1
+                self.ledger.log_event(
+                    run_id=resolved_run_id,
+                    turn=turn_num,
+                    event_type="checkpoint_restore",
+                    s1_details={
+                        **restore_info,
+                        "previous_checkpoint_id": prev_cp_id,
+                        "previous_signal": prev_sig,
+                        "reason": restore_reason,
+                    },
+                    output_preview=f"Restored {checkpoints.best_checkpoint_id}: {restore_reason}"[:400],
+                )
+
         elapsed_ms = (time.perf_counter() - t_start) * 1000.0
         s1_stats = self.system1.stats.to_dict() if self.system1 is not None else {}
         llm_stats = self.llm.stats.to_dict()
         mem_stats = self.memory.stats()
+        if checkpoints is not None:
+            mem_stats["checkpoints"] = checkpoints.stats()
 
         self.ledger.finish_run(
             run_id=resolved_run_id,
@@ -1419,4 +1787,7 @@ class HarnessAgent:
             escalations=escalations,
             elapsed_ms=round(elapsed_ms, 2),
             receipts_db_path=str(self.receipts_db_path),
+            checkpoint_restores=checkpoint_restores,
+            submit_critic_rejections=submit_critic_rejections,
+            branch_pivots=branch_pivots,
         )

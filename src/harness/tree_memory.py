@@ -270,6 +270,8 @@ class TreeMemory:
             self._init_schema()
         self._current_epoch = self._load_current_epoch()
         self._blob_counter = self._load_blob_counter()
+        self._branch_start_turn_id: int = 0
+        self._branch_start_epoch: int = 0
 
     @staticmethod
     def _connect_readonly(db_path: str) -> sqlite3.Connection:
@@ -714,6 +716,19 @@ class TreeMemory:
             total += _estimate_tokens(msg["content"]) + 4
         return total
 
+    def start_fresh_branch(self) -> int:
+        """Start a fresh active context branch without deleting immutable SQLite history.
+
+        Subsequent calls to `render_pinned_messages` only include turns added from this
+        point onward, while all prior turns and `tool_blobs` remain losslessly archived.
+        """
+        row = self.conn.execute("SELECT COALESCE(MAX(turn_id), 0) FROM turns").fetchone()
+        next_turn_id = int(row[0] or 0) + 1
+        self._current_epoch += 1
+        self._branch_start_turn_id = next_turn_id
+        self._branch_start_epoch = self._current_epoch
+        return next_turn_id
+
     def render_pinned_messages(
         self,
         single_tool_cli: bool = False,
@@ -734,7 +749,9 @@ class TreeMemory:
             else max(0, int(tree_activate_tokens))
         )
         if threshold > 0:
-            all_turns = self.get_all_turns()
+            all_turns = [
+                t for t in self.get_all_turns() if int(t["turn_id"]) >= self._branch_start_turn_id
+            ]
             formatted_all = [self._format_turn_message(t) for t in all_turns]
             raw_turn_tokens = sum(_estimate_tokens(m["content"]) + 4 for m in formatted_all)
             if (max(0, int(base_tokens)) + raw_turn_tokens) <= threshold:
@@ -745,11 +762,12 @@ class TreeMemory:
         messages: list[dict[str, str]] = []
         # Keep the immediately preceding completed epoch verbatim in the hot tail so a model
         # never wakes up with 0 recent messages right after an epoch boundary.
-        min_hot_epoch = max(0, self._current_epoch - 1)
+        min_hot_epoch = max(self._branch_start_epoch, self._current_epoch - 1)
         frontier = [
             n
             for n in self.get_frontier_nodes()
-            if not (int(n["level"]) == 1 and int(n["epoch_id"]) >= min_hot_epoch)
+            if int(n["start_turn"]) >= self._branch_start_turn_id
+            and not (int(n["level"]) == 1 and int(n["epoch_id"]) >= min_hot_epoch)
         ]
         if frontier:
             blocks = [node["summary"] for node in frontier]
@@ -757,7 +775,8 @@ class TreeMemory:
             messages.append({"role": "user", "content": tree_msg})
 
         for t in self.get_hot_tail_turns(keep_prev_epochs=1):
-            messages.append(self._format_turn_message(t))
+            if int(t["turn_id"]) >= self._branch_start_turn_id:
+                messages.append(self._format_turn_message(t))
         return messages
 
     def render_context_text(self) -> str:

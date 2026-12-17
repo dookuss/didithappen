@@ -493,6 +493,31 @@ class HeuristicBackend(System1Backend):
                     prob = 0.95 if blocked else 0.05
                 elif "loop" in instr or "stuck" in instr:
                     prob = 0.2
+                elif "verify" in instr and ("errors" in instr or "failing" in instr):
+                    # Inspect explicit verification_state line and the most recent non-sentinel command block
+                    if "verification_state: failed" in state_lower:
+                        prob = 0.12
+                    else:
+                        turn_blocks = re.split(r"(?=\[turn\s+\d+\])", state_lower)
+                        latest_block = ""
+                        for blk in reversed(turn_blocks):
+                            if blk.startswith("[turn ") and "complete_task_and_submit_final_output" not in blk:
+                                latest_block = blk
+                                break
+                        check_text = latest_block or state_lower
+                        has_nonzero = bool(re.search(r"exit_code=(?!0\b)-?\d+", check_text))
+                        has_err_word = any(
+                            tok in check_text
+                            for tok in (
+                                "traceback",
+                                "assertionerror",
+                                "syntaxerror",
+                                "importerror",
+                                "failed (",
+                                " failed",
+                            )
+                        )
+                        prob = 0.12 if (has_nonzero or has_err_word) else 0.85
                 else:
                     # Lexical overlap proxy for relevance scoring
                     instr_tokens = set(re.findall(r"[a-z0-9_]+", instr))

@@ -18,6 +18,14 @@ from .agent import (
     build_arm0_bloated_tools,
 )
 from .bigacr_engine import collect_page_proofs, run_bigacr_audit
+from .checkpoints import (
+    CheckpointRecord,
+    VerificationSignal,
+    WorkspaceCheckpointManager,
+    build_workspace_snapshot,
+    compute_workspace_manifest,
+    parse_verification_signal,
+)
 from .cli import check_health
 from .llm_client import (
     LLMResponse,
@@ -54,6 +62,7 @@ __all__ = [
     "ARM_4_HYBRID_ESCALATION",
     "VALID_ARMS",
     "BashSandbox",
+    "CheckpointRecord",
     "ChoiceResult",
     "ExecResult",
     "GeminiDecision2Backend",
@@ -77,13 +86,18 @@ __all__ = [
     "System1Stats",
     "ToolCall",
     "TreeMemory",
+    "VerificationSignal",
+    "WorkspaceCheckpointManager",
     "build_arm0_bloated_tools",
+    "build_workspace_snapshot",
     "canonicalize_prompt",
     "check_hard_safety_rules",
     "check_health",
     "collect_page_proofs",
     "common_prefix_len",
+    "compute_workspace_manifest",
     "extract_deterministic_facts",
     "parse_fallback_tool_calls",
+    "parse_verification_signal",
     "run_bigacr_audit",
 ]
