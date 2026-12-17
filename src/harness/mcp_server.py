@@ -428,7 +428,7 @@ class LocalHarnessMCPServer:
         include_all = bool(args.get("include_all_findings", False))
         laya_url = str(args.get("laya_url") or os.environ.get("HARNESS_S1_URL") or "http://127.0.0.1:8797")
         laya_model = str(args.get("laya_model") or os.environ.get("LAYA_MODEL") or "english")
-        backend = str(args.get("backend") or "laya")
+        backend = str(args.get("backend") or os.environ.get("HARNESS_S1_BACKEND") or "laya")
         batch_size = max(1, int(args.get("batch_size") or 8))
 
         payload = run_bigacr_audit(
@@ -651,7 +651,27 @@ def serve_stdio(
     return 0
 
 
+def _load_env_file_if_unset() -> None:
+    """Optionally load unset env vars from HARNESS_ENV_FILE (keeps secrets out of mcp_config.json)."""
+    env_file = os.environ.get("HARNESS_ENV_FILE")
+    if not env_file:
+        return
+    p = Path(env_file).expanduser()
+    if not p.is_file():
+        return
+    for raw_line in p.read_text(encoding="utf-8", errors="ignore").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        k = k.strip().removeprefix("export ").strip()
+        v = v.strip().strip("\"'")
+        if k and v and not os.environ.get(k):
+            os.environ[k] = v
+
+
 def main() -> int:
+    _load_env_file_if_unset()
     return serve_stdio()
 
 
