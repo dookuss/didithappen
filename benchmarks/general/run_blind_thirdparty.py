@@ -59,6 +59,7 @@ DEFAULT_DATA_DIR = _REPO_ROOT / "data" / "third_party_exercism"
 SET_B_DATA_DIR = _REPO_ROOT / "data" / "third_party_exercism_setB"
 SET_C_DATA_DIR = _REPO_ROOT / "data" / "third_party_exercism_setC"
 SET_D_DATA_DIR = _REPO_ROOT / "data" / "third_party_exercism_setD"
+SET_E_DATA_DIR = _REPO_ROOT / "data" / "third_party_exercism_setE"
 DEFAULT_PYTEST_BIN = _REPO_ROOT / ".venv-bench" / "bin" / "pytest"
 DEFAULT_ENV_FILE = Path("~/.config/patriot-voice/voice.env")
 
@@ -117,6 +118,20 @@ SET_D_EXERCISES: tuple[ExerciseSpec, ...] = (
     ExerciseSpec("hangman", "medium", 4, "hangman.py", "hangman_test.py"),
     ExerciseSpec("paasio", "hard", 7, "paasio.py", "paasio_test.py", ("test_utils.py",)),
     ExerciseSpec("pov", "hard", 9, "pov.py", "pov_test.py"),
+)
+
+# Deterministic balanced 10-task Set E slice (3 easy, 4 medium, 3 hard) — ZERO overlap with Sets A-D (30 excluded)
+SET_E_EXERCISES: tuple[ExerciseSpec, ...] = (
+    ExerciseSpec("roman-numerals", "easy", 2, "roman_numerals.py", "roman_numerals_test.py"),
+    ExerciseSpec("run-length-encoding", "easy", 2, "run_length_encoding.py", "run_length_encoding_test.py"),
+    ExerciseSpec("circular-buffer", "easy", 3, "circular_buffer.py", "circular_buffer_test.py"),
+    ExerciseSpec("rail-fence-cipher", "medium", 4, "rail_fence_cipher.py", "rail_fence_cipher_test.py"),
+    ExerciseSpec("tournament", "medium", 4, "tournament.py", "tournament_test.py"),
+    ExerciseSpec("binary-search-tree", "medium", 5, "binary_search_tree.py", "binary_search_tree_test.py"),
+    ExerciseSpec("rational-numbers", "medium", 5, "rational_numbers.py", "rational_numbers_test.py"),
+    ExerciseSpec("word-search", "hard", 6, "word_search.py", "word_search_test.py"),
+    ExerciseSpec("alphametics", "hard", 6, "alphametics.py", "alphametics_test.py"),
+    ExerciseSpec("satellite", "hard", 7, "satellite.py", "satellite_test.py"),
 )
 
 
@@ -606,9 +621,13 @@ def run_local_system1_exercise(
     return {
         "harness": "local_system1_harness",
         "harness_config": (
-            f"FROZEN v3.2 arm=full_trio, s1_backend={cfg.s1_backend}, pure_single_tool=True, "
+            f"FROZEN v4 arm=full_trio, s1_backend={cfg.s1_backend}, pure_single_tool=True, "
             f"text_based_bash={cfg.text_based_bash}, strict_single_bash_block={cfg.strict_single_bash_block}, "
             f"semantic_loop_detection={cfg.semantic_loop_detection}, "
+            f"enable_workspace_snapshot={cfg.enable_workspace_snapshot}, "
+            f"enable_checkpointing={cfg.enable_checkpointing}, "
+            f"enable_submit_critic={cfg.enable_submit_critic}, "
+            f"enable_branch_pivot={cfg.enable_branch_pivot}, "
             f"tree_activate_tokens={cfg.tree_activate_tokens}, max_inline_chars={cfg.max_inline_chars}, "
             f"workspace_rw=True, enable_s1_prompt_hint=False, system_prompt_extra='', {s1_desc}"
         ),
@@ -631,6 +650,9 @@ def run_local_system1_exercise(
         "safety_blocks": int(run_res.blocked_commands) if run_res else 0,
         "blocked_commands": blocked_cmds,
         "loop_nudges": int(run_res.loop_nudges) if run_res else 0,
+        "checkpoint_restores": int(run_res.checkpoint_restores) if run_res else 0,
+        "submit_critic_rejections": int(run_res.submit_critic_rejections) if run_res else 0,
+        "branch_pivots": int(run_res.branch_pivots) if run_res else 0,
         "system1_stats": run_res.system1_stats if run_res else {},
         "memory_stats": run_res.memory_stats if run_res else {},
         "grade_details": grade_res["details"],
@@ -671,6 +693,9 @@ def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
         "total_safety_blocks": sum(int(r["safety_blocks"]) for r in records),
         "total_loop_nudges": sum(int(r["loop_nudges"]) for r in records),
         "total_format_errors": sum(int(r.get("format_errors", 0)) for r in records),
+        "total_checkpoint_restores": sum(int(r.get("checkpoint_restores", 0)) for r in records),
+        "total_submit_critic_rejections": sum(int(r.get("submit_critic_rejections", 0)) for r in records),
+        "total_branch_pivots": sum(int(r.get("branch_pivots", 0)) for r in records),
         "test_file_tampered_count": tampered,
     }
 
@@ -787,7 +812,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--s1-url", default="http://127.0.0.1:8797")
     parser.add_argument("--s1-backend", choices=["laya", "gemini_decision_2"], default="laya")
     parser.add_argument("--env-file", default=str(DEFAULT_ENV_FILE))
-    parser.add_argument("--exercise-set", choices=["setA", "setB", "setC", "setD"], default="setA")
+    parser.add_argument("--exercise-set", choices=["setA", "setB", "setC", "setD", "setE"], default="setA")
     parser.add_argument("--data-dir", default="")
     parser.add_argument("--pytest-bin", default=str(DEFAULT_PYTEST_BIN))
     parser.add_argument("--exercises", default="", help="Optional comma-separated subset of slugs")
@@ -824,9 +849,21 @@ def main(argv: list[str] | None = None) -> int:
             use_bwrap=not args.no_bwrap,
         )
 
-    if args.exercise_set == "setD":
+    if args.exercise_set == "setE":
+        default_suite = SET_E_EXERCISES
+        default_data = SET_E_DATA_DIR
+        source_repo_url = "https://github.com/exercism/python"
+        source_subpath = "exercises/practice"
+        default_out = (
+            _REPO_ROOT / "results" / "blind_thirdparty_setE_moe_v4_decision2.json"
+            if args.s1_backend == "gemini_decision_2"
+            else _REPO_ROOT / "results" / "blind_thirdparty_setE_moe_v4.json"
+        )
+    elif args.exercise_set == "setD":
         default_suite = SET_D_EXERCISES
         default_data = SET_D_DATA_DIR
+        source_repo_url = SOURCE_REPO_URL
+        source_subpath = SOURCE_SUBPATH
         default_out = (
             _REPO_ROOT / "results" / "blind_thirdparty_setD_moe_v3_2_decision2.json"
             if args.s1_backend == "gemini_decision_2"
@@ -835,14 +872,20 @@ def main(argv: list[str] | None = None) -> int:
     elif args.exercise_set == "setC":
         default_suite = SET_C_EXERCISES
         default_data = SET_C_DATA_DIR
+        source_repo_url = SOURCE_REPO_URL
+        source_subpath = SOURCE_SUBPATH
         default_out = _REPO_ROOT / "results" / "blind_thirdparty_setC_moe_v3_1.json"
     elif args.exercise_set == "setB":
         default_suite = SET_B_EXERCISES
         default_data = SET_B_DATA_DIR
+        source_repo_url = SOURCE_REPO_URL
+        source_subpath = SOURCE_SUBPATH
         default_out = _REPO_ROOT / "results" / "blind_thirdparty_setB_moe_v3.json"
     else:
         default_suite = DEFAULT_EXERCISES
         default_data = DEFAULT_DATA_DIR
+        source_repo_url = SOURCE_REPO_URL
+        source_subpath = SOURCE_SUBPATH
         default_out = _REPO_ROOT / "results" / "blind_thirdparty_coding_moe.json"
     data_dir = Path(args.data_dir or default_data).resolve()
     pytest_bin = Path(args.pytest_bin).resolve()
@@ -929,7 +972,7 @@ def main(argv: list[str] | None = None) -> int:
         )
 
         print(
-            f"  [2/2] local-system1-harness (FROZEN v3.2 full_trio, s1_backend={args.s1_backend}) ...",
+            f"  [2/2] local-system1-harness (FROZEN v4 full_trio, s1_backend={args.s1_backend}) ...",
             flush=True,
         )
         r_ours = run_local_system1_exercise(
@@ -957,7 +1000,8 @@ def main(argv: list[str] | None = None) -> int:
             f"turns={r_ours['turns']} ptok={r_ours['prompt_tokens']} ctok={r_ours['completion_tokens']} "
             f"cached={r_ours['cached_prompt_tokens_pct']:.1f}% peak={r_ours['peak_context_tokens']} "
             f"wall={r_ours['wall_seconds']:.1f}s fmt_err={r_ours['format_errors']} blocks={r_ours['safety_blocks']} "
-            f"nudges={r_ours['loop_nudges']} status={r_ours['status']}",
+            f"nudges={r_ours['loop_nudges']} cp_rest={r_ours['checkpoint_restores']} "
+            f"critic_rej={r_ours['submit_critic_rejections']} pivots={r_ours['branch_pivots']} status={r_ours['status']}",
             flush=True,
         )
 
@@ -976,8 +1020,8 @@ def main(argv: list[str] | None = None) -> int:
             "metadata": {
                 "timestamp_utc": _utc_now_iso(),
                 "benchmark_type": "100% blind, zero-tuning, third-party coding benchmark (cold one-shot)",
-                "source_repo": SOURCE_REPO_URL,
-                "source_subpath": SOURCE_SUBPATH,
+                "source_repo": source_repo_url,
+                "source_subpath": source_subpath,
                 "source_commit_sha": source_commit_sha,
                 "exercises": [
                     {
@@ -1007,10 +1051,11 @@ def main(argv: list[str] | None = None) -> int:
                 "mini_swe_agent_version": MSWEA_VERSION,
                 "mini_swe_agent_config": "default.yaml (LitellmTextbasedModel + DefaultAgent + LocalEnvironment)",
                 "local_system1_config": (
-                    f"FROZEN v3.2 arm=full_trio, s1_backend={args.s1_backend}, pure_single_tool=True, "
+                    f"FROZEN v4 arm=full_trio, s1_backend={args.s1_backend}, pure_single_tool=True, "
                     f"text_based_bash=True, strict_single_bash_block=True, semantic_loop_detection=False, "
-                    f"tree_activate_tokens=10000, max_inline_chars=8000, workspace_rw=True, "
-                    f"enable_s1_prompt_hint=False, system_prompt_extra='', {s1_desc}"
+                    f"enable_workspace_snapshot=True, enable_checkpointing=True, enable_submit_critic=True, "
+                    f"enable_branch_pivot=True, tree_activate_tokens=10000, max_inline_chars=8000, "
+                    f"workspace_rw=True, enable_s1_prompt_hint=False, system_prompt_extra='', {s1_desc}"
                 ),
                 "completed_tasks": idx,
                 "total_bench_wall_seconds": round(time.perf_counter() - t_bench_start, 2),

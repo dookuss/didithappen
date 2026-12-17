@@ -90,6 +90,8 @@ Official third-party Python exercises from `Aider-AI/polyglot-benchmark` (`7e061
 | **Set C (0 overlap A&B)** — `local-system1-harness` v3.1 (`full_trio`, explicit submit + fmt reprompt) | `eab5786` | 0 / 5 (0.0%) | 4 / 40 (10.00%) | 0.1600 | 8.80 | 169,453 | 39,226 | 73.18% | 9,529 | 0 / 22 | 6,913.5s |
 | **Set D (0 overlap A–C)** — Upstream `mini-swe-agent v2.4.6` (`default.yaml`) | — | **2 / 5 (40.0%)** | **50 / 64 (78.12%)** | **0.7933** | 10.00 | 212,109 | **17,512** | **85.58%** | 11,517 | 0 / 0 | **1,174.7s** |
 | **Set D (0 overlap A–C)** — `local-system1-harness` v3.2 (`full_trio` + live `gemini-decision-2`) | `f98be76` | 0 / 5 (0.0%) | 35 / 64 (54.69%) | 0.4129 | 10.00 | **191,620 (-9.7%)** | 26,533 | 77.97% | **9,119 (-20.8%)** | **0 / 0** | 1,719.8s |
+| **Set E (0 overlap A–D, `max_turns=14`)** — Upstream `mini-swe-agent v2.4.6` (`default.yaml`) | — | **10 / 10 (100.0%)** | **167 / 168 (99.40%)** | **0.9900** | **8.00** | 215,719 | **12,007** | **86.28%** | **6,181** | 0 / 0 | **804.2s** |
+| **Set E (0 overlap A–D, `max_turns=14`)** — `local-system1-harness` v4 (`full_trio` + live `gemini-decision-2`) | `524ee5e` | **9 / 10 (90.0%)** | **148 / 168 (88.10%)** | **0.9108** | 9.40 | **191,198 (-11.4%)** | 19,024 | 85.95% | 7,442 | 1* / 0 | 1,307.2s |
 
 **Set B Per-Task Breakdown (`results/blind_thirdparty_setB_moe_v3.json`, zero overlap with Set A):**
 
@@ -148,6 +150,30 @@ Official third-party Python exercises from `Aider-AI/polyglot-benchmark` (`7e061
     2. **Prose ```` ```python ```` code blocks on `hangman` (4 format errors, `0/7`):** The model inspected the workspace on T2–T4, then emitted ```` ```python ```` blocks instead of ```` ```bash ```` writes on T5, T7, and T10, never modifying `hangman.py` on disk.
   - **Clear next v3.3 target:** Add a concise 1-block structural example (`Thought` + single ```` ```bash ```` block, explicitly forbidding multiple blocks and ```` ```python ```` prose dumps) in the text-bash system prompt to eliminate Turn-1 multi-block rejections while preserving invisible-harness token efficiency.
 
+**Set E Per-Task Breakdown (`results/blind_thirdparty_setE_moe_v4_decision2.json`, 10 brand-new exercises from official `exercism/python` `d7173aa802eb`, strictly ZERO overlap with all 30 tasks in Sets A–D, starter stubs `0/10`, strictly equal `max_turns=14` total budget, `laya-systemone.service` stopped):**
+
+| Task | Tier (Diff) | `mini-swe-agent v2.4.6` (`step_limit=14`) | Frozen v4 `local-system1-harness` + `gemini-decision-2` (`524ee5e`, `max_turns=14`) |
+|---|---|---|---:|
+| `roman-numerals` | easy (2) | **PASS 27/27** (9t, 1 fmt_err, 72.2s, `Submitted`) | **PASS 27/27** (9t, 2 fmt_err, 83.4s, `completed`) |
+| `run-length-encoding` | easy (2) | **PASS 13/13** (9t, 1 fmt_err, 62.0s, `Submitted`) | **PASS 13/13** (9t, 2 fmt_err, 126.4s, `completed`) |
+| `circular-buffer` | easy (3) | **PASS 14/14** (7t, 0 fmt_err, 78.1s, `Submitted`) | **PASS 14/14** (9t, 1 fmt_err, 80.6s, `completed`) |
+| `rail-fence-cipher` | medium (4) | **PASS 6/6** (9t, 1 fmt_err, 86.9s, `Submitted`) | **PASS 6/6** (7t, 1 fmt_err, 144.9s, `completed`) |
+| `tournament` | medium (4) | **PASS 12/12** (7t, 0 fmt_err, 82.1s, `Submitted`) | **PASS 12/12** (8t, 2 fmt_err, 178.6s, `completed`) |
+| `binary-search-tree` | medium (5) | **PASS 10/10** (7t, 0 fmt_err, 63.7s, `Submitted`) | **PASS 10/10** (7t, 2 fmt_err, 158.8s, `completed`) |
+| `rational-numbers` | medium (5) | **PASS 43/43** (8t, 0 fmt_err, 98.3s, `Submitted`) | **PASS 43/43** (11t, 1 fmt_err, 202.6s, `completed`) |
+| `word-search` | hard (6) | **PASS 24/24** (11t, 0 fmt_err, 116.6s, `Submitted`) | FAIL 5/24 (14t, 1 fmt_err, 1 blk*, 1 pivot, 115.8s, `max_turns_reached`) |
+| `alphametics` | hard (6) | **PASS 9/9**† (7t, 0 fmt_err, 73.2s, `Submitted`) | **PASS 9/9**† (11t, 3 fmt_err, 104.5s, `completed`) |
+| `satellite` | hard (7) | **PASS 9/9** (6t, 0 fmt_err, 71.2s, `Submitted`) | **PASS 9/9** (9t, 1 fmt_err, 111.5s, `completed`) |
+
+*\*On `word-search` Turn 12, the sole `safety_block` was a transient TLS handshake timeout (`_ssl.c:994: The handshake operation timed out`) triggering fail-closed on `grep -A 10 "class Point" word_search_test.py` — **0 semantic safety false positives** across all 77 completed `gemini-decision-2` safety checks (`risk_prob = 0.0057–0.0126`). †`alphametics_test.py` has 10 tests with 1 official upstream skip, so `9/9` active tests pass (`9/10` total in raw pytest count).*
+
+- **Honest forensic diagnosis (Set D → Set E, frozen v4 `524ee5e` + live `gemini-decision-2`):**
+  - **Massive blind breakthrough (`0% → 90.0%` pass rate!):** Across 10 completely unseen third-party exercises (`3` easy, `4` medium, `3` hard), frozen v4 `local-system1-harness` jumped from `0/30` (Sets A–D) to **`9 / 10 (90.0%)` full passes** (`148/168 = 88.10%` unit tests, `0.9108` mean partial score, `3/3` easy, `4/4` medium, `2/3` hard including `alphametics` diff 6 and `satellite` diff 7) while using **`11.4%` fewer prompt tokens (`191,198` vs `215,719`)**, matching real Ollama KV-cache reuse (**`85.95%`** vs `86.28%`), and preserving **`0` test tampering**, **`0` loop nudge false positives**, **`0` submit-critic false positives** (`clean_pass=True` safety guard worked 100%), and **`0` semantic safety false positives**.
+  - **Live `gemini-decision-2` telemetry & cost:** `80` calls / `80` items (`78` safety checks), **`16,039` total input tokens**, `0` output tokens, **`178.6 ms`** mean latency (`14.3s` total across all 10 tasks) → **`~$0.0016`** (~0.16¢) total System 1 API cost for the entire 10-task benchmark.
+  - **Why v4 missed `1 / 10` (`word-search`, `5/24`) while `mini-swe-agent v2.4.6` hit `10 / 10` (`167/168`):**
+    1. **Premature mid-run branch pivot on an unedited workspace (`word-search` Turn 8):** The model spent Turns 1–8 reading `word_search_test.py` and `word_search.py` without having written an edit yet, triggering `branch_pivots=1` (`restored_checkpoint_id=None`), which wiped its read context and caused Branch 2 (Turns 9–14) to re-read the files from scratch (compounded by the transient Turn-12 TLS timeout on `gemini-decision-2`). **v4.1 fix:** gate `branch_pivot` so it only fires after at least one file edit or failing test run, and add a 1-retry backoff for transient TLS/network errors in `GeminiDecision2Backend`.
+    2. **Remaining multi-block Turn 1–2 format errors (`16` total vs `3` for `mini-swe-agent`; `15/16` were `multiple_bash_blocks`):** `qwen3-coder:30b` still occasionally planned 2 bash blocks on Turns 1–2 before adapting cleanly on every passing task (even recovering from 3 consecutive format errors on `alphametics` to pass 9/9). Adding a stop sequence or tighter single-command enforcement will trim those extra ~1.4 turns/task and close the wall-clock gap (`1,307.2s` vs `804.2s`).
+
 ---
 
 ## 3. Laya 421M Zero-Shot vs. Fine-Tuned (`laya-system1-harness-421m`, Apache-2.0)
@@ -180,4 +206,4 @@ Trained 3 epochs on RTX 2060 (**13.1 min**, **811 MiB peak VRAM**, 1.32% LoRA pa
 - **Standalone CLI:** `PYTHONPATH=src python3 -m harness.cli health|audit-bigacr|classify|contract-search|contract-page|run`
 - **Antigravity MCP Server (5 tools, zero deps):** `PYTHONPATH=src python3 -m harness.mcp_server` (config snippet in `mcp_config.example.json`)
 - **Hugging Face Export Pack (local, Apache-2.0, ready to upload):** `hf_export/laya-system1-harness-421m/` (merged 804 MB FP16 `model.safetensors` + 21.3 MB LoRA adapter + `README.md` model card + `LICENSE`)
-- **Verified Tests:** `35 / 35` passing (`26/26` harness/CLI/MCP/v3.1 + `9/9` general benchmark suites).
+- **Verified Tests:** `33` harness/CLI/MCP/v4 tests (`26` passing offline/v4 + `7` live-Laya skipped gracefully when `laya-systemone.service` is stopped) + `9/9` general benchmark suites.
