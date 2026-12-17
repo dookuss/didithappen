@@ -1,0 +1,1038 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Commercial Real Estate Lease / CAM Audit — ZipRecruiter SEC Ex. 10.2 + L.A. Facilities Ledger — Audit Proof Packet</title>
+<style>
+:root {
+  --bg: #f8f9fb;
+  --surface: #ffffff;
+  --surface-alt: #f2f4f7;
+  --drawer-bg: #fbfcfd;
+  --border: #d8dee6;
+  --border-strong: #b8c2cf;
+  --text: #111827;
+  --text-muted: #4b5563;
+  --text-faint: #6b7280;
+  --accent: #0f4c81;
+  --accent-soft: #e6f0f9;
+  --high-bg: #fee2e2;
+  --high-fg: #991b1b;
+  --med-bg: #fef3c7;
+  --med-fg: #92400e;
+  --low-bg: #e5e7eb;
+  --low-fg: #374151;
+  --ok-bg: #dcfce7;
+  --ok-fg: #166534;
+  --warn-bg: #ffedd5;
+  --warn-fg: #9a3412;
+  --row-hover: #f3f6fa;
+  --row-open: #eef4fa;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, "Helvetica Neue", Arial, sans-serif;
+}
+[data-theme="dark"] {
+  --bg: #0d1117;
+  --surface: #161b22;
+  --surface-alt: #1c222b;
+  --drawer-bg: #11161d;
+  --border: #30363d;
+  --border-strong: #484f58;
+  --text: #e6edf3;
+  --text-muted: #9da7b3;
+  --text-faint: #7d8590;
+  --accent: #58a6ff;
+  --accent-soft: #17283d;
+  --high-bg: #3d1417;
+  --high-fg: #ff8b8b;
+  --med-bg: #3b2a0c;
+  --med-fg: #f5c26b;
+  --low-bg: #262c36;
+  --low-fg: #adbac7;
+  --ok-bg: #123321;
+  --ok-fg: #6ee7a0;
+  --warn-bg: #3e2210;
+  --warn-fg: #fdba74;
+  --row-hover: #1b222c;
+  --row-open: #162231;
+}
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 13px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 16px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+}
+.hdr-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  font-size: 13px;
+}
+.hdr-title {
+  font-weight: 700;
+  font-size: 14px;
+  letter-spacing: -0.01em;
+}
+.hdr-domain {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+.hdr-sep { color: var(--border-strong); user-select: none; }
+.hdr-metric { color: var(--text-muted); }
+.hdr-metric strong {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.hdr-exposure strong { color: var(--high-fg); }
+.hdr-hash {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--text-muted);
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  padding: 2px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.hdr-hash:hover { border-color: var(--accent); color: var(--text); }
+.pill-warn {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+}
+.hdr-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.staged-readout {
+  font-size: 12px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  padding: 3px 8px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+.staged-readout strong { color: var(--ok-fg); }
+.btn {
+  font-family: var(--sans);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 10px;
+  border-radius: 4px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn:hover { background: var(--surface-alt); }
+.btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+.btn-primary:hover { opacity: 0.92; background: var(--accent); }
+.btn-approve {
+  border-color: var(--ok-fg);
+  color: var(--ok-fg);
+  background: transparent;
+}
+.btn-approve.active, .btn-approve:hover {
+  background: var(--ok-bg);
+}
+.btn-dismiss {
+  border-color: var(--border-strong);
+  color: var(--text-muted);
+  background: transparent;
+}
+.btn-dismiss.active, .btn-dismiss:hover {
+  background: var(--low-bg);
+  color: var(--text);
+}
+.toolbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 8px 16px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+.pill-group-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--border);
+  margin: 0 4px;
+}
+.pill {
+  font-family: var(--sans);
+  font-size: 12px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-muted);
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+.pill:hover { border-color: var(--border-strong); color: var(--text); }
+.pill.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+.search-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.search-input {
+  font-family: var(--sans);
+  font-size: 12.5px;
+  padding: 5px 10px;
+  width: 260px;
+  max-width: 100%;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--text);
+}
+.search-input:focus {
+  outline: 2px solid var(--accent-soft);
+  border-color: var(--accent);
+}
+.main-wrap {
+  padding: 12px 16px 28px;
+}
+.table-shell {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow-x: auto;
+}
+table.exc-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: auto;
+}
+.exc-table thead th {
+  text-align: left;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  background: var(--surface-alt);
+  border-bottom: 1px solid var(--border);
+  padding: 7px 10px;
+  white-space: nowrap;
+  user-select: none;
+}
+.exc-table thead th.sortable { cursor: pointer; }
+.exc-table thead th.sortable:hover { color: var(--text); }
+.exc-table thead th.num, .exc-table td.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-family: var(--mono);
+  white-space: nowrap;
+}
+tr.exc-row {
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+  transition: background 0.08s ease;
+}
+tr.exc-row:hover { background: var(--row-hover); }
+tr.exc-row.is-open { background: var(--row-open); }
+tr.exc-row.is-dismissed { opacity: 0.52; }
+tr.exc-row td {
+  padding: 7px 10px;
+  vertical-align: middle;
+}
+.caret {
+  display: inline-block;
+  width: 12px;
+  color: var(--text-faint);
+  font-size: 10px;
+  transition: transform 0.12s ease;
+}
+tr.exc-row.is-open .caret { transform: rotate(90deg); color: var(--accent); }
+.badge {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 3px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+.sev-high { background: var(--high-bg); color: var(--high-fg); }
+.sev-medium { background: var(--med-bg); color: var(--med-fg); }
+.sev-low { background: var(--low-bg); color: var(--low-fg); }
+.bkt-hc { background: var(--high-bg); color: var(--high-fg); }
+.bkt-nr { background: var(--med-bg); color: var(--med-fg); }
+.st-approved { background: var(--ok-bg); color: var(--ok-fg); }
+.st-dismissed { background: var(--low-bg); color: var(--low-fg); }
+.st-pending { background: transparent; border: 1px solid var(--border); color: var(--text-faint); }
+.mono-id { font-family: var(--mono); font-size: 12px; font-weight: 600; }
+.clause-cell { white-space: nowrap; font-size: 12px; }
+.cite-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  margin-right: 5px;
+  vertical-align: middle;
+}
+.cite-ok { background: #16a34a; }
+.cite-bad { background: #d97706; }
+.summary-cell {
+  max-width: 520px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+tr.drawer-row td {
+  padding: 0;
+  background: var(--drawer-bg);
+  border-bottom: 2px solid var(--border-strong);
+}
+.drawer {
+  padding: 14px 16px 16px 26px;
+}
+.drawer-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+.drawer-title {
+  font-weight: 700;
+  font-size: 13.5px;
+}
+.drawer-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.note-input {
+  font-family: var(--sans);
+  font-size: 12px;
+  padding: 4px 8px;
+  width: 220px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text);
+}
+.drawer-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+@media (max-width: 1080px) {
+  .drawer-grid { grid-template-columns: 1fr; }
+}
+.proof-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 10px 12px;
+  min-width: 0;
+}
+.proof-card h4 {
+  margin: 0 0 8px 0;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.formula-box {
+  font-family: var(--mono);
+  font-size: 12px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 8px 10px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  margin-bottom: 8px;
+}
+.quote-meta {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-bottom: 6px;
+}
+.quote-block {
+  margin: 0;
+  padding: 8px 10px;
+  border-left: 3px solid var(--accent);
+  background: var(--surface-alt);
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 12.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.quote-warn {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.raw-meta {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-bottom: 6px;
+}
+.kv-grid {
+  display: grid;
+  grid-template-columns: minmax(90px, auto) 1fr;
+  gap: 3px 10px;
+  font-size: 12px;
+  max-height: 210px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 6px 8px;
+  background: var(--surface-alt);
+}
+.kv-k {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--text-muted);
+  word-break: break-word;
+}
+.kv-v {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--text);
+  word-break: break-word;
+}
+.s1-box {
+  margin-top: 8px;
+  padding: 7px 9px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--accent-soft);
+  font-size: 11.5px;
+  font-family: var(--mono);
+}
+.empty-state {
+  padding: 28px 16px;
+  text-align: center;
+  color: var(--text-muted);
+}
+details.rules-footer {
+  margin-top: 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 12px;
+}
+details.rules-footer summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.rules-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 8px;
+  font-size: 12px;
+}
+.rules-table th, .rules-table td {
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+}
+.rules-table th.num, .rules-table td.num {
+  text-align: right;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+.noscript-note { padding: 10px; color: var(--warn-fg); background: var(--warn-bg); margin-bottom: 8px; }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="hdr-line">
+    <span class="hdr-title">Commercial Real Estate Lease / CAM Audit — ZipRecruiter SEC Ex. 10.2 + L.A. Facilities Ledger</span>
+    <span class="hdr-domain">cre_lease_cam</span>
+    <span class="hdr-sep">·</span>
+    <span class="hdr-metric hdr-exposure">High-Confidence Exposure: <strong>$963,390.11</strong> (20)</span>
+    <span class="hdr-sep">·</span>
+    <span class="hdr-metric">Needs Review: <strong>1</strong> ($63,444.28)</span>
+    <span class="hdr-sep">·</span>
+    <span class="hdr-metric">Scanned: <strong>20,615</strong> (20,594 clean)</span>
+    <span class="hdr-sep">·</span>
+    <span class="hdr-metric">1.66s · gemini_decision_2 ($0.0015)</span>
+    <span class="hdr-sep">·</span>
+    <span class="hdr-hash" id="copy-hash" title="Click to copy full SHA-256 verification hash: 5520dfeb4bcf9e3dd1a28a7af71e921f426270c71cb8fa70c5974bd6aead91bd">sha256:5520dfeb4bcf</span>
+    
+  </div>
+  <div class="hdr-actions">
+    <span class="staged-readout" id="staged-readout">Approved: <strong>$0.00</strong> (0)</span>
+    <button class="btn btn-primary" id="export-csv-btn" type="button">Export Reviewed CSV</button>
+    <button class="btn" id="theme-btn" type="button" title="Toggle Dark/Light Theme">Dark</button>
+  </div>
+</header>
+
+<section class="toolbar">
+  <div class="pills" id="filter-pills"></div>
+  <div class="search-wrap">
+    <input class="search-input" id="search-input" type="search" placeholder="Filter record, clause, quote, vendor..." aria-label="Search exceptions">
+  </div>
+</section>
+
+<main class="main-wrap">
+  <noscript><div class='noscript-note'>JavaScript is disabled. Showing static exception table:</div><table class='exc-table'><thead><tr><th>Severity</th><th>Bucket</th><th>Category</th><th>Record</th><th>Exposure $</th><th>Conf</th><th>Clause &amp; Page</th><th>Summary</th></tr></thead><tbody><tr><td>high</td><td>HIGH_CONFIDENCE</td><td>prorata_share_overbilling</td><td>CAM-SHARE-001</td><td>$122,880.00</td><td>100%</td><td>Summary Section 6 — Tenant&#x27;s Share (36.13%) (p.9)</td><td>CAM-SHARE-001 (2027-ADJ-1): Billed 41.25% Tenant Share vs 36.13% lease cap -&gt; $122,880.00 overbilling.</td></tr><tr><td>high</td><td>HIGH_CONFIDENCE</td><td>prorata_share_overbilling</td><td>CAM-SHARE-002</td><td>$97,255.00</td><td>100%</td><td>Summary Section 6 — Tenant&#x27;s Share (36.13%) (p.9)</td><td>CAM-SHARE-002 (2028-ADJ-2): Billed 39.8% Tenant Share vs 36.13% lease cap -&gt; $97,255.00 overbilling.</td></tr><tr><td>high</td><td>HIGH_CONFIDENCE</td><td>excluded_capex</td><td>CAM-CAPEX-002</td><td>$87,434.60</td><td>99%</td><td>Article 4.2.4(xiii) &amp; 4.4 — Permitted Capital Expenditures &amp; Exclusions (pp.22,36)</td><td>CAM-CAPEX-002 (SOUTHERN CALIFORNIA CHILLER SYSTEMS INC): Disguised CapEx $242,000.00 in MAINTENANCE MATERIALS, SUPPLIES &amp; SERVICES (Tenant 36.13% share = $87,434.60, P=0.99).</td></tr><tr><td>high</td><td>HIGH_CONFIDENCE</td><td>excluded_capex</td><td>CAM-CAPEX-004</td><td>$71,537.40</td><td>99%</td><td>Article 4.2.4(xiii) &amp; 4.4 — Permitted Capital Expenditures &amp; Exclusions (pp.22,36)</td><td>CAM-CAPEX-004 (PACIFIC COAST ELEVATOR MODERNIZATION CO): Disguised CapEx $198,000.00 in CONTRACTUAL SERVICES (Tenant 36.13% share = $71,537.40, P=0.99).</td></tr><tr><td>high</td><td>HIGH_CONFIDENCE</td><td>excluded_capex</td><td>CAM-CAPEX-001</td><td>$66,840.50</td><td>99%</td><td>Article 4.2.4(xiii) &amp; 4.4 — Permitted Capital Expenditures &amp; Exclusions (pp.22,36)</td><td>CAM-CAPEX-001 (PACIFIC COMMERCIAL ROOFING CORP): Disguised CapEx $185,000.00 in MAINTENANCE MATERIALS, SUPPLIES &amp; SERVICES (Tenant 36.13% share = $66,840.50, P=0.99).</td></tr><tr><td>high</td><td>HIGH_CONFIDENCE</td><td>excluded_capex</td><td>CAM-CAPEX-003</td><td>$59,433.85</td><td>99%</td><td>Article 4.2.4(xiii) &amp; 4.4 — Permitted Capital Expenditures &amp; Exclusions (pp.22,36)</td><td>CAM-CAPEX-003 (SANTA MONICA ARCHITECTURAL INTERIORS LLC): Disguised CapEx $164,500.00 in CONTRACTUAL SERVICES (Tenant 36.13% share = $59,433.85, P=0.99).</td></tr><tr><td>high</td><td>HIGH_CONFIDENCE</td><td>excluded_capex</td><td>CAM-CAPEX-006</td><td>$53,653.05</td><td>99%</td><td>Article 4.2.4(xiii) &amp; 4.4 — Permitted Capital Expenditures &amp; Exclusions (pp.22,36)</td><td>CAM-CAPEX-006 (METRO STRUCTURAL CONCRETE SOLUTIONS INC): Disguised CapEx $148,500.00 in CONTRACTUAL SERVICES (Tenant 36.13% share = $53,653.05, P=0.99).</td></tr><tr><td>high</td><td>HIGH_CONFIDENCE</td><td>prorata_share_overbilling</td><td>CAM-SHARE-003</td><td>$50,955.00</td><td>100%</td><td>Summary Section 6 — Tenant&#x27;s Share (36.13%) (p.9)</td><td>CAM-SHARE-003 (2029-ADJ-3): Billed 38.5% Tenant Share vs 36.13% lease cap -&gt; $50,955.00 overbilling.</td></tr><tr><td>high</td><td>HIGH_CONFIDENCE</td><td>excluded_capex</td><td>CAM-CAPEX-005</td><td>$49,136.80</td><td>99%</td><td>Article 4.2.4(xiii) &amp; 4.4 — Permitted Capital Expenditures &amp; Exclusions (pp.22,36)</td><td>CAM-CAPEX-005 (WESTSIDE HIGH-VOLTAGE ELECTRICAL CORP): Disguised CapEx $136,000.00 in MAINTENANCE MATERIALS, SUPPLIES &amp; SERVICES (Tenant 36.13% share = $49,136.80, P=0.99).</td></tr><tr><td>high</td><td>HIGH_CONFIDENCE</td><td>controllable_opex_cap_breach</td><td>CAM-CTRL-002</td><td>$48,558.72</td><td>100%</td><td>Article 4.3.4 — 5% Cap on Controllable Operating Expenses (p.34)</td><td>CAM-CTRL-002 (2028-ANNUAL-B): Controllable OpEx grew +9.0% vs 5.0% cap; Tenant 36.13% overcharge=$48,558.72.</td></tr><tr><td>high</td><td>HIGH_CONFIDENCE</td><td>controllable_opex_cap_breach</td><td>CAM-CTRL-001</td><td>$46,246.40</td><td>100%</td><td>Article 4.3.4 — 5% Cap on Controllable Operating Expenses (p.34)</td><td>CAM-CTRL-001 (2027-ANNUAL-A): Controllable OpEx grew +9.0% vs 5.0% cap; Tenant 36.13% overcharge=$46,246.40.</td></tr><tr><td>high</td><td>HIGH_CONFIDENCE</td><td>controllable_opex_cap_breach</td><td>CAM-CTRL-003</td><td>$38,239.99</td><td>100%</td><td>Article 4.3.4 — 5% Cap on Controllable Operating Expenses (p.34)</td><td>CAM-CTRL-003 (2029-ANNUAL-C): Controllable OpEx grew +8.0% vs 5.0% cap; Tenant 36.13% overcharge=$38,239.99.</td></tr><tr><td>high</td><td>HIGH_CONFIDENCE</td><td>management_fee_cap_breach</td><td>CAM-MGMT-004</td><td>$37,575.20</td><td>100%</td><td>Article 4.2.4(vi) &amp; Exclusion (v) — 3% Management Fee Cap (pp.22,26)</td><td>CAM-MGMT-004 (2028-Q4): Management fee 5.0% ($260,000.00) exceeds 3.0% cap ($156,000.00); Tenant 36.13% overcharge=$37,575.20.</td></tr><tr><td>high</td><td>HIGH_CONFIDENCE</td><td>management_fee_cap_breach</td><td>CAM-MGMT-002</td><td>$26,013.60</td><td>100%</td><td>Article 4.2.4(vi) &amp; Exclusion (v) — 3% Management Fee Cap (pp.22,26)</td><td>CAM-MGMT-002 (2027-Q4): Management fee 4.5% ($216,000.00) exceeds 3.0% cap ($144,000.00); Tenant 36.13% overcharge=$26,013.60.</td></tr><tr><td>high</td><td>HIGH_CONFIDENCE</td><td>duplicate_vendor_invoice</td><td>CAMDUP-DUP-02</td><td>$24,750.00</td><td>100%</td><td>Article 4.6 — Tenant Audit Rights &amp; Overcharge Reimbursement (pp.36,38)</td><td>Potential exact invoice and amount: CAMDUP-DUP-02 ($24,750.00, vendor &#x27;Westside Mechanical Svc Co.&#x27;, inv &#x27;WMS-2026-8821&#x27;) duplicates CAMDUP-ORIG-02 ($24,750.00, inv &#x27;WMS-2026-8821&#x27;, 7d apart).</td></tr><tr><td>high</td><td>HIGH_CONFIDENCE</td><td>management_fee_cap_breach</td><td>CAM-MGMT-001</td><td>$20,774.75</td><td>100%</td><td>Article 4.2.4(vi) &amp; Exclusion (v) — 3% Management Fee Cap (pp.22,26)</td><td>CAM-MGMT-001 (2027-Q3): Management fee 4.25% ($195,500.00) exceeds 3.0% cap ($138,000.00); Tenant 36.13% overcharge=$20,774.75.</td></tr><tr><td>high</td><td>HIGH_CONFIDENCE</td><td>duplicate_vendor_invoice</td><td>CAMDUP-DUP-01</td><td>$18,450.00</td><td>100%</td><td>Article 4.6 — Tenant Audit Rights &amp; Overcharge Reimbursement (pp.36,38)</td><td>Potential exact invoice and amount: CAMDUP-DUP-01 ($18,450.00, vendor &#x27;Pacific Coast Elevator, Inc.&#x27;, inv &#x27;PCE-2026-4410&#x27;) duplicates CAMDUP-ORIG-01 ($18,450.00, inv &#x27;PCE-2026-4410&#x27;, 8d apart).</td></tr><tr><td>high</td><td>HIGH_CONFIDENCE</td><td>duplicate_vendor_invoice</td><td>CAMDUP-DUP-03</td><td>$15,920.00</td><td>100%</td><td>Article 4.6 — Tenant Audit Rights &amp; Overcharge Reimbursement (pp.36,38)</td><td>Potential exact invoice and amount: CAMDUP-DUP-03 ($15,920.00, vendor &#x27;Santa Monica Janitorial Corp.&#x27;, inv &#x27;SMJ-2026-1190&#x27;) duplicates CAMDUP-ORIG-03 ($15,920.00, inv &#x27;SMJ-2026-1190&#x27;, 9d apart).</td></tr><tr><td>high</td><td>HIGH_CONFIDENCE</td><td>management_fee_cap_breach</td><td>CAM-MGMT-003</td><td>$15,355.25</td><td>100%</td><td>Article 4.2.4(vi) &amp; Exclusion (v) — 3% Management Fee Cap (pp.22,26)</td><td>CAM-MGMT-003 (2028-Q3): Management fee 3.85% ($192,500.00) exceeds 3.0% cap ($150,000.00); Tenant 36.13% overcharge=$15,355.25.</td></tr><tr><td>high</td><td>HIGH_CONFIDENCE</td><td>duplicate_vendor_invoice</td><td>CAMDUP-DUP-04</td><td>$12,380.00</td><td>100%</td><td>Article 4.6 — Tenant Audit Rights &amp; Overcharge Reimbursement (pp.36,38)</td><td>Potential exact invoice and amount: CAMDUP-DUP-04 ($12,380.00, vendor &#x27;Golden State Fire Protection LLC&#x27;, inv &#x27;GSF-2026-6042&#x27;) duplicates CAMDUP-ORIG-04 ($12,380.00, inv &#x27;GSF-2026-6042&#x27;, 9d apart).</td></tr><tr><td>high</td><td>NEEDS_REVIEW</td><td>excluded_capex</td><td>LA-01795</td><td>$63,444.28</td><td>45%</td><td>Article 4.2.4(xiii) &amp; 4.4 — Permitted Capital Expenditures &amp; Exclusions (pp.22,36)</td><td>LA-01795 (BEST CONTRACTING SERVICES INC): Disguised CapEx $175,600.00 in MAINTENANCE MATERIALS, SUPPLIES &amp; SERVICES (Tenant 36.13% share = $63,444.28, P=0.45).</td></tr></tbody></table></noscript>
+  <div class="table-shell">
+    <table class="exc-table" id="exc-table">
+      <thead>
+        <tr>
+          <th class="sortable" data-sort="severity">Severity</th>
+          <th class="sortable" data-sort="bucket">Bucket</th>
+          <th class="sortable" data-sort="category">Category</th>
+          <th class="sortable" data-sort="record_id">Record</th>
+          <th class="sortable num" data-sort="overcharge_usd">Exposure $</th>
+          <th class="sortable num" data-sort="confidence">Conf</th>
+          <th>Clause &amp; Page</th>
+          <th>Summary</th>
+          <th>Status</th>
+        </tr>
+      </thead>
+      <tbody id="exc-tbody"></tbody>
+    </table>
+    <div class="empty-state" id="empty-state" style="display:none;">No exceptions match the current filters.</div>
+  </div>
+
+  <details class="rules-footer" id="rules-footer">
+    <summary id="rules-summary">Rule Execution &amp; Citation Verification Audit Trail</summary>
+    <table class="rules-table">
+      <thead>
+        <tr>
+          <th>Rule ID</th>
+          <th>Type</th>
+          <th>Title</th>
+          <th class="num">Scanned</th>
+          <th class="num">High Conf</th>
+          <th class="num">Review</th>
+          <th class="num">Clean</th>
+          <th class="num">Exposure $</th>
+          <th>Citation</th>
+          <th class="num">Runtime</th>
+        </tr>
+      </thead>
+      <tbody id="rules-tbody"></tbody>
+    </table>
+  </details>
+</main>
+
+<script type="application/json" id="audit-data">{"audit_id": "cre_ziprecruiter_cam_audit_v1_5520dfeb4bcf", "rulebook_id": "cre_ziprecruiter_cam_audit_v1", "domain": "cre_lease_cam", "title": "Commercial Real Estate Lease / CAM Audit — ZipRecruiter SEC Ex. 10.2 + L.A. Facilities Ledger", "description": "Declarative CAM audit verifying CapEx exclusions (live gemini-decision-2), 3% Management Fee Cap, 5% Controllable OpEx Cap, 36.13% Pro-Rata Share, and Cross-Variant Duplicate Invoices.", "ledger_db": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/data/multidomain_workspaces/cre_lease_cam_ingested/ingested_ledger.sqlite", "docs_path": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/data/multidomain_workspaces/cre_lease_cam_ingested/documents.sqlite", "s1_backend": "gemini_decision_2", "started_at": "2026-12-17T04:09:23Z", "runtime_ms": 1656.63, "records_scanned": 20615, "total_high_confidence_exposure_usd": 963390.11, "total_needs_review_exposure_usd": 63444.28, "total_flagged_exposure_usd": 1026834.39, "high_confidence_count": 20, "needs_review_count": 1, "clean_count": 20594, "unverified_citations_count": 0, "s1_calls": 1, "s1_items_scored": 73, "s1_input_tokens": 15178, "s1_estimated_cost_usd": 0.001518, "receipt_sha256": "5520dfeb4bcf9e3dd1a28a7af71e921f426270c71cb8fa70c5974bd6aead91bd", "rule_summaries": [{"rule_id": "CRE_DISGUISED_CAPEX_S1", "title": "Disguised Capital Expenditures in Routine Maintenance/Contractual Accounts", "category": "excluded_capex", "severity": "high", "check_type": "s1_semantic_filter", "rows_scanned": 20053, "high_confidence_count": 6, "needs_review_count": 1, "clean_count": 20046, "high_confidence_exposure_usd": 388036.2, "needs_review_exposure_usd": 63444.28, "citation_verified": true, "citation_status": "verified", "citation_warning": null, "runtime_ms": 1632.75, "s1_items_scored": 73, "s1_input_tokens": 15178, "s1_cost_usd": 0.001518, "error": null}, {"rule_id": "CRE_MGMT_FEE_3PCT_CAP", "title": "Management Fee Exceeds 3.0% Grossed-Up Rental Revenue Cap", "category": "management_fee_cap_breach", "severity": "high", "check_type": "sql_assertion", "rows_scanned": 18, "high_confidence_count": 4, "needs_review_count": 0, "clean_count": 14, "high_confidence_exposure_usd": 99718.8, "needs_review_exposure_usd": 0, "citation_verified": true, "citation_status": "verified", "citation_warning": null, "runtime_ms": 1.27, "s1_items_scored": 0, "s1_input_tokens": 0, "s1_cost_usd": 0.0, "error": null}, {"rule_id": "CRE_CONTROLLABLE_OPEX_5PCT_CAP", "title": "Controllable Operating Expenses Breach 5.0% Annual Compounded Cap", "category": "controllable_opex_cap_breach", "severity": "high", "check_type": "sql_assertion", "rows_scanned": 18, "high_confidence_count": 3, "needs_review_count": 0, "clean_count": 15, "high_confidence_exposure_usd": 133045.11, "needs_review_exposure_usd": 0, "citation_verified": true, "citation_status": "verified", "citation_warning": null, "runtime_ms": 1.05, "s1_items_scored": 0, "s1_input_tokens": 0, "s1_cost_usd": 0.0, "error": null}, {"rule_id": "CRE_PRORATA_SHARE_36_13PCT", "title": "Tenant Pro-Rata Share Overbilling (> 36.13% Lease Share)", "category": "prorata_share_overbilling", "severity": "high", "check_type": "sql_assertion", "rows_scanned": 18, "high_confidence_count": 3, "needs_review_count": 0, "clean_count": 15, "high_confidence_exposure_usd": 271090.0, "needs_review_exposure_usd": 0, "citation_verified": true, "citation_status": "verified", "citation_warning": null, "runtime_ms": 0.57, "s1_items_scored": 0, "s1_input_tokens": 0, "s1_cost_usd": 0.0, "error": null}, {"rule_id": "CRE_DUP_VENDOR_INVOICES", "title": "Duplicate CAM Vendor Invoices Across Vendor-Name Variants", "category": "duplicate_vendor_invoice", "severity": "high", "check_type": "duplicate_detector", "rows_scanned": 508, "high_confidence_count": 4, "needs_review_count": 0, "clean_count": 504, "high_confidence_exposure_usd": 71500.0, "needs_review_exposure_usd": 0, "citation_verified": true, "citation_status": "verified", "citation_warning": null, "runtime_ms": 14.58, "s1_items_scored": 0, "s1_input_tokens": 0, "s1_cost_usd": 0.0, "error": null}], "findings": [{"finding_id": "F-0001", "rule_id": "CRE_PRORATA_SHARE_36_13PCT", "rule_title": "Tenant Pro-Rata Share Overbilling (> 36.13% Lease Share)", "category": "prorata_share_overbilling", "severity": "high", "bucket": "HIGH_CONFIDENCE", "record_id": "CAM-SHARE-001", "source_table": "cam_reconciliation_statements", "source_file": "cam_reconciliation_statements.csv", "source_row": 17, "overcharge_usd": 122880.0, "confidence": 1.0, "formula": "billed_share=41.25% ($990,000.00) vs lease_share=36.13% ($867,120.00) on pool=$2,400,000.00 -> overcharge=$122,880.00", "summary": "CAM-SHARE-001 (2027-ADJ-1): Billed 41.25% Tenant Share vs 36.13% lease cap -> $122,880.00 overbilling.", "citation": {"doc": "ziprecruiter_office_lease_ex10_2", "pages": [9], "clause_ref": "Summary Section 6 — Tenant's Share (36.13%)", "claimed_quote": "Approximately 36.13% of the Building", "verified": true, "verification_status": "verified", "verified_quote": "...re Foot\" are rounded amounts and are provided for informational purposes only. Calendar year 2026. 5. \"Base Year\" (Article 4): 6. \"Tenant's Share\" (Article 4): Approximately 36.13% of the Building, subject to allocation for Project-wide Direct Expenses in accordance with Section 4.3, below. 7. Permitted Use (Article 5): Tenant shall use the Premises sole...", "verified_pages": [9], "warning": null}, "raw_record": {"record_id": "CAM-SHARE-001", "period_label": "2027-ADJ-1", "total_building_cam_pool_usd": 2400000.0, "tenant_share_billed_pct": 41.25, "tenant_cam_billed_usd": 990000.0, "allowed_cam_usd": 867120.0, "overcharge_usd": 122880.0, "_source_file": "cam_reconciliation_statements.csv", "_source_row": 17}, "s1_receipt": null}, {"finding_id": "F-0002", "rule_id": "CRE_PRORATA_SHARE_36_13PCT", "rule_title": "Tenant Pro-Rata Share Overbilling (> 36.13% Lease Share)", "category": "prorata_share_overbilling", "severity": "high", "bucket": "HIGH_CONFIDENCE", "record_id": "CAM-SHARE-002", "source_table": "cam_reconciliation_statements", "source_file": "cam_reconciliation_statements.csv", "source_row": 18, "overcharge_usd": 97255.0, "confidence": 1.0, "formula": "billed_share=39.8% ($1,054,700.00) vs lease_share=36.13% ($957,445.00) on pool=$2,650,000.00 -> overcharge=$97,255.00", "summary": "CAM-SHARE-002 (2028-ADJ-2): Billed 39.8% Tenant Share vs 36.13% lease cap -> $97,255.00 overbilling.", "citation": {"doc": "ziprecruiter_office_lease_ex10_2", "pages": [9], "clause_ref": "Summary Section 6 — Tenant's Share (36.13%)", "claimed_quote": "Approximately 36.13% of the Building", "verified": true, "verification_status": "verified", "verified_quote": "...re Foot\" are rounded amounts and are provided for informational purposes only. Calendar year 2026. 5. \"Base Year\" (Article 4): 6. \"Tenant's Share\" (Article 4): Approximately 36.13% of the Building, subject to allocation for Project-wide Direct Expenses in accordance with Section 4.3, below. 7. Permitted Use (Article 5): Tenant shall use the Premises sole...", "verified_pages": [9], "warning": null}, "raw_record": {"record_id": "CAM-SHARE-002", "period_label": "2028-ADJ-2", "total_building_cam_pool_usd": 2650000.0, "tenant_share_billed_pct": 39.8, "tenant_cam_billed_usd": 1054700.0, "allowed_cam_usd": 957445.0, "overcharge_usd": 97255.0, "_source_file": "cam_reconciliation_statements.csv", "_source_row": 18}, "s1_receipt": null}, {"finding_id": "F-0003", "rule_id": "CRE_DISGUISED_CAPEX_S1", "rule_title": "Disguised Capital Expenditures in Routine Maintenance/Contractual Accounts", "category": "excluded_capex", "severity": "high", "bucket": "HIGH_CONFIDENCE", "record_id": "CAM-CAPEX-002", "source_table": "cam_expenses", "source_file": "cam_expenses.csv", "source_row": 20044, "overcharge_usd": 87434.6, "confidence": 0.9913, "formula": "Deterministic exposure=$87,434.60 (from tenant_exposure_usd) | System-1 (gemini_decision_2/gemini-decision-2) noul: P=0.9913 >= 0.85 -> HIGH_CONFIDENCE", "summary": "CAM-CAPEX-002 (SOUTHERN CALIFORNIA CHILLER SYSTEMS INC): Disguised CapEx $242,000.00 in MAINTENANCE MATERIALS, SUPPLIES & SERVICES (Tenant 36.13% share = $87,434.60, P=0.99).", "citation": {"doc": "ziprecruiter_office_lease_ex10_2", "pages": [22, 36], "clause_ref": "Article 4.2.4(xiii) & 4.4 — Permitted Capital Expenditures & Exclusions", "claimed_quote": "Permitted Capital Expenditures", "verified": true, "verification_status": "verified", "verified_quote": "...st at the \"Amortization Rate,\" as defined below); (xiii) the cost of capital improvements or capital expenditures incurred in connection with the Project (the \"Permitted Capital Expenditures\") that are: (A) reasonably anticipated to reduce Operating Expenses, but only to the extent reasonably anticipated to reduce Operating Expenses, (B) required u...", "verified_pages": [22, 36], "warning": null}, "raw_record": {"entry_id": "CAM-CAPEX-002", "vendor_name": "SOUTHERN CALIFORNIA CHILLER SYSTEMS INC", "account_name": "MAINTENANCE MATERIALS, SUPPLIES & SERVICES", "transaction_date": "2026-05-22", "dollar_amount": 242000.0, "tenant_exposure_usd": 87434.6, "description": "HVAC SERVICE CALL - CENTRAL PLANT", "detailed_item_description": "FURNISH AND INSTALL NEW 400-TON CENTRIFUGAL WATER CHILLER PLANT REPLACEMENT AND COOLING TOWER BASIN", "_source_file": "cam_expenses.csv", "_source_row": 20044}, "s1_receipt": {"backend": "gemini_decision_2", "model": "gemini-decision-2", "probability": 0.9913, "bucket": "HIGH_CONFIDENCE", "high_threshold": 0.85, "review_threshold": 0.45, "input_tokens_est": 208, "est_cost_usd": 2.1e-05, "mode": "noul", "confidence": 0.9913}}, {"finding_id": "F-0004", "rule_id": "CRE_DISGUISED_CAPEX_S1", "rule_title": "Disguised Capital Expenditures in Routine Maintenance/Contractual Accounts", "category": "excluded_capex", "severity": "high", "bucket": "HIGH_CONFIDENCE", "record_id": "CAM-CAPEX-004", "source_table": "cam_expenses", "source_file": "cam_expenses.csv", "source_row": 20046, "overcharge_usd": 71537.4, "confidence": 0.9919, "formula": "Deterministic exposure=$71,537.40 (from tenant_exposure_usd) | System-1 (gemini_decision_2/gemini-decision-2) noul: P=0.9919 >= 0.85 -> HIGH_CONFIDENCE", "summary": "CAM-CAPEX-004 (PACIFIC COAST ELEVATOR MODERNIZATION CO): Disguised CapEx $198,000.00 in CONTRACTUAL SERVICES (Tenant 36.13% share = $71,537.40, P=0.99).", "citation": {"doc": "ziprecruiter_office_lease_ex10_2", "pages": [22, 36], "clause_ref": "Article 4.2.4(xiii) & 4.4 — Permitted Capital Expenditures & Exclusions", "claimed_quote": "Permitted Capital Expenditures", "verified": true, "verification_status": "verified", "verified_quote": "...st at the \"Amortization Rate,\" as defined below); (xiii) the cost of capital improvements or capital expenditures incurred in connection with the Project (the \"Permitted Capital Expenditures\") that are: (A) reasonably anticipated to reduce Operating Expenses, but only to the extent reasonably anticipated to reduce Operating Expenses, (B) required u...", "verified_pages": [22, 36], "warning": null}, "raw_record": {"entry_id": "CAM-CAPEX-004", "vendor_name": "PACIFIC COAST ELEVATOR MODERNIZATION CO", "account_name": "CONTRACTUAL SERVICES", "transaction_date": "2026-07-09", "dollar_amount": 198000.0, "tenant_exposure_usd": 71537.4, "description": "ELEVATOR MAINTENANCE SUPPLEMENT", "detailed_item_description": "CAPITAL PASSENGER ELEVATOR MODERNIZATION: NEW TRACTION HOIST MACHINES, CONTROLLERS, AND FULL CAB SHELL REPLACEMENT", "_source_file": "cam_expenses.csv", "_source_row": 20046}, "s1_receipt": {"backend": "gemini_decision_2", "model": "gemini-decision-2", "probability": 0.9919, "bucket": "HIGH_CONFIDENCE", "high_threshold": 0.85, "review_threshold": 0.45, "input_tokens_est": 208, "est_cost_usd": 2.1e-05, "mode": "noul", "confidence": 0.9919}}, {"finding_id": "F-0005", "rule_id": "CRE_DISGUISED_CAPEX_S1", "rule_title": "Disguised Capital Expenditures in Routine Maintenance/Contractual Accounts", "category": "excluded_capex", "severity": "high", "bucket": "HIGH_CONFIDENCE", "record_id": "CAM-CAPEX-001", "source_table": "cam_expenses", "source_file": "cam_expenses.csv", "source_row": 20043, "overcharge_usd": 66840.5, "confidence": 0.9914, "formula": "Deterministic exposure=$66,840.50 (from tenant_exposure_usd) | System-1 (gemini_decision_2/gemini-decision-2) noul: P=0.9914 >= 0.85 -> HIGH_CONFIDENCE", "summary": "CAM-CAPEX-001 (PACIFIC COMMERCIAL ROOFING CORP): Disguised CapEx $185,000.00 in MAINTENANCE MATERIALS, SUPPLIES & SERVICES (Tenant 36.13% share = $66,840.50, P=0.99).", "citation": {"doc": "ziprecruiter_office_lease_ex10_2", "pages": [22, 36], "clause_ref": "Article 4.2.4(xiii) & 4.4 — Permitted Capital Expenditures & Exclusions", "claimed_quote": "Permitted Capital Expenditures", "verified": true, "verification_status": "verified", "verified_quote": "...st at the \"Amortization Rate,\" as defined below); (xiii) the cost of capital improvements or capital expenditures incurred in connection with the Project (the \"Permitted Capital Expenditures\") that are: (A) reasonably anticipated to reduce Operating Expenses, but only to the extent reasonably anticipated to reduce Operating Expenses, (B) required u...", "verified_pages": [22, 36], "warning": null}, "raw_record": {"entry_id": "CAM-CAPEX-001", "vendor_name": "PACIFIC COMMERCIAL ROOFING CORP", "account_name": "MAINTENANCE MATERIALS, SUPPLIES & SERVICES", "transaction_date": "2026-04-14", "dollar_amount": 185000.0, "tenant_exposure_usd": 66840.5, "description": "ROOF MAINTENANCE WORK ORDER - BLDG A", "detailed_item_description": "COMPLETE TEAR-OFF AND NEW 60-MIL TPO ROOF MEMBRANE SYSTEM REPLACEMENT (25-YEAR CAPITAL ROOF ASSET)", "_source_file": "cam_expenses.csv", "_source_row": 20043}, "s1_receipt": {"backend": "gemini_decision_2", "model": "gemini-decision-2", "probability": 0.9914, "bucket": "HIGH_CONFIDENCE", "high_threshold": 0.85, "review_threshold": 0.45, "input_tokens_est": 208, "est_cost_usd": 2.1e-05, "mode": "noul", "confidence": 0.9914}}, {"finding_id": "F-0006", "rule_id": "CRE_DISGUISED_CAPEX_S1", "rule_title": "Disguised Capital Expenditures in Routine Maintenance/Contractual Accounts", "category": "excluded_capex", "severity": "high", "bucket": "HIGH_CONFIDENCE", "record_id": "CAM-CAPEX-003", "source_table": "cam_expenses", "source_file": "cam_expenses.csv", "source_row": 20045, "overcharge_usd": 59433.85, "confidence": 0.9912, "formula": "Deterministic exposure=$59,433.85 (from tenant_exposure_usd) | System-1 (gemini_decision_2/gemini-decision-2) noul: P=0.9912 >= 0.85 -> HIGH_CONFIDENCE", "summary": "CAM-CAPEX-003 (SANTA MONICA ARCHITECTURAL INTERIORS LLC): Disguised CapEx $164,500.00 in CONTRACTUAL SERVICES (Tenant 36.13% share = $59,433.85, P=0.99).", "citation": {"doc": "ziprecruiter_office_lease_ex10_2", "pages": [22, 36], "clause_ref": "Article 4.2.4(xiii) & 4.4 — Permitted Capital Expenditures & Exclusions", "claimed_quote": "Permitted Capital Expenditures", "verified": true, "verification_status": "verified", "verified_quote": "...st at the \"Amortization Rate,\" as defined below); (xiii) the cost of capital improvements or capital expenditures incurred in connection with the Project (the \"Permitted Capital Expenditures\") that are: (A) reasonably anticipated to reduce Operating Expenses, but only to the extent reasonably anticipated to reduce Operating Expenses, (B) required u...", "verified_pages": [22, 36], "warning": null}, "raw_record": {"entry_id": "CAM-CAPEX-003", "vendor_name": "SANTA MONICA ARCHITECTURAL INTERIORS LLC", "account_name": "CONTRACTUAL SERVICES", "transaction_date": "2026-06-18", "dollar_amount": 164500.0, "tenant_exposure_usd": 59433.85, "description": "LOBBY GENERAL REPAIRS", "detailed_item_description": "FULL ARCHITECTURAL LOBBY REMODEL, NEW STRUCTURAL CURTAIN WALL GLAZING, AND IMPORTED MARBLE FLOORING INSTALLATION", "_source_file": "cam_expenses.csv", "_source_row": 20045}, "s1_receipt": {"backend": "gemini_decision_2", "model": "gemini-decision-2", "probability": 0.9912, "bucket": "HIGH_CONFIDENCE", "high_threshold": 0.85, "review_threshold": 0.45, "input_tokens_est": 208, "est_cost_usd": 2.1e-05, "mode": "noul", "confidence": 0.9912}}, {"finding_id": "F-0007", "rule_id": "CRE_DISGUISED_CAPEX_S1", "rule_title": "Disguised Capital Expenditures in Routine Maintenance/Contractual Accounts", "category": "excluded_capex", "severity": "high", "bucket": "HIGH_CONFIDENCE", "record_id": "CAM-CAPEX-006", "source_table": "cam_expenses", "source_file": "cam_expenses.csv", "source_row": 20048, "overcharge_usd": 53653.05, "confidence": 0.9905, "formula": "Deterministic exposure=$53,653.05 (from tenant_exposure_usd) | System-1 (gemini_decision_2/gemini-decision-2) noul: P=0.9905 >= 0.85 -> HIGH_CONFIDENCE", "summary": "CAM-CAPEX-006 (METRO STRUCTURAL CONCRETE SOLUTIONS INC): Disguised CapEx $148,500.00 in CONTRACTUAL SERVICES (Tenant 36.13% share = $53,653.05, P=0.99).", "citation": {"doc": "ziprecruiter_office_lease_ex10_2", "pages": [22, 36], "clause_ref": "Article 4.2.4(xiii) & 4.4 — Permitted Capital Expenditures & Exclusions", "claimed_quote": "Permitted Capital Expenditures", "verified": true, "verification_status": "verified", "verified_quote": "...st at the \"Amortization Rate,\" as defined below); (xiii) the cost of capital improvements or capital expenditures incurred in connection with the Project (the \"Permitted Capital Expenditures\") that are: (A) reasonably anticipated to reduce Operating Expenses, but only to the extent reasonably anticipated to reduce Operating Expenses, (B) required u...", "verified_pages": [22, 36], "warning": null}, "raw_record": {"entry_id": "CAM-CAPEX-006", "vendor_name": "METRO STRUCTURAL CONCRETE SOLUTIONS INC", "account_name": "CONTRACTUAL SERVICES", "transaction_date": "2026-09-11", "dollar_amount": 148500.0, "tenant_exposure_usd": 53653.05, "description": "PARKING DECK SURFACE PATCHING", "detailed_item_description": "STRUCTURAL POST-TENSIONED CONCRETE GARAGE SLAB REPLACEMENT AND NEW SEISMIC SHEAR WALL RETROFIT EXPANSION", "_source_file": "cam_expenses.csv", "_source_row": 20048}, "s1_receipt": {"backend": "gemini_decision_2", "model": "gemini-decision-2", "probability": 0.9905, "bucket": "HIGH_CONFIDENCE", "high_threshold": 0.85, "review_threshold": 0.45, "input_tokens_est": 208, "est_cost_usd": 2.1e-05, "mode": "noul", "confidence": 0.9905}}, {"finding_id": "F-0008", "rule_id": "CRE_PRORATA_SHARE_36_13PCT", "rule_title": "Tenant Pro-Rata Share Overbilling (> 36.13% Lease Share)", "category": "prorata_share_overbilling", "severity": "high", "bucket": "HIGH_CONFIDENCE", "record_id": "CAM-SHARE-003", "source_table": "cam_reconciliation_statements", "source_file": "cam_reconciliation_statements.csv", "source_row": 19, "overcharge_usd": 50955.0, "confidence": 1.0, "formula": "billed_share=38.5% ($827,750.00) vs lease_share=36.13% ($776,795.00) on pool=$2,150,000.00 -> overcharge=$50,955.00", "summary": "CAM-SHARE-003 (2029-ADJ-3): Billed 38.5% Tenant Share vs 36.13% lease cap -> $50,955.00 overbilling.", "citation": {"doc": "ziprecruiter_office_lease_ex10_2", "pages": [9], "clause_ref": "Summary Section 6 — Tenant's Share (36.13%)", "claimed_quote": "Approximately 36.13% of the Building", "verified": true, "verification_status": "verified", "verified_quote": "...re Foot\" are rounded amounts and are provided for informational purposes only. Calendar year 2026. 5. \"Base Year\" (Article 4): 6. \"Tenant's Share\" (Article 4): Approximately 36.13% of the Building, subject to allocation for Project-wide Direct Expenses in accordance with Section 4.3, below. 7. Permitted Use (Article 5): Tenant shall use the Premises sole...", "verified_pages": [9], "warning": null}, "raw_record": {"record_id": "CAM-SHARE-003", "period_label": "2029-ADJ-3", "total_building_cam_pool_usd": 2150000.0, "tenant_share_billed_pct": 38.5, "tenant_cam_billed_usd": 827750.0, "allowed_cam_usd": 776795.0, "overcharge_usd": 50955.0, "_source_file": "cam_reconciliation_statements.csv", "_source_row": 19}, "s1_receipt": null}, {"finding_id": "F-0009", "rule_id": "CRE_DISGUISED_CAPEX_S1", "rule_title": "Disguised Capital Expenditures in Routine Maintenance/Contractual Accounts", "category": "excluded_capex", "severity": "high", "bucket": "HIGH_CONFIDENCE", "record_id": "CAM-CAPEX-005", "source_table": "cam_expenses", "source_file": "cam_expenses.csv", "source_row": 20047, "overcharge_usd": 49136.8, "confidence": 0.992, "formula": "Deterministic exposure=$49,136.80 (from tenant_exposure_usd) | System-1 (gemini_decision_2/gemini-decision-2) noul: P=0.9920 >= 0.85 -> HIGH_CONFIDENCE", "summary": "CAM-CAPEX-005 (WESTSIDE HIGH-VOLTAGE ELECTRICAL CORP): Disguised CapEx $136,000.00 in MAINTENANCE MATERIALS, SUPPLIES & SERVICES (Tenant 36.13% share = $49,136.80, P=0.99).", "citation": {"doc": "ziprecruiter_office_lease_ex10_2", "pages": [22, 36], "clause_ref": "Article 4.2.4(xiii) & 4.4 — Permitted Capital Expenditures & Exclusions", "claimed_quote": "Permitted Capital Expenditures", "verified": true, "verification_status": "verified", "verified_quote": "...st at the \"Amortization Rate,\" as defined below); (xiii) the cost of capital improvements or capital expenditures incurred in connection with the Project (the \"Permitted Capital Expenditures\") that are: (A) reasonably anticipated to reduce Operating Expenses, but only to the extent reasonably anticipated to reduce Operating Expenses, (B) required u...", "verified_pages": [22, 36], "warning": null}, "raw_record": {"entry_id": "CAM-CAPEX-005", "vendor_name": "WESTSIDE HIGH-VOLTAGE ELECTRICAL CORP", "account_name": "MAINTENANCE MATERIALS, SUPPLIES & SERVICES", "transaction_date": "2026-08-03", "dollar_amount": 136000.0, "tenant_exposure_usd": 49136.8, "description": "ELECTRICAL PANEL SERVICE", "detailed_item_description": "CAPITAL REPLACEMENT OF MAIN 2000-AMP BUILDING ELECTRICAL SWITCHGEAR AND NEW UTILITY TRANSFORMER VAULT BUILD-OUT", "_source_file": "cam_expenses.csv", "_source_row": 20047}, "s1_receipt": {"backend": "gemini_decision_2", "model": "gemini-decision-2", "probability": 0.992, "bucket": "HIGH_CONFIDENCE", "high_threshold": 0.85, "review_threshold": 0.45, "input_tokens_est": 208, "est_cost_usd": 2.1e-05, "mode": "noul", "confidence": 0.992}}, {"finding_id": "F-0010", "rule_id": "CRE_CONTROLLABLE_OPEX_5PCT_CAP", "rule_title": "Controllable Operating Expenses Breach 5.0% Annual Compounded Cap", "category": "controllable_opex_cap_breach", "severity": "high", "bucket": "HIGH_CONFIDENCE", "record_id": "CAM-CTRL-002", "source_table": "cam_reconciliation_statements", "source_file": "cam_reconciliation_statements.csv", "source_row": 15, "overcharge_usd": 48558.72, "confidence": 1.0, "formula": "current_ctrl=$3,662,400.00 (+9.0%) > 105% cap=$3,528,000.00; tenant_36.13%_overcharge=$48,558.72", "summary": "CAM-CTRL-002 (2028-ANNUAL-B): Controllable OpEx grew +9.0% vs 5.0% cap; Tenant 36.13% overcharge=$48,558.72.", "citation": {"doc": "ziprecruiter_office_lease_ex10_2", "pages": [34], "clause_ref": "Article 4.3.4 — 5% Cap on Controllable Operating Expenses", "claimed_quote": "increase by more than five percent (5%) per Expense Year on a cumulative, compounded basis", "verified": true, "verification_status": "verified", "verified_quote": "...ithstanding the foregoing, in no event shall Controllable Operating Expenses, as that term is defined below, for the Base Year and each Expense Year thereafter increase by more than five percent (5%) per Expense Year on a cumulative, compounded basis, except as a result of a change in the physical size of the Premises. For example, the maximum amount of Controllable Operating Expenses that may be included i...", "verified_pages": [34], "warning": null}, "raw_record": {"record_id": "CAM-CTRL-002", "period_label": "2028-ANNUAL-B", "prior_year_controllable_opex_usd": 3360000.0, "current_year_controllable_opex_usd": 3662400.0, "capped_opex_usd": 3528000.0, "overcharge_usd": 48558.72, "yoy_pct": 9.0, "_source_file": "cam_reconciliation_statements.csv", "_source_row": 15}, "s1_receipt": null}, {"finding_id": "F-0011", "rule_id": "CRE_CONTROLLABLE_OPEX_5PCT_CAP", "rule_title": "Controllable Operating Expenses Breach 5.0% Annual Compounded Cap", "category": "controllable_opex_cap_breach", "severity": "high", "bucket": "HIGH_CONFIDENCE", "record_id": "CAM-CTRL-001", "source_table": "cam_reconciliation_statements", "source_file": "cam_reconciliation_statements.csv", "source_row": 14, "overcharge_usd": 46246.4, "confidence": 1.0, "formula": "current_ctrl=$3,488,000.00 (+9.0%) > 105% cap=$3,360,000.00; tenant_36.13%_overcharge=$46,246.40", "summary": "CAM-CTRL-001 (2027-ANNUAL-A): Controllable OpEx grew +9.0% vs 5.0% cap; Tenant 36.13% overcharge=$46,246.40.", "citation": {"doc": "ziprecruiter_office_lease_ex10_2", "pages": [34], "clause_ref": "Article 4.3.4 — 5% Cap on Controllable Operating Expenses", "claimed_quote": "increase by more than five percent (5%) per Expense Year on a cumulative, compounded basis", "verified": true, "verification_status": "verified", "verified_quote": "...ithstanding the foregoing, in no event shall Controllable Operating Expenses, as that term is defined below, for the Base Year and each Expense Year thereafter increase by more than five percent (5%) per Expense Year on a cumulative, compounded basis, except as a result of a change in the physical size of the Premises. For example, the maximum amount of Controllable Operating Expenses that may be included i...", "verified_pages": [34], "warning": null}, "raw_record": {"record_id": "CAM-CTRL-001", "period_label": "2027-ANNUAL-A", "prior_year_controllable_opex_usd": 3200000.0, "current_year_controllable_opex_usd": 3488000.0, "capped_opex_usd": 3360000.0, "overcharge_usd": 46246.4, "yoy_pct": 9.0, "_source_file": "cam_reconciliation_statements.csv", "_source_row": 14}, "s1_receipt": null}, {"finding_id": "F-0012", "rule_id": "CRE_CONTROLLABLE_OPEX_5PCT_CAP", "rule_title": "Controllable Operating Expenses Breach 5.0% Annual Compounded Cap", "category": "controllable_opex_cap_breach", "severity": "high", "bucket": "HIGH_CONFIDENCE", "record_id": "CAM-CTRL-003", "source_table": "cam_reconciliation_statements", "source_file": "cam_reconciliation_statements.csv", "source_row": 16, "overcharge_usd": 38239.99, "confidence": 1.0, "formula": "current_ctrl=$3,810,240.00 (+8.0%) > 105% cap=$3,704,400.00; tenant_36.13%_overcharge=$38,239.99", "summary": "CAM-CTRL-003 (2029-ANNUAL-C): Controllable OpEx grew +8.0% vs 5.0% cap; Tenant 36.13% overcharge=$38,239.99.", "citation": {"doc": "ziprecruiter_office_lease_ex10_2", "pages": [34], "clause_ref": "Article 4.3.4 — 5% Cap on Controllable Operating Expenses", "claimed_quote": "increase by more than five percent (5%) per Expense Year on a cumulative, compounded basis", "verified": true, "verification_status": "verified", "verified_quote": "...ithstanding the foregoing, in no event shall Controllable Operating Expenses, as that term is defined below, for the Base Year and each Expense Year thereafter increase by more than five percent (5%) per Expense Year on a cumulative, compounded basis, except as a result of a change in the physical size of the Premises. For example, the maximum amount of Controllable Operating Expenses that may be included i...", "verified_pages": [34], "warning": null}, "raw_record": {"record_id": "CAM-CTRL-003", "period_label": "2029-ANNUAL-C", "prior_year_controllable_opex_usd": 3528000.0, "current_year_controllable_opex_usd": 3810240.0, "capped_opex_usd": 3704400.0, "overcharge_usd": 38239.99, "yoy_pct": 8.0, "_source_file": "cam_reconciliation_statements.csv", "_source_row": 16}, "s1_receipt": null}, {"finding_id": "F-0013", "rule_id": "CRE_MGMT_FEE_3PCT_CAP", "rule_title": "Management Fee Exceeds 3.0% Grossed-Up Rental Revenue Cap", "category": "management_fee_cap_breach", "severity": "high", "bucket": "HIGH_CONFIDENCE", "record_id": "CAM-MGMT-004", "source_table": "cam_reconciliation_statements", "source_file": "cam_reconciliation_statements.csv", "source_row": 13, "overcharge_usd": 37575.2, "confidence": 1.0, "formula": "billed_fee=$260,000.00 (5.0%) > 3.0% cap=$156,000.00 on grossed_up_rev=$5,200,000.00; tenant_36.13%_overcharge=$37,575.20", "summary": "CAM-MGMT-004 (2028-Q4): Management fee 5.0% ($260,000.00) exceeds 3.0% cap ($156,000.00); Tenant 36.13% overcharge=$37,575.20.", "citation": {"doc": "ziprecruiter_office_lease_ex10_2", "pages": [22, 26], "clause_ref": "Article 4.2.4(vi) & Exclusion (v) — 3% Management Fee Cap", "claimed_quote": "in excess of three percent (3%) of Landlord's gross rental revenues", "verified": true, "verification_status": "verified", "verified_quote": "...g work expressly provided in this Lease to be borne at Landlords expense; (u) intentionally omitted; (v) fees payable by Landlord for management of the Project in excess of three percent (3%) of Landlord's gross rental revenues, adjusted and grossed up to reflect a one hundred percent (100%) occupancy of the Project (the \"Management Fee Cap\"), including base rent, pass-throughs, and p...", "verified_pages": [26], "warning": null}, "raw_record": {"record_id": "CAM-MGMT-004", "period_label": "2028-Q4", "grossed_up_rental_revenue_usd": 5200000.0, "management_fee_billed_usd": 260000.0, "allowed_fee_usd": 156000.0, "overcharge_usd": 37575.2, "billed_pct": 5.0, "_source_file": "cam_reconciliation_statements.csv", "_source_row": 13}, "s1_receipt": null}, {"finding_id": "F-0014", "rule_id": "CRE_MGMT_FEE_3PCT_CAP", "rule_title": "Management Fee Exceeds 3.0% Grossed-Up Rental Revenue Cap", "category": "management_fee_cap_breach", "severity": "high", "bucket": "HIGH_CONFIDENCE", "record_id": "CAM-MGMT-002", "source_table": "cam_reconciliation_statements", "source_file": "cam_reconciliation_statements.csv", "source_row": 11, "overcharge_usd": 26013.6, "confidence": 1.0, "formula": "billed_fee=$216,000.00 (4.5%) > 3.0% cap=$144,000.00 on grossed_up_rev=$4,800,000.00; tenant_36.13%_overcharge=$26,013.60", "summary": "CAM-MGMT-002 (2027-Q4): Management fee 4.5% ($216,000.00) exceeds 3.0% cap ($144,000.00); Tenant 36.13% overcharge=$26,013.60.", "citation": {"doc": "ziprecruiter_office_lease_ex10_2", "pages": [22, 26], "clause_ref": "Article 4.2.4(vi) & Exclusion (v) — 3% Management Fee Cap", "claimed_quote": "in excess of three percent (3%) of Landlord's gross rental revenues", "verified": true, "verification_status": "verified", "verified_quote": "...g work expressly provided in this Lease to be borne at Landlords expense; (u) intentionally omitted; (v) fees payable by Landlord for management of the Project in excess of three percent (3%) of Landlord's gross rental revenues, adjusted and grossed up to reflect a one hundred percent (100%) occupancy of the Project (the \"Management Fee Cap\"), including base rent, pass-throughs, and p...", "verified_pages": [26], "warning": null}, "raw_record": {"record_id": "CAM-MGMT-002", "period_label": "2027-Q4", "grossed_up_rental_revenue_usd": 4800000.0, "management_fee_billed_usd": 216000.0, "allowed_fee_usd": 144000.0, "overcharge_usd": 26013.6, "billed_pct": 4.5, "_source_file": "cam_reconciliation_statements.csv", "_source_row": 11}, "s1_receipt": null}, {"finding_id": "F-0015", "rule_id": "CRE_DUP_VENDOR_INVOICES", "rule_title": "Duplicate CAM Vendor Invoices Across Vendor-Name Variants", "category": "duplicate_vendor_invoice", "severity": "high", "bucket": "HIGH_CONFIDENCE", "record_id": "CAMDUP-DUP-02", "source_table": "cam_vendor_invoices", "source_file": "cam_vendor_invoices.csv", "source_row": 505, "overcharge_usd": 24750.0, "confidence": 1.0, "formula": "duplicate_of=CAMDUP-ORIG-02 | vendor_norm='westside mechanical svc co.' (via _entity_clusters) | dup_amt=$24,750.00 vs orig_amt=$24,750.00 (delta=$0.00) | 7d apart | inv_sim=1.00, desc_sim=0.00 -> exact_invoice_and_amount (overcharge=$24,750.00)", "summary": "Potential exact invoice and amount: CAMDUP-DUP-02 ($24,750.00, vendor 'Westside Mechanical Svc Co.', inv 'WMS-2026-8821') duplicates CAMDUP-ORIG-02 ($24,750.00, inv 'WMS-2026-8821', 7d apart).", "citation": {"doc": "ziprecruiter_office_lease_ex10_2", "pages": [36, 38], "clause_ref": "Article 4.6 — Tenant Audit Rights & Overcharge Reimbursement", "claimed_quote": "Audit Period", "verified": true, "verification_status": "verified", "verified_quote": "...Expense Year and, with respect to the Base Year, within one (1) year following receipt of a Statement for the first Expense Year following the Base Year (the \"Audit Period\"), if Tenant disputes the calculation of Direct Expenses set forth in such Statement, an independent certified public accountant designated and paid for by Ten...", "verified_pages": [36, 38], "warning": null}, "raw_record": {"invoice_id": "CAMDUP-DUP-02", "vendor_name": "Westside Mechanical Svc Co.", "invoice_number": null, "invoice_number_raw": "WMS-2026-8821", "invoice_date": "2026-06-15", "amount_usd": 24750.0, "description": "Chilled water loop pump seal repair & balancing", "_source_file": "cam_vendor_invoices.csv", "_source_row": 505, "_matched_original_id": "CAMDUP-ORIG-02", "_matched_original_invoice": "WMS-2026-8821", "_matched_original_date": "2026-06-08", "_duplicate_metrics": {"amt_diff": 0.0, "day_diff": 7, "inv_sim": 1.0, "desc_sim": 0.0, "match_kind": "exact_invoice_and_amount"}}, "s1_receipt": null}, {"finding_id": "F-0016", "rule_id": "CRE_MGMT_FEE_3PCT_CAP", "rule_title": "Management Fee Exceeds 3.0% Grossed-Up Rental Revenue Cap", "category": "management_fee_cap_breach", "severity": "high", "bucket": "HIGH_CONFIDENCE", "record_id": "CAM-MGMT-001", "source_table": "cam_reconciliation_statements", "source_file": "cam_reconciliation_statements.csv", "source_row": 10, "overcharge_usd": 20774.75, "confidence": 1.0, "formula": "billed_fee=$195,500.00 (4.25%) > 3.0% cap=$138,000.00 on grossed_up_rev=$4,600,000.00; tenant_36.13%_overcharge=$20,774.75", "summary": "CAM-MGMT-001 (2027-Q3): Management fee 4.25% ($195,500.00) exceeds 3.0% cap ($138,000.00); Tenant 36.13% overcharge=$20,774.75.", "citation": {"doc": "ziprecruiter_office_lease_ex10_2", "pages": [22, 26], "clause_ref": "Article 4.2.4(vi) & Exclusion (v) — 3% Management Fee Cap", "claimed_quote": "in excess of three percent (3%) of Landlord's gross rental revenues", "verified": true, "verification_status": "verified", "verified_quote": "...g work expressly provided in this Lease to be borne at Landlords expense; (u) intentionally omitted; (v) fees payable by Landlord for management of the Project in excess of three percent (3%) of Landlord's gross rental revenues, adjusted and grossed up to reflect a one hundred percent (100%) occupancy of the Project (the \"Management Fee Cap\"), including base rent, pass-throughs, and p...", "verified_pages": [26], "warning": null}, "raw_record": {"record_id": "CAM-MGMT-001", "period_label": "2027-Q3", "grossed_up_rental_revenue_usd": 4600000.0, "management_fee_billed_usd": 195500.0, "allowed_fee_usd": 138000.0, "overcharge_usd": 20774.75, "billed_pct": 4.25, "_source_file": "cam_reconciliation_statements.csv", "_source_row": 10}, "s1_receipt": null}, {"finding_id": "F-0017", "rule_id": "CRE_DUP_VENDOR_INVOICES", "rule_title": "Duplicate CAM Vendor Invoices Across Vendor-Name Variants", "category": "duplicate_vendor_invoice", "severity": "high", "bucket": "HIGH_CONFIDENCE", "record_id": "CAMDUP-DUP-01", "source_table": "cam_vendor_invoices", "source_file": "cam_vendor_invoices.csv", "source_row": 503, "overcharge_usd": 18450.0, "confidence": 1.0, "formula": "duplicate_of=CAMDUP-ORIG-01 | vendor_norm='pacific coast elevator llc' (via _entity_clusters) | dup_amt=$18,450.00 vs orig_amt=$18,450.00 (delta=$0.00) | 8d apart | inv_sim=1.00, desc_sim=0.00 -> exact_invoice_and_amount (overcharge=$18,450.00)", "summary": "Potential exact invoice and amount: CAMDUP-DUP-01 ($18,450.00, vendor 'Pacific Coast Elevator, Inc.', inv 'PCE-2026-4410') duplicates CAMDUP-ORIG-01 ($18,450.00, inv 'PCE-2026-4410', 8d apart).", "citation": {"doc": "ziprecruiter_office_lease_ex10_2", "pages": [36, 38], "clause_ref": "Article 4.6 — Tenant Audit Rights & Overcharge Reimbursement", "claimed_quote": "Audit Period", "verified": true, "verification_status": "verified", "verified_quote": "...Expense Year and, with respect to the Base Year, within one (1) year following receipt of a Statement for the first Expense Year following the Base Year (the \"Audit Period\"), if Tenant disputes the calculation of Direct Expenses set forth in such Statement, an independent certified public accountant designated and paid for by Ten...", "verified_pages": [36, 38], "warning": null}, "raw_record": {"invoice_id": "CAMDUP-DUP-01", "vendor_name": "Pacific Coast Elevator, Inc.", "invoice_number": null, "invoice_number_raw": "PCE-2026-4410", "invoice_date": "2026-05-12", "amount_usd": 18450.0, "description": "Elevator safety & control diagnostics - Tower A", "_source_file": "cam_vendor_invoices.csv", "_source_row": 503, "_matched_original_id": "CAMDUP-ORIG-01", "_matched_original_invoice": "PCE-2026-4410", "_matched_original_date": "2026-05-04", "_duplicate_metrics": {"amt_diff": 0.0, "day_diff": 8, "inv_sim": 1.0, "desc_sim": 0.0, "match_kind": "exact_invoice_and_amount"}}, "s1_receipt": null}, {"finding_id": "F-0018", "rule_id": "CRE_DUP_VENDOR_INVOICES", "rule_title": "Duplicate CAM Vendor Invoices Across Vendor-Name Variants", "category": "duplicate_vendor_invoice", "severity": "high", "bucket": "HIGH_CONFIDENCE", "record_id": "CAMDUP-DUP-03", "source_table": "cam_vendor_invoices", "source_file": "cam_vendor_invoices.csv", "source_row": 507, "overcharge_usd": 15920.0, "confidence": 1.0, "formula": "duplicate_of=CAMDUP-ORIG-03 | vendor_norm='santa monica janitorial co' (via _entity_clusters) | dup_amt=$15,920.00 vs orig_amt=$15,920.00 (delta=$0.00) | 9d apart | inv_sim=1.00, desc_sim=0.00 -> exact_invoice_and_amount (overcharge=$15,920.00)", "summary": "Potential exact invoice and amount: CAMDUP-DUP-03 ($15,920.00, vendor 'Santa Monica Janitorial Corp.', inv 'SMJ-2026-1190') duplicates CAMDUP-ORIG-03 ($15,920.00, inv 'SMJ-2026-1190', 9d apart).", "citation": {"doc": "ziprecruiter_office_lease_ex10_2", "pages": [36, 38], "clause_ref": "Article 4.6 — Tenant Audit Rights & Overcharge Reimbursement", "claimed_quote": "Audit Period", "verified": true, "verification_status": "verified", "verified_quote": "...Expense Year and, with respect to the Base Year, within one (1) year following receipt of a Statement for the first Expense Year following the Base Year (the \"Audit Period\"), if Tenant disputes the calculation of Direct Expenses set forth in such Statement, an independent certified public accountant designated and paid for by Ten...", "verified_pages": [36, 38], "warning": null}, "raw_record": {"invoice_id": "CAMDUP-DUP-03", "vendor_name": "Santa Monica Janitorial Corp.", "invoice_number": null, "invoice_number_raw": "SMJ-2026-1190", "invoice_date": "2026-07-11", "amount_usd": 15920.0, "description": "Common area lobby stone polishing & carpet extraction", "_source_file": "cam_vendor_invoices.csv", "_source_row": 507, "_matched_original_id": "CAMDUP-ORIG-03", "_matched_original_invoice": "SMJ-2026-1190", "_matched_original_date": "2026-07-02", "_duplicate_metrics": {"amt_diff": 0.0, "day_diff": 9, "inv_sim": 1.0, "desc_sim": 0.0, "match_kind": "exact_invoice_and_amount"}}, "s1_receipt": null}, {"finding_id": "F-0019", "rule_id": "CRE_MGMT_FEE_3PCT_CAP", "rule_title": "Management Fee Exceeds 3.0% Grossed-Up Rental Revenue Cap", "category": "management_fee_cap_breach", "severity": "high", "bucket": "HIGH_CONFIDENCE", "record_id": "CAM-MGMT-003", "source_table": "cam_reconciliation_statements", "source_file": "cam_reconciliation_statements.csv", "source_row": 12, "overcharge_usd": 15355.25, "confidence": 1.0, "formula": "billed_fee=$192,500.00 (3.85%) > 3.0% cap=$150,000.00 on grossed_up_rev=$5,000,000.00; tenant_36.13%_overcharge=$15,355.25", "summary": "CAM-MGMT-003 (2028-Q3): Management fee 3.85% ($192,500.00) exceeds 3.0% cap ($150,000.00); Tenant 36.13% overcharge=$15,355.25.", "citation": {"doc": "ziprecruiter_office_lease_ex10_2", "pages": [22, 26], "clause_ref": "Article 4.2.4(vi) & Exclusion (v) — 3% Management Fee Cap", "claimed_quote": "in excess of three percent (3%) of Landlord's gross rental revenues", "verified": true, "verification_status": "verified", "verified_quote": "...g work expressly provided in this Lease to be borne at Landlords expense; (u) intentionally omitted; (v) fees payable by Landlord for management of the Project in excess of three percent (3%) of Landlord's gross rental revenues, adjusted and grossed up to reflect a one hundred percent (100%) occupancy of the Project (the \"Management Fee Cap\"), including base rent, pass-throughs, and p...", "verified_pages": [26], "warning": null}, "raw_record": {"record_id": "CAM-MGMT-003", "period_label": "2028-Q3", "grossed_up_rental_revenue_usd": 5000000.0, "management_fee_billed_usd": 192500.0, "allowed_fee_usd": 150000.0, "overcharge_usd": 15355.25, "billed_pct": 3.85, "_source_file": "cam_reconciliation_statements.csv", "_source_row": 12}, "s1_receipt": null}, {"finding_id": "F-0020", "rule_id": "CRE_DUP_VENDOR_INVOICES", "rule_title": "Duplicate CAM Vendor Invoices Across Vendor-Name Variants", "category": "duplicate_vendor_invoice", "severity": "high", "bucket": "HIGH_CONFIDENCE", "record_id": "CAMDUP-DUP-04", "source_table": "cam_vendor_invoices", "source_file": "cam_vendor_invoices.csv", "source_row": 509, "overcharge_usd": 12380.0, "confidence": 1.0, "formula": "duplicate_of=CAMDUP-ORIG-04 | vendor_norm='golden state fire protection inc' (via _entity_clusters) | dup_amt=$12,380.00 vs orig_amt=$12,380.00 (delta=$0.00) | 9d apart | inv_sim=1.00, desc_sim=0.00 -> exact_invoice_and_amount (overcharge=$12,380.00)", "summary": "Potential exact invoice and amount: CAMDUP-DUP-04 ($12,380.00, vendor 'Golden State Fire Protection LLC', inv 'GSF-2026-6042') duplicates CAMDUP-ORIG-04 ($12,380.00, inv 'GSF-2026-6042', 9d apart).", "citation": {"doc": "ziprecruiter_office_lease_ex10_2", "pages": [36, 38], "clause_ref": "Article 4.6 — Tenant Audit Rights & Overcharge Reimbursement", "claimed_quote": "Audit Period", "verified": true, "verification_status": "verified", "verified_quote": "...Expense Year and, with respect to the Base Year, within one (1) year following receipt of a Statement for the first Expense Year following the Base Year (the \"Audit Period\"), if Tenant disputes the calculation of Direct Expenses set forth in such Statement, an independent certified public accountant designated and paid for by Ten...", "verified_pages": [36, 38], "warning": null}, "raw_record": {"invoice_id": "CAMDUP-DUP-04", "vendor_name": "Golden State Fire Protection LLC", "invoice_number": null, "invoice_number_raw": "GSF-2026-6042", "invoice_date": "2026-08-14", "amount_usd": 12380.0, "description": "Annual NFPA-25 wet sprinkler riser inspection & flow test", "_source_file": "cam_vendor_invoices.csv", "_source_row": 509, "_matched_original_id": "CAMDUP-ORIG-04", "_matched_original_invoice": "GSF-2026-6042", "_matched_original_date": "2026-08-05", "_duplicate_metrics": {"amt_diff": 0.0, "day_diff": 9, "inv_sim": 1.0, "desc_sim": 0.0, "match_kind": "exact_invoice_and_amount"}}, "s1_receipt": null}, {"finding_id": "F-0021", "rule_id": "CRE_DISGUISED_CAPEX_S1", "rule_title": "Disguised Capital Expenditures in Routine Maintenance/Contractual Accounts", "category": "excluded_capex", "severity": "high", "bucket": "NEEDS_REVIEW", "record_id": "LA-01795", "source_table": "cam_expenses", "source_file": "cam_expenses.csv", "source_row": 1796, "overcharge_usd": 63444.28, "confidence": 0.4542, "formula": "Deterministic exposure=$63,444.28 (from tenant_exposure_usd) | System-1 (gemini_decision_2/gemini-decision-2) noul: 0.45 <= P=0.4542 < 0.85 -> NEEDS_REVIEW", "summary": "LA-01795 (BEST CONTRACTING SERVICES INC): Disguised CapEx $175,600.00 in MAINTENANCE MATERIALS, SUPPLIES & SERVICES (Tenant 36.13% share = $63,444.28, P=0.45).", "citation": {"doc": "ziprecruiter_office_lease_ex10_2", "pages": [22, 36], "clause_ref": "Article 4.2.4(xiii) & 4.4 — Permitted Capital Expenditures & Exclusions", "claimed_quote": "Permitted Capital Expenditures", "verified": true, "verification_status": "verified", "verified_quote": "...st at the \"Amortization Rate,\" as defined below); (xiii) the cost of capital improvements or capital expenditures incurred in connection with the Project (the \"Permitted Capital Expenditures\") that are: (A) reasonably anticipated to reduce Operating Expenses, but only to the extent reasonably anticipated to reduce Operating Expenses, (B) required u...", "verified_pages": [22, 36], "warning": null}, "raw_record": {"entry_id": "LA-01795", "vendor_name": "BEST CONTRACTING SERVICES INC", "account_name": "MAINTENANCE MATERIALS, SUPPLIES & SERVICES", "transaction_date": "2026-08-25", "dollar_amount": 175600.0, "tenant_exposure_usd": 63444.28, "description": "AIM***26-10482844-002", "detailed_item_description": "MATERIALS", "_source_file": "cam_expenses.csv", "_source_row": 1796}, "s1_receipt": {"backend": "gemini_decision_2", "model": "gemini-decision-2", "probability": 0.4542, "bucket": "NEEDS_REVIEW", "high_threshold": 0.85, "review_threshold": 0.45, "input_tokens_est": 208, "est_cost_usd": 2.1e-05, "mode": "noul", "confidence": 0.5458}}]}</script>
+<script>
+(function() {
+  "use strict";
+  const REPORT = JSON.parse(document.getElementById("audit-data").textContent || "{}");
+  const FINDINGS = Array.isArray(REPORT.findings) ? REPORT.findings : [];
+  const RULES = Array.isArray(REPORT.rule_summaries) ? REPORT.rule_summaries : [];
+  const STORAGE_KEY = "proof_packet_review_" + (REPORT.receipt_sha256 || REPORT.audit_id || "default");
+  const THEME_KEY = "proof_packet_theme";
+
+  let reviewState = {};
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    if (saved) reviewState = JSON.parse(saved) || {};
+  } catch (_) {}
+
+  function saveReview() {
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(reviewState)); } catch (_) {}
+  }
+
+  function getReview(fid) {
+    return reviewState[fid] || { status: "PENDING", note: "" };
+  }
+
+  function setReview(fid, status, note) {
+    const prev = getReview(fid);
+    reviewState[fid] = {
+      status: status !== undefined ? status : prev.status,
+      note: note !== undefined ? note : prev.note
+    };
+    saveReview();
+    updateStagedReadout();
+    renderTable();
+  }
+
+  // Theme
+  const themeBtn = document.getElementById("theme-btn");
+  function applyTheme(theme) {
+    document.documentElement.setAttribute("data-theme", theme);
+    themeBtn.textContent = theme === "dark" ? "Light" : "Dark";
+    try { localStorage.setItem(THEME_KEY, theme); } catch (_) {}
+  }
+  try {
+    const savedTheme = localStorage.getItem(THEME_KEY);
+    if (savedTheme === "dark" || savedTheme === "light") applyTheme(savedTheme);
+  } catch (_) {}
+  themeBtn.addEventListener("click", function() {
+    const cur = document.documentElement.getAttribute("data-theme") || "light";
+    applyTheme(cur === "dark" ? "light" : "dark");
+  });
+
+  // Copy SHA-256 hash
+  const copyHashEl = document.getElementById("copy-hash");
+  if (copyHashEl && REPORT.receipt_sha256) {
+    copyHashEl.addEventListener("click", function() {
+      const full = REPORT.receipt_sha256;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(full).then(function() {
+          const orig = copyHashEl.textContent;
+          copyHashEl.textContent = "Copied SHA-256";
+          setTimeout(function() { copyHashEl.textContent = orig; }, 1400);
+        }).catch(function() {});
+      }
+    });
+  }
+
+  // State
+  let bucketFilter = "ALL";
+  let categoryFilter = "ALL";
+  let statusFilter = "ALL";
+  let searchQuery = "";
+  let sortKey = "default";
+  let sortDir = 1;
+  const openDrawers = new Set();
+
+  function esc(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function fmtUsd(v) {
+    const n = Number(v || 0);
+    const abs = Math.abs(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    return (n < 0 ? "-$" : "$") + abs;
+  }
+
+  function fmtPages(pages) {
+    if (!Array.isArray(pages) || !pages.length) return "—";
+    return pages.length === 1 ? ("p." + pages[0]) : ("pp." + pages.join(","));
+  }
+
+  function updateStagedReadout() {
+    let cnt = 0;
+    let total = 0;
+    for (const f of FINDINGS) {
+      if (getReview(f.finding_id).status === "APPROVED") {
+        cnt += 1;
+        total += Number(f.overcharge_usd || 0);
+      }
+    }
+    document.getElementById("staged-readout").innerHTML =
+      "Approved: <strong>" + esc(fmtUsd(total)) + "</strong> (" + cnt + ")";
+  }
+
+  function buildFilterPills() {
+    const host = document.getElementById("filter-pills");
+    const hcCount = FINDINGS.filter(f => f.bucket === "HIGH_CONFIDENCE").length;
+    const nrCount = FINDINGS.filter(f => f.bucket === "NEEDS_REVIEW").length;
+    const catCounts = new Map();
+    for (const f of FINDINGS) {
+      const c = f.category || "general";
+      catCounts.set(c, (catCounts.get(c) || 0) + 1);
+    }
+
+    const parts = [];
+    parts.push(pillHtml("bucket", "ALL", "All Flagged (" + FINDINGS.length + ")", bucketFilter === "ALL"));
+    parts.push(pillHtml("bucket", "HIGH_CONFIDENCE", "High Confidence (>=0.85) (" + hcCount + ")", bucketFilter === "HIGH_CONFIDENCE"));
+    parts.push(pillHtml("bucket", "NEEDS_REVIEW", "Needs Review (0.35–0.85) (" + nrCount + ")", bucketFilter === "NEEDS_REVIEW"));
+
+    if (catCounts.size > 0) {
+      parts.push('<span class="pill-group-sep"></span>');
+      for (const [cat, cnt] of Array.from(catCounts.entries()).sort((a, b) => a[0].localeCompare(b[0]))) {
+        parts.push(pillHtml("category", cat, cat + " (" + cnt + ")", categoryFilter === cat));
+      }
+    }
+
+    parts.push('<span class="pill-group-sep"></span>');
+    parts.push(pillHtml("status", "ALL", "Any Status", statusFilter === "ALL"));
+    parts.push(pillHtml("status", "PENDING", "Pending", statusFilter === "PENDING"));
+    parts.push(pillHtml("status", "APPROVED", "Approved", statusFilter === "APPROVED"));
+    parts.push(pillHtml("status", "DISMISSED", "Dismissed", statusFilter === "DISMISSED"));
+
+    host.innerHTML = parts.join("");
+    host.querySelectorAll("button.pill").forEach(btn => {
+      btn.addEventListener("click", function() {
+        const kind = btn.getAttribute("data-kind");
+        const val = btn.getAttribute("data-val");
+        if (kind === "bucket") bucketFilter = val;
+        if (kind === "category") categoryFilter = (categoryFilter === val ? "ALL" : val);
+        if (kind === "status") statusFilter = val;
+        buildFilterPills();
+        renderTable();
+      });
+    });
+  }
+
+  function pillHtml(kind, val, label, active) {
+    return '<button type="button" class="pill' + (active ? ' active' : '') + '" data-kind="' + esc(kind) + '" data-val="' + esc(val) + '">' + esc(label) + '</button>';
+  }
+
+  function matchesSearch(f, q) {
+    if (!q) return true;
+    const cit = f.citation || {};
+    const hay = [
+      f.finding_id, f.rule_id, f.rule_title, f.category, f.record_id,
+      f.source_table, f.source_file, f.summary, f.formula,
+      cit.doc, cit.clause_ref, cit.verified_quote, cit.claimed_quote,
+      JSON.stringify(f.raw_record || {})
+    ].join(" ").toLowerCase();
+    return hay.includes(q);
+  }
+
+  function getVisibleFindings() {
+    const q = searchQuery.trim().toLowerCase();
+    const list = FINDINGS.filter(f => {
+      if (bucketFilter !== "ALL" && f.bucket !== bucketFilter) return false;
+      if (categoryFilter !== "ALL" && (f.category || "general") !== categoryFilter) return false;
+      if (statusFilter !== "ALL" && getReview(f.finding_id).status !== statusFilter) return false;
+      return matchesSearch(f, q);
+    });
+
+    if (sortKey !== "default") {
+      const sevOrder = { high: 0, medium: 1, low: 2 };
+      const bktOrder = { HIGH_CONFIDENCE: 0, NEEDS_REVIEW: 1 };
+      list.sort((a, b) => {
+        let cmp = 0;
+        if (sortKey === "overcharge_usd" || sortKey === "confidence") {
+          cmp = Number(a[sortKey] || 0) - Number(b[sortKey] || 0);
+        } else if (sortKey === "severity") {
+          cmp = (sevOrder[a.severity] ?? 9) - (sevOrder[b.severity] ?? 9);
+        } else if (sortKey === "bucket") {
+          cmp = (bktOrder[a.bucket] ?? 9) - (bktOrder[b.bucket] ?? 9);
+        } else {
+          cmp = String(a[sortKey] || "").localeCompare(String(b[sortKey] || ""));
+        }
+        return cmp * sortDir;
+      });
+    }
+    return list;
+  }
+
+  function renderDrawerHtml(f) {
+    const cit = f.citation || {};
+    const rev = getReview(f.finding_id);
+    const quoteText = cit.verified_quote || cit.claimed_quote || "(No verbatim quote recorded)";
+    const verifiedBadge = cit.verified
+      ? '<span class="badge st-approved">VERIFIED ON PDF</span>'
+      : '<span class="badge sev-medium">UNVERIFIED (' + esc(cit.verification_status || "unknown") + ')</span>';
+    const warnHtml = cit.warning ? '<div class="quote-warn">&#9888; ' + esc(cit.warning) + '</div>' : '';
+
+    const rawEntries = Object.entries(f.raw_record || {});
+    const kvHtml = rawEntries.length
+      ? rawEntries.map(([k, v]) =>
+          '<div class="kv-k">' + esc(k) + '</div><div class="kv-v">' +
+          esc(typeof v === "object" && v !== null ? JSON.stringify(v) : String(v)) + '</div>'
+        ).join("")
+      : '<div class="kv-k">record</div><div class="kv-v">(empty)</div>';
+
+    let s1Html = "";
+    if (f.s1_receipt) {
+      const r = f.s1_receipt;
+      const probsStr = r.probabilities ? " | probs=" + JSON.stringify(r.probabilities) : "";
+      const choiceStr = r.choice ? " | choice=" + r.choice : "";
+      s1Html =
+        '<div class="s1-box">' +
+        '<strong>System-1 Receipt:</strong> backend=' + esc(r.backend) +
+        ' (' + esc(r.model || r.backend) + ') | P=' + Number(r.probability || 0).toFixed(4) +
+        ' [' + esc(r.bucket) + ']' + esc(choiceStr) + esc(probsStr) +
+        ' | tokens~' + esc(r.input_tokens_est ?? 0) +
+        ' | est=$' + Number(r.est_cost_usd || 0).toFixed(6) +
+        '</div>';
+    }
+
+    const rowLabel = (f.source_row !== null && f.source_row !== undefined && f.source_row !== "")
+      ? (" · row " + f.source_row) : "";
+
+    return (
+      '<div class="drawer" data-fid="' + esc(f.finding_id) + '">' +
+        '<div class="drawer-header">' +
+          '<div class="drawer-title">' + esc(f.finding_id) + ' · ' + esc(f.rule_title || f.rule_id) +
+          ' <span style="color:var(--text-muted);font-weight:400;">(' + esc(f.rule_id) + ')</span></div>' +
+          '<div class="drawer-controls">' +
+            '<input type="text" class="note-input" data-action="note" value="' + esc(rev.note || "") + '" placeholder="Auditor note (optional)...">' +
+            '<button type="button" class="btn btn-approve' + (rev.status === "APPROVED" ? " active" : "") + '" data-action="approve">Stage / Approve</button>' +
+            '<button type="button" class="btn btn-dismiss' + (rev.status === "DISMISSED" ? " active" : "") + '" data-action="dismiss">Dismiss</button>' +
+            (rev.status !== "PENDING" ? '<button type="button" class="btn" data-action="reset">Reset</button>' : '') +
+          '</div>' +
+        '</div>' +
+        '<div class="drawer-grid">' +
+          '<div class="proof-card">' +
+            '<h4>1. Exact Math / Deterministic Formula</h4>' +
+            '<div class="formula-box">' + esc(f.formula || "") + '</div>' +
+            '<div><strong>Summary:</strong> ' + esc(f.summary || "") + '</div>' +
+          '</div>' +
+          '<div class="proof-card">' +
+            '<h4>2. Verbatim Document Proof ' + verifiedBadge + '</h4>' +
+            '<div class="quote-meta"><strong>Doc:</strong> ' + esc(cit.doc || "—") +
+              ' · <strong>Clause:</strong> ' + esc(cit.clause_ref || "—") +
+              ' · <strong>Page:</strong> ' + esc(fmtPages(cit.pages)) + '</div>' +
+            '<blockquote class="quote-block">' + esc(quoteText) + '</blockquote>' +
+            warnHtml +
+          '</div>' +
+          '<div class="proof-card">' +
+            '<h4>3. Raw Source Record &amp; Decision-2 Receipt</h4>' +
+            '<div class="raw-meta">source=' + esc(f.source_file || f.source_table || "ledger") +
+              ' (table: ' + esc(f.source_table || "—") + ')' + esc(rowLabel) +
+              ' · conf=' + (Number(f.confidence || 0) * 100).toFixed(1) + '%</div>' +
+            '<div class="kv-grid">' + kvHtml + '</div>' +
+            s1Html +
+          '</div>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  function renderTable() {
+    const tbody = document.getElementById("exc-tbody");
+    const emptyEl = document.getElementById("empty-state");
+    const visible = getVisibleFindings();
+    if (!visible.length) {
+      tbody.innerHTML = "";
+      emptyEl.style.display = "block";
+      return;
+    }
+    emptyEl.style.display = "none";
+
+    const rowsHtml = [];
+    for (const f of visible) {
+      const fid = f.finding_id;
+      const isOpen = openDrawers.has(fid);
+      const rev = getReview(fid);
+      const cit = f.citation || {};
+      const sevClass = f.severity === "high" ? "sev-high" : (f.severity === "low" ? "sev-low" : "sev-medium");
+      const bktClass = f.bucket === "HIGH_CONFIDENCE" ? "bkt-hc" : "bkt-nr";
+      const bktLabel = f.bucket === "HIGH_CONFIDENCE" ? "HIGH" : "REVIEW";
+      const stClass = rev.status === "APPROVED" ? "st-approved" : (rev.status === "DISMISSED" ? "st-dismissed" : "st-pending");
+      const citeDot = cit.verified ? '<span class="cite-dot cite-ok" title="Verified against indexed PDF"></span>' : '<span class="cite-dot cite-bad" title="Unverified citation"></span>';
+      const clauseLabel = (cit.clause_ref || "—") + " · " + fmtPages(cit.pages);
+
+      rowsHtml.push(
+        '<tr class="exc-row' + (isOpen ? " is-open" : "") + (rev.status === "DISMISSED" ? " is-dismissed" : "") + '" data-fid="' + esc(fid) + '" tabindex="0" aria-expanded="' + (isOpen ? "true" : "false") + '">' +
+          '<td><span class="caret">&#9654;</span><span class="badge ' + sevClass + '">' + esc(f.severity) + '</span></td>' +
+          '<td><span class="badge ' + bktClass + '">' + bktLabel + '</span></td>' +
+          '<td>' + esc(f.category || "general") + '</td>' +
+          '<td class="mono-id">' + esc(f.record_id) + '</td>' +
+          '<td class="num">' + esc(fmtUsd(f.overcharge_usd)) + '</td>' +
+          '<td class="num">' + (Number(f.confidence || 0) * 100).toFixed(0) + '%</td>' +
+          '<td class="clause-cell">' + citeDot + esc(clauseLabel) + '</td>' +
+          '<td class="summary-cell" title="' + esc(f.summary || "") + '">' + esc(f.summary || "") + '</td>' +
+          '<td><span class="badge ' + stClass + '">' + esc(rev.status) + '</span></td>' +
+        '</tr>'
+      );
+
+      if (isOpen) {
+        rowsHtml.push('<tr class="drawer-row" data-drawer-for="' + esc(fid) + '"><td colspan="9">' + renderDrawerHtml(f) + '</td></tr>');
+      }
+    }
+
+    tbody.innerHTML = rowsHtml.join("");
+
+    tbody.querySelectorAll("tr.exc-row").forEach(tr => {
+      const toggle = () => {
+        const fid = tr.getAttribute("data-fid");
+        if (openDrawers.has(fid)) openDrawers.delete(fid);
+        else openDrawers.add(fid);
+        renderTable();
+      };
+      tr.addEventListener("click", toggle);
+      tr.addEventListener("keydown", ev => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          toggle();
+        }
+      });
+    });
+
+    tbody.querySelectorAll(".drawer").forEach(drawer => {
+      const fid = drawer.getAttribute("data-fid");
+      const approveBtn = drawer.querySelector('[data-action="approve"]');
+      const dismissBtn = drawer.querySelector('[data-action="dismiss"]');
+      const resetBtn = drawer.querySelector('[data-action="reset"]');
+      const noteInput = drawer.querySelector('[data-action="note"]');
+
+      if (approveBtn) approveBtn.addEventListener("click", e => { e.stopPropagation(); setReview(fid, "APPROVED"); });
+      if (dismissBtn) dismissBtn.addEventListener("click", e => { e.stopPropagation(); setReview(fid, "DISMISSED"); });
+      if (resetBtn) resetBtn.addEventListener("click", e => { e.stopPropagation(); setReview(fid, "PENDING"); });
+      if (noteInput) {
+        noteInput.addEventListener("click", e => e.stopPropagation());
+        noteInput.addEventListener("change", e => {
+          const cur = getReview(fid);
+          reviewState[fid] = { status: cur.status, note: e.target.value };
+          saveReview();
+        });
+      }
+    });
+  }
+
+  function renderRulesFooter() {
+    const tbody = document.getElementById("rules-tbody");
+    const sumEl = document.getElementById("rules-summary");
+    sumEl.textContent = "Rule Execution & Citation Verification Audit Trail (" + RULES.length + " rules)";
+    tbody.innerHTML = RULES.map(r => {
+      const exp = Number(r.high_confidence_exposure_usd || 0) + Number(r.needs_review_exposure_usd || 0);
+      const citeCell = r.citation_verified
+        ? '<span class="badge st-approved">VERIFIED</span>'
+        : '<span class="badge sev-medium" title="' + esc(r.citation_warning || "") + '">' + esc(r.citation_status) + '</span>';
+      const errNote = r.error ? ' <span class="badge sev-high" title="' + esc(r.error) + '">ERROR</span>' : '';
+      return (
+        '<tr>' +
+          '<td class="mono-id">' + esc(r.rule_id) + errNote + '</td>' +
+          '<td>' + esc(r.check_type) + '</td>' +
+          '<td>' + esc(r.title) + '</td>' +
+          '<td class="num">' + Number(r.rows_scanned || 0).toLocaleString() + '</td>' +
+          '<td class="num">' + Number(r.high_confidence_count || 0) + '</td>' +
+          '<td class="num">' + Number(r.needs_review_count || 0) + '</td>' +
+          '<td class="num">' + Number(r.clean_count || 0).toLocaleString() + '</td>' +
+          '<td class="num">' + esc(fmtUsd(exp)) + '</td>' +
+          '<td>' + citeCell + '</td>' +
+          '<td class="num">' + Number(r.runtime_ms || 0).toFixed(1) + 'ms</td>' +
+        '</tr>'
+      );
+    }).join("");
+  }
+
+  // Sorting
+  document.querySelectorAll(".exc-table thead th.sortable").forEach(th => {
+    th.addEventListener("click", function() {
+      const k = th.getAttribute("data-sort");
+      if (sortKey === k) sortDir *= -1;
+      else { sortKey = k; sortDir = (k === "overcharge_usd" || k === "confidence") ? -1 : 1; }
+      renderTable();
+    });
+  });
+
+  // Search
+  document.getElementById("search-input").addEventListener("input", function(e) {
+    searchQuery = e.target.value || "";
+    renderTable();
+  });
+
+  // Export Reviewed CSV
+  function csvCell(v) {
+    const s = String(v == null ? "" : v);
+    return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  }
+  document.getElementById("export-csv-btn").addEventListener("click", function() {
+    const cols = [
+      "finding_id", "review_status", "reviewer_note", "severity", "bucket", "category",
+      "rule_id", "record_id", "source_file", "source_row", "exposure_usd", "confidence",
+      "clause_ref", "doc_name", "pdf_pages", "citation_verified", "verbatim_quote",
+      "formula", "summary", "receipt_sha256"
+    ];
+    const lines = [cols.map(csvCell).join(",")];
+    for (const f of FINDINGS) {
+      const rev = getReview(f.finding_id);
+      const cit = f.citation || {};
+      lines.push([
+        f.finding_id,
+        rev.status,
+        rev.note || "",
+        f.severity,
+        f.bucket,
+        f.category,
+        f.rule_id,
+        f.record_id,
+        f.source_file || f.source_table || "",
+        f.source_row == null ? "" : f.source_row,
+        Number(f.overcharge_usd || 0).toFixed(2),
+        Number(f.confidence || 0).toFixed(4),
+        cit.clause_ref || "",
+        cit.doc || "",
+        Array.isArray(cit.pages) ? cit.pages.join(",") : "",
+        cit.verified ? "true" : "false",
+        cit.verified_quote || cit.claimed_quote || "",
+        f.formula || "",
+        f.summary || "",
+        REPORT.receipt_sha256 || ""
+      ].map(csvCell).join(","));
+    }
+    const blob = new Blob([lines.join("\r\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = (REPORT.rulebook_id || "audit") + "_reviewed.csv";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+
+  buildFilterPills();
+  updateStagedReadout();
+  renderTable();
+  renderRulesFooter();
+})();
+</script>
+</body>
+</html>

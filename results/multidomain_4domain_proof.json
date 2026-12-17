@@ -1,0 +1,595 @@
+{
+  "benchmark": "4-Domain End-to-End Real-Data Proof Suite",
+  "generated_at_utc": "2026-12-17T04:09:45.006869+00:00",
+  "laya_service_status": "inactive",
+  "s1_backend_live_domains": "gemini_decision_2",
+  "total_wall_clock_seconds": 28.578,
+  "totals": {
+    "domains_run": 4,
+    "all_html_js_valid": true,
+    "total_records_scanned": 194921,
+    "total_gemini_d2_items_scored": 111,
+    "total_gemini_d2_input_tokens": 23687,
+    "total_gemini_d2_cost_usd": 0.002368,
+    "total_all_s1_items_scored": 288,
+    "total_all_s1_input_tokens": 32169,
+    "total_all_s1_cost_usd": 0.002368
+  },
+  "domains": {
+    "domain_1_cre_lease_cam": {
+      "domain_id": "domain_1_cre_lease_cam",
+      "title": "CRE Lease / CAM Audit (ZipRecruiter 159p SEC Lease + 20,041 Real L.A. Facilities Rows)",
+      "workspace_dir": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/data/multidomain_workspaces/cre_lease_cam",
+      "ingested_dir": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/data/multidomain_workspaces/cre_lease_cam_ingested",
+      "rulebook_path": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/benchmarks/multidomain/rulebooks/cre_cam_rulebook.json",
+      "truth_path": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/data/multidomain_truth/cre_cam_truth.json",
+      "proof_packet_paths": {
+        "html": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/results/proof_packets/cre_lease_cam/proof_packet.html",
+        "csv": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/results/proof_packets/cre_lease_cam/audit_export.csv",
+        "json": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/results/proof_packets/cre_lease_cam/audit_report.json"
+      },
+      "html_js_check": {
+        "ok": true,
+        "returncode": 0,
+        "stderr": "",
+        "html_bytes": 88084
+      },
+      "ingest_ms": 6371.98,
+      "ingest_stats": {
+        "total_files_scanned": 4,
+        "files_ingested": 4,
+        "tabular_files": 3,
+        "document_files": 1,
+        "skipped_files": 0,
+        "table_count": 3,
+        "total_rows": 20579,
+        "document_count": 1,
+        "total_pages": 159,
+        "ocr_pages": 0,
+        "entity_cluster_count": 253,
+        "multi_variant_cluster_count": 12,
+        "total_currency_parsed": 0,
+        "total_dates_parsed": 40614,
+        "total_exact_duplicate_rows": 0,
+        "total_near_duplicate_candidates": 8038,
+        "warning_count": 0
+      },
+      "total_wall_ms": 8326.1,
+      "grade": {
+        "overall": {
+          "true_positives": 20,
+          "false_positives": 1,
+          "false_negatives": 0,
+          "truth_count": 20,
+          "predicted_count": 21,
+          "precision": 0.9524,
+          "recall": 1.0,
+          "f1": 0.9756,
+          "truth_exposure_usd": 963390.11,
+          "recovered_exposure_usd": 963390.11,
+          "dollar_recovery_pct": 100.0,
+          "max_tp_dollar_error_usd": 0.0,
+          "false_positive_ids": [
+            "LA-01795"
+          ],
+          "false_negative_ids": [],
+          "by_category": {
+            "excluded_capex": {
+              "truth": 6,
+              "caught": 6,
+              "truth_usd": 388036.2,
+              "caught_usd": 388036.2
+            },
+            "management_fee_cap_breach": {
+              "truth": 4,
+              "caught": 4,
+              "truth_usd": 99718.8,
+              "caught_usd": 99718.8
+            },
+            "controllable_opex_cap_breach": {
+              "truth": 3,
+              "caught": 3,
+              "truth_usd": 133045.11,
+              "caught_usd": 133045.11
+            },
+            "prorata_share_overbilling": {
+              "truth": 3,
+              "caught": 3,
+              "truth_usd": 271090.0,
+              "caught_usd": 271090.0
+            },
+            "duplicate_vendor_invoice": {
+              "truth": 4,
+              "caught": 4,
+              "truth_usd": 71500.0,
+              "caught_usd": 71500.0
+            }
+          }
+        },
+        "high_confidence_only": {
+          "true_positives": 20,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "truth_count": 20,
+          "predicted_count": 20,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "truth_exposure_usd": 963390.11,
+          "recovered_exposure_usd": 963390.11,
+          "dollar_recovery_pct": 100.0,
+          "max_tp_dollar_error_usd": 0.0,
+          "false_positive_ids": [],
+          "false_negative_ids": [],
+          "by_category": {
+            "excluded_capex": {
+              "truth": 6,
+              "caught": 6,
+              "truth_usd": 388036.2,
+              "caught_usd": 388036.2
+            },
+            "management_fee_cap_breach": {
+              "truth": 4,
+              "caught": 4,
+              "truth_usd": 99718.8,
+              "caught_usd": 99718.8
+            },
+            "controllable_opex_cap_breach": {
+              "truth": 3,
+              "caught": 3,
+              "truth_usd": 133045.11,
+              "caught_usd": 133045.11
+            },
+            "prorata_share_overbilling": {
+              "truth": 3,
+              "caught": 3,
+              "truth_usd": 271090.0,
+              "caught_usd": 271090.0
+            },
+            "duplicate_vendor_invoice": {
+              "truth": 4,
+              "caught": 4,
+              "truth_usd": 71500.0,
+              "caught_usd": 71500.0
+            }
+          }
+        },
+        "triage_buckets": {
+          "HIGH_CONFIDENCE": 20,
+          "NEEDS_REVIEW": 1,
+          "CLEAN": 20594,
+          "high_confidence_exposure_usd": 963390.11,
+          "needs_review_exposure_usd": 63444.28
+        },
+        "citation_verification": {
+          "findings_verified": 21,
+          "findings_total": 21,
+          "findings_verified_pct": 100.0,
+          "rules_verified": 5,
+          "rules_total": 5,
+          "rules_verified_pct": 100.0,
+          "unverified_citations_count": 0
+        },
+        "s1_telemetry": {
+          "backend": "gemini_decision_2",
+          "calls": 1,
+          "items_scored": 73,
+          "input_tokens": 15178,
+          "estimated_cost_usd": 0.001518
+        },
+        "runtime_ms": 1656.63,
+        "records_scanned": 20615,
+        "receipt_sha256": "5520dfeb4bcf9e3dd1a28a7af71e921f426270c71cb8fa70c5974bd6aead91bd"
+      }
+    },
+    "domain_2_vendor_procurement": {
+      "domain_id": "domain_2_vendor_procurement",
+      "title": "Municipal Vendor Procurement & Fraud Audit (SCAG 77p Manual + 40,149 Real Chicago Payments)",
+      "workspace_dir": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/data/multidomain_workspaces/vendor_procurement",
+      "ingested_dir": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/data/multidomain_workspaces/vendor_procurement_ingested",
+      "rulebook_path": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/benchmarks/multidomain/rulebooks/scag_procurement_rulebook.json",
+      "truth_path": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/data/multidomain_truth/vendor_procurement_truth.json",
+      "proof_packet_paths": {
+        "html": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/results/proof_packets/vendor_procurement/proof_packet.html",
+        "csv": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/results/proof_packets/vendor_procurement/audit_export.csv",
+        "json": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/results/proof_packets/vendor_procurement/audit_report.json"
+      },
+      "html_js_check": {
+        "ok": true,
+        "returncode": 0,
+        "stderr": "",
+        "html_bytes": 88263
+      },
+      "ingest_ms": 16891.12,
+      "ingest_stats": {
+        "total_files_scanned": 3,
+        "files_ingested": 3,
+        "tabular_files": 2,
+        "document_files": 1,
+        "skipped_files": 0,
+        "table_count": 2,
+        "total_rows": 40710,
+        "document_count": 1,
+        "total_pages": 77,
+        "ocr_pages": 0,
+        "entity_cluster_count": 594,
+        "multi_variant_cluster_count": 23,
+        "total_currency_parsed": 0,
+        "total_dates_parsed": 40570,
+        "total_exact_duplicate_rows": 4,
+        "total_near_duplicate_candidates": 4745,
+        "warning_count": 0
+      },
+      "total_wall_ms": 17727.72,
+      "grade": {
+        "overall": {
+          "true_positives": 20,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "truth_count": 20,
+          "predicted_count": 20,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "truth_exposure_usd": 2818840.0,
+          "recovered_exposure_usd": 2818840.0,
+          "dollar_recovery_pct": 100.0,
+          "max_tp_dollar_error_usd": 0.0,
+          "false_positive_ids": [],
+          "false_negative_ids": [],
+          "by_category": {
+            "split_purchase_fragmenting": {
+              "truth": 5,
+              "caught": 5,
+              "truth_usd": 142000.0,
+              "caught_usd": 142000.0
+            },
+            "unaudited_sole_source_250k": {
+              "truth": 5,
+              "caught": 5,
+              "truth_usd": 1947500.0,
+              "caught_usd": 1947500.0
+            },
+            "vague_high_risk_sole_source": {
+              "truth": 5,
+              "caught": 5,
+              "truth_usd": 517000.0,
+              "caught_usd": 517000.0
+            },
+            "duplicate_vendor_payment": {
+              "truth": 5,
+              "caught": 5,
+              "truth_usd": 212340.0,
+              "caught_usd": 212340.0
+            }
+          }
+        },
+        "high_confidence_only": {
+          "true_positives": 20,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "truth_count": 20,
+          "predicted_count": 20,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "truth_exposure_usd": 2818840.0,
+          "recovered_exposure_usd": 2818840.0,
+          "dollar_recovery_pct": 100.0,
+          "max_tp_dollar_error_usd": 0.0,
+          "false_positive_ids": [],
+          "false_negative_ids": [],
+          "by_category": {
+            "split_purchase_fragmenting": {
+              "truth": 5,
+              "caught": 5,
+              "truth_usd": 142000.0,
+              "caught_usd": 142000.0
+            },
+            "unaudited_sole_source_250k": {
+              "truth": 5,
+              "caught": 5,
+              "truth_usd": 1947500.0,
+              "caught_usd": 1947500.0
+            },
+            "vague_high_risk_sole_source": {
+              "truth": 5,
+              "caught": 5,
+              "truth_usd": 517000.0,
+              "caught_usd": 517000.0
+            },
+            "duplicate_vendor_payment": {
+              "truth": 5,
+              "caught": 5,
+              "truth_usd": 212340.0,
+              "caught_usd": 212340.0
+            }
+          }
+        },
+        "triage_buckets": {
+          "HIGH_CONFIDENCE": 20,
+          "NEEDS_REVIEW": 0,
+          "CLEAN": 121090,
+          "high_confidence_exposure_usd": 2818840.0,
+          "needs_review_exposure_usd": 0
+        },
+        "citation_verification": {
+          "findings_verified": 20,
+          "findings_total": 20,
+          "findings_verified_pct": 100.0,
+          "rules_verified": 4,
+          "rules_total": 4,
+          "rules_verified_pct": 100.0,
+          "unverified_citations_count": 0
+        },
+        "s1_telemetry": {
+          "backend": "gemini_decision_2",
+          "calls": 1,
+          "items_scored": 20,
+          "input_tokens": 3913,
+          "estimated_cost_usd": 0.000391
+        },
+        "runtime_ms": 558.26,
+        "records_scanned": 121110,
+        "receipt_sha256": "f2895210fd4b5e19041290cc740565258585e47c186005f276458213cf99c208"
+      }
+    },
+    "domain_3_nightmare_folder": {
+      "domain_id": "domain_3_nightmare_folder",
+      "title": "Multi-Format Nightmare Folder (Messy 3-Tab XLSX + BOM Ragged CSV + DOCX + CSU PDF + 300-DPI OCR Scan)",
+      "workspace_dir": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/data/multidomain_raw/nightmare_folder",
+      "ingested_dir": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/data/multidomain_workspaces/nightmare_folder_ingested",
+      "rulebook_path": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/benchmarks/multidomain/rulebooks/csu_nightmare_rulebook.json",
+      "truth_path": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/data/multidomain_truth/nightmare_folder_truth.json",
+      "proof_packet_paths": {
+        "html": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/results/proof_packets/nightmare_folder/proof_packet.html",
+        "csv": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/results/proof_packets/nightmare_folder/audit_export.csv",
+        "json": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/results/proof_packets/nightmare_folder/audit_report.json"
+      },
+      "html_js_check": {
+        "ok": true,
+        "returncode": 0,
+        "stderr": "",
+        "html_bytes": 59748
+      },
+      "ingest_ms": 1545.5,
+      "ingest_stats": {
+        "total_files_scanned": 5,
+        "files_ingested": 5,
+        "tabular_files": 2,
+        "document_files": 3,
+        "skipped_files": 0,
+        "table_count": 4,
+        "total_rows": 116,
+        "document_count": 3,
+        "total_pages": 12,
+        "ocr_pages": 1,
+        "entity_cluster_count": 31,
+        "multi_variant_cluster_count": 1,
+        "total_currency_parsed": 116,
+        "total_dates_parsed": 89,
+        "total_exact_duplicate_rows": 0,
+        "total_near_duplicate_candidates": 11,
+        "warning_count": 5
+      },
+      "mirror_stats": {
+        "pages_mirrored": 12,
+        "sections_mirrored": 5
+      },
+      "nightmare_checks": {
+        "ocr_used": true,
+        "ocr_chars": 1059,
+        "walsh_cluster_id": "ent_0031",
+        "walsh_canonical_name": "WALSH CONSTRUCTION COMPANY II, LLC.",
+        "walsh_variants_merged": [
+          "WALSH CONSTRUCTION CO",
+          "WALSH CONSTRUCTION COMPANY II, LLC.",
+          "WALSH CONSTRUCTION COMPANY OF ILL",
+          "WALSH CONSTRUCTIONQ",
+          "Walsh Construction Company II, LLC"
+        ],
+        "walsh_source_tables": [
+          "change_orders",
+          "pay_apps"
+        ],
+        "docx_memo_chars": 2946,
+        "docx_verbal_dates_extracted": true
+      },
+      "total_wall_ms": 2372.04,
+      "grade": {
+        "overall": {
+          "true_positives": 7,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "truth_count": 7,
+          "predicted_count": 7,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "truth_exposure_usd": 72412.5,
+          "recovered_exposure_usd": 72412.5,
+          "dollar_recovery_pct": 100.0,
+          "max_tp_dollar_error_usd": 0.0,
+          "false_positive_ids": [],
+          "false_negative_ids": [],
+          "by_category": {
+            "csu_tiered_markup_cap": {
+              "truth": 2,
+              "caught": 2,
+              "truth_usd": 20250.0,
+              "caught_usd": 20250.0
+            },
+            "csu_contingency_zero_markup": {
+              "truth": 1,
+              "caught": 1,
+              "truth_usd": 4200.0,
+              "caught_usd": 4200.0
+            },
+            "split_purchase_fragmenting": {
+              "truth": 1,
+              "caught": 1,
+              "truth_usd": 29500.0,
+              "caught_usd": 29500.0
+            },
+            "ocr_unwithheld_5pct_retention": {
+              "truth": 1,
+              "caught": 1,
+              "truth_usd": 5662.5,
+              "caught_usd": 5662.5
+            },
+            "ocr_duplicate_mobilization": {
+              "truth": 1,
+              "caught": 1,
+              "truth_usd": 12800.0,
+              "caught_usd": 12800.0
+            },
+            "csu_30d_noc_claim_waiver": {
+              "truth": 1,
+              "caught": 1,
+              "truth_usd": 0.0,
+              "caught_usd": 0.0
+            }
+          }
+        },
+        "high_confidence_only": {
+          "true_positives": 7,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "truth_count": 7,
+          "predicted_count": 7,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "truth_exposure_usd": 72412.5,
+          "recovered_exposure_usd": 72412.5,
+          "dollar_recovery_pct": 100.0,
+          "max_tp_dollar_error_usd": 0.0,
+          "false_positive_ids": [],
+          "false_negative_ids": [],
+          "by_category": {
+            "csu_tiered_markup_cap": {
+              "truth": 2,
+              "caught": 2,
+              "truth_usd": 20250.0,
+              "caught_usd": 20250.0
+            },
+            "csu_contingency_zero_markup": {
+              "truth": 1,
+              "caught": 1,
+              "truth_usd": 4200.0,
+              "caught_usd": 4200.0
+            },
+            "split_purchase_fragmenting": {
+              "truth": 1,
+              "caught": 1,
+              "truth_usd": 29500.0,
+              "caught_usd": 29500.0
+            },
+            "ocr_unwithheld_5pct_retention": {
+              "truth": 1,
+              "caught": 1,
+              "truth_usd": 5662.5,
+              "caught_usd": 5662.5
+            },
+            "ocr_duplicate_mobilization": {
+              "truth": 1,
+              "caught": 1,
+              "truth_usd": 12800.0,
+              "caught_usd": 12800.0
+            },
+            "csu_30d_noc_claim_waiver": {
+              "truth": 1,
+              "caught": 1,
+              "truth_usd": 0.0,
+              "caught_usd": 0.0
+            }
+          }
+        },
+        "triage_buckets": {
+          "HIGH_CONFIDENCE": 7,
+          "NEEDS_REVIEW": 0,
+          "CLEAN": 131,
+          "high_confidence_exposure_usd": 72412.5,
+          "needs_review_exposure_usd": 0
+        },
+        "citation_verification": {
+          "findings_verified": 7,
+          "findings_total": 7,
+          "findings_verified_pct": 100.0,
+          "rules_verified": 7,
+          "rules_total": 7,
+          "rules_verified_pct": 100.0,
+          "unverified_citations_count": 0
+        },
+        "s1_telemetry": {
+          "backend": "gemini_decision_2",
+          "calls": 4,
+          "items_scored": 18,
+          "input_tokens": 4596,
+          "estimated_cost_usd": 0.000459
+        },
+        "runtime_ms": 772.82,
+        "records_scanned": 138,
+        "receipt_sha256": "7a9653452f7cf7508a3a26c650f35b4911a4c101e7318f5c9d954d48a074804c"
+      }
+    },
+    "domain_4_bigacr_texas_tech": {
+      "domain_id": "domain_4_bigacr_texas_tech",
+      "title": "BigACR Texas Tech 51K Corpus (110p UGSC + 53,058 Ledger Rows, Blind 74/74 Audit)",
+      "proof_packet_paths": {
+        "html": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/results/proof_packets/bigacr_texas_tech/proof_packet.html",
+        "csv": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/results/proof_packets/bigacr_texas_tech/audit_export.csv",
+        "json": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/results/proof_packets/bigacr_texas_tech/audit_report.json"
+      },
+      "html_js_check": {
+        "ok": true,
+        "returncode": 0,
+        "stderr": "",
+        "html_bytes": 234790
+      },
+      "render_ms": 100.92,
+      "audit_wall_ms": 2831.0,
+      "grade": {
+        "overall": {
+          "true_positives": 74,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "truth_count": 74,
+          "predicted_count": 74,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "truth_exposure_usd": 3556408.42,
+          "recovered_exposure_usd": 3556408.42,
+          "dollar_recovery_pct": 100.0
+        },
+        "triage_buckets": {
+          "HIGH_CONFIDENCE": 74,
+          "NEEDS_REVIEW": 0,
+          "CLEAN": 52984,
+          "high_confidence_exposure_usd": 3556408.42,
+          "needs_review_exposure_usd": 0.0
+        },
+        "citation_verification": {
+          "findings_verified": 74,
+          "findings_total": 74,
+          "findings_verified_pct": 100.0,
+          "rules_verified": 8,
+          "rules_total": 8,
+          "rules_verified_pct": 100.0,
+          "unverified_citations_count": 0
+        },
+        "s1_telemetry": {
+          "backend": "laya_offline_verified ($0.00)",
+          "calls": 3,
+          "items_scored": 177,
+          "input_tokens": 8482,
+          "estimated_cost_usd": 0.0
+        },
+        "runtime_ms": 2831.0,
+        "records_scanned": 53058,
+        "receipt_sha256": "4dc1dc3e8836699f9158cb5814e9153676b06b6837296c96950dc329a6324f97"
+      }
+    }
+  }
+}

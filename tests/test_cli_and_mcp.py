@@ -21,12 +21,18 @@ if str(SRC_DIR) not in sys.path:
 from harness import (
     ARM_2_BASH_TREE_MEMORY,
     ARM_3_FULL_TRIO,
+    AuditReport,
     BashSandbox,
     HarnessAgent,
     HarnessConfig,
+    IngestReport,
     OpenAICompatibleClient,
     System1Client,
     TreeMemory,
+    ingest_folder,
+    load_rulebook,
+    render_proof_packet,
+    run_rulebook_audit,
 )
 from harness.mcp_server import serve_stdio
 
@@ -58,6 +64,118 @@ def _run_py_module(module: str, args: list[str], env: dict[str, str] | None = No
         env=env or _subproc_env(),
         timeout=30,
     )
+
+
+def _create_messy_folder_and_rulebook(base_dir: Path) -> tuple[Path, Path]:
+    """Create a realistic messy input folder (CSV + policy doc) and a matching declarative rulebook."""
+    messy_dir = base_dir / "messy_input"
+    messy_dir.mkdir(parents=True, exist_ok=True)
+
+    # Messy CSV with dirty currency, mixed dates, vendor aliases, cap overcharge, duplicate invoice, and GC creep item
+    (messy_dir / "vendor_invoices.csv").write_text(
+        "\n".join(
+            [
+                "Invoice ID,Vendor Name,Invoice Number,Invoice Date,Amount Billed,Contract Cap,Cost Code,Description",
+                'INV-001,"Apex Electric LLC",APX-100,03/01/2025,"$18,500.00","$12,000.00",16-100,"Switchgear installation and conduit"',
+                'INV-002,"APEX ELECTRICAL INC.",APX-100,2025-03-04,"$18,500.00","$18,500.00",16-100,"Switchgear installation and conduit"',
+                'INV-003,"Summit Mechanical Corp",SM-202,Mar 10 2025,"$9,200.00","$10,000.00",15-200,"Home office overhead and corporate vehicle lease stipend"',
+                'INV-004,"Summit Mechanical Corp",SM-203,03/12/2025,"$7,500.00","$10,000.00",15-200,"Chilled water piping rough-in"',
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    # Policy/contract text document indexed into documents.sqlite + documents_pages.json
+    (messy_dir / "master_policy.txt").write_text(
+        (
+            "MASTER VENDOR AGREEMENT AND BILLING POLICY\n\n"
+            "Section 4.2 Fee Cap: Vendor shall not bill in excess of the stated Contract Cap without written approval.\n"
+            "Section 7.1 Duplicate Billing: Vendor shall not submit duplicate invoices for the same scope of work.\n"
+            "Section 7.4 General Conditions Exclusion: Home office overhead and corporate vehicle lease stipends are strictly excluded.\n"
+        ),
+        encoding="utf-8",
+    )
+
+    rulebook_path = base_dir / "audit_rulebook.json"
+    rulebook_payload = {
+        "rulebook_id": "messy_folder_e2e_v1",
+        "domain": "vendor_ap_audit",
+        "title": "Messy Folder E2E AP Audit",
+        "description": "End-to-end ingest + declarative rulebook + clickable proof packet verification.",
+        "contract_doc": "master_policy.txt",
+        "rules": [
+            {
+                "rule_id": "R-CAP-EXCEEDED",
+                "category": "cap_overcharge",
+                "title": "Invoice Exceeds Contract Cap",
+                "severity": "high",
+                "check_type": "sql_assertion",
+                "contract_citation": {
+                    "doc": "master_policy.txt",
+                    "pages": [1],
+                    "clause_ref": "Section 4.2",
+                    "verbatim_quote": "Vendor shall not bill in excess of the stated Contract Cap without written approval",
+                },
+                "source_table": "vendor_invoices",
+                "sql": (
+                    "SELECT invoice_id AS record_id, "
+                    "ROUND(amount_billed - contract_cap, 2) AS overcharge_usd, "
+                    "printf('billed ($%.2f) - cap ($%.2f) = $%.2f', amount_billed, contract_cap, amount_billed - contract_cap) AS formula, "
+                    "printf('%s billed $%.2f vs cap $%.2f', vendor_name, amount_billed, contract_cap) AS summary, "
+                    "_source_file, _source_row, vendor_name, amount_billed, contract_cap "
+                    "FROM vendor_invoices WHERE amount_billed > contract_cap"
+                ),
+            },
+            {
+                "rule_id": "R-DUP-INV",
+                "category": "duplicate_billing",
+                "title": "Duplicate Vendor Invoice Across Aliases",
+                "severity": "high",
+                "check_type": "duplicate_detector",
+                "contract_citation": {
+                    "doc": "master_policy.txt",
+                    "pages": [1],
+                    "clause_ref": "Section 7.1",
+                    "verbatim_quote": "Vendor shall not submit duplicate invoices for the same scope of work",
+                },
+                "table": "vendor_invoices",
+                "id_col": "invoice_id",
+                "vendor_col": "vendor_name",
+                "amount_col": "amount_billed",
+                "date_col": "invoice_date",
+                "invoice_col": "invoice_number",
+                "description_col": "description",
+                "amount_tolerance_usd": 0.01,
+                "date_window_days": 30,
+                "fuzzy_threshold": 0.80,
+                "high_threshold": 0.85,
+            },
+            {
+                "rule_id": "R-GC-SEMANTIC",
+                "category": "gc_creep",
+                "title": "Excluded Home Office / Vehicle Overhead",
+                "severity": "medium",
+                "check_type": "s1_semantic_filter",
+                "contract_citation": {
+                    "doc": "master_policy.txt",
+                    "pages": [1],
+                    "clause_ref": "Section 7.4",
+                    "verbatim_quote": "Home office overhead and corporate vehicle lease stipends are strictly excluded",
+                },
+                "table": "vendor_invoices",
+                "candidate_sql": "SELECT rowid AS _rowid, * FROM vendor_invoices WHERE cost_code = '15-200'",
+                "id_col": "invoice_id",
+                "amount_col": "amount_billed",
+                "s1_mode": "noul",
+                "statement": "This line item describes home office overhead or corporate vehicle lease stipends.",
+                "high_threshold": 0.85,
+                "review_threshold": 0.35,
+            },
+        ],
+    }
+    rulebook_path.write_text(json.dumps(rulebook_payload, indent=2), encoding="utf-8")
+    return messy_dir, rulebook_path
 
 
 class TestBwrapNoTtyNoiseAndSingleToolMode(unittest.TestCase):
@@ -362,6 +480,90 @@ class TestStandaloneCLI(unittest.TestCase):
                 self.assertEqual(rows[1], "concrete")
                 self.assertEqual(rows[2], "electrical")
 
+    def test_package_exports_and_cli_ingest_and_audit_rulebook(self) -> None:
+        # Verify top-level package exports
+        self.assertTrue(callable(ingest_folder))
+        self.assertTrue(callable(load_rulebook))
+        self.assertTrue(callable(run_rulebook_audit))
+        self.assertTrue(callable(render_proof_packet))
+        self.assertIsNotNone(IngestReport)
+        self.assertIsNotNone(AuditReport)
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            messy_dir, rulebook_path = _create_messy_folder_and_rulebook(base)
+            ingested_dir = base / "ingested"
+            packet_dir = base / "proof_packet"
+
+            # 1. `local-harness ingest <input_dir> --out <output_dir> --no-ocr --json`
+            r_ing = _run_py_module(
+                "harness.cli",
+                [
+                    "ingest",
+                    str(messy_dir),
+                    "--out",
+                    str(ingested_dir),
+                    "--no-ocr",
+                    "--json",
+                ],
+            )
+            self.assertEqual(r_ing.returncode, 0, r_ing.stderr)
+            ing_payload = json.loads(r_ing.stdout)
+            self.assertTrue(ing_payload["ok"])
+            self.assertEqual(ing_payload["stats"]["table_count"], 1)
+            self.assertEqual(ing_payload["stats"]["total_rows"], 4)
+            self.assertEqual(ing_payload["stats"]["document_count"], 1)
+            self.assertGreaterEqual(ing_payload["stats"]["multi_variant_cluster_count"], 1)
+            self.assertTrue(Path(ing_payload["ledger_db_path"]).is_file())
+            self.assertTrue(Path(ing_payload["documents_db_path"]).is_file())
+            self.assertTrue(Path(ing_payload["documents_pages_path"]).is_file())
+
+            # Also verify human-readable non-`--json` ingest summary
+            ingested_text_dir = base / "ingested_text"
+            r_ing_txt = _run_py_module(
+                "harness.cli",
+                ["ingest", str(messy_dir), "--out", str(ingested_text_dir), "--no-ocr"],
+            )
+            self.assertEqual(r_ing_txt.returncode, 0, r_ing_txt.stderr)
+            self.assertIn("Ledger DB", r_ing_txt.stdout)
+            self.assertIn("Documents DB", r_ing_txt.stdout)
+
+            # 2. `local-harness audit-rulebook ... --backend heuristic`
+            r_rb = _run_py_module(
+                "harness.cli",
+                [
+                    "audit-rulebook",
+                    "--rulebook",
+                    str(rulebook_path),
+                    "--ledger",
+                    ing_payload["ledger_db_path"],
+                    "--docs",
+                    ing_payload["documents_db_path"],
+                    "--out-dir",
+                    str(packet_dir),
+                    "--backend",
+                    "heuristic",
+                ],
+            )
+            self.assertEqual(r_rb.returncode, 0, r_rb.stderr)
+            rb_out = json.loads(r_rb.stdout)
+            self.assertTrue(rb_out["ok"])
+            self.assertEqual(rb_out["rulebook_id"], "messy_folder_e2e_v1")
+            self.assertEqual(rb_out["s1_backend"], "heuristic")
+            self.assertEqual(rb_out["unverified_citations_count"], 0)
+            self.assertGreaterEqual(rb_out["high_confidence_count"], 2)
+            self.assertGreater(rb_out["total_flagged_exposure_usd"], 0.0)
+
+            html_path = Path(rb_out["proof_packet_html"])
+            csv_path = Path(rb_out["audit_export_csv"])
+            json_path = Path(rb_out["audit_report_json"])
+            self.assertTrue(html_path.is_file())
+            self.assertTrue(csv_path.is_file())
+            self.assertTrue(json_path.is_file())
+            html_text = html_path.read_text(encoding="utf-8")
+            self.assertIn("Messy Folder E2E AP Audit", html_text)
+            self.assertIn("R-CAP-EXCEEDED", html_text)
+
 
 class TestMCPServerStdio(unittest.TestCase):
     def test_mcp_example_config_valid_json(self) -> None:
@@ -413,7 +615,7 @@ class TestMCPServerStdio(unittest.TestCase):
             # 2. notifications/initialized (must not produce a response)
             send({"jsonrpc": "2.0", "method": "notifications/initialized"})
 
-            # 3. tools/list
+            # 3. tools/list (all 7 MCP tools)
             send({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
             r_list = recv()
             self.assertEqual(r_list["id"], 2)
@@ -426,6 +628,8 @@ class TestMCPServerStdio(unittest.TestCase):
                     "contract_search",
                     "contract_read_page",
                     "bigacr_audit_workspace",
+                    "ingest_messy_folder",
+                    "run_rulebook_audit_packet",
                 ],
             )
 
@@ -570,6 +774,97 @@ class TestMCPServerStdio(unittest.TestCase):
                 self.assertEqual(aud_payload["total_findings"], 74)
                 self.assertEqual(len(aud_payload["top_findings"]), 5)
                 self.assertTrue(aud_payload["page_proofs"])
+
+            # 10 & 11. tools/call -> ingest_messy_folder + run_rulebook_audit_packet (offline deterministic heuristic)
+            with tempfile.TemporaryDirectory() as td:
+                base = Path(td)
+                messy_dir, rulebook_path = _create_messy_folder_and_rulebook(base)
+                ingested_dir = base / "mcp_ingested"
+                packet_dir = base / "mcp_proof_packet"
+
+                # Tool 6: ingest_messy_folder
+                send(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 9,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "ingest_messy_folder",
+                            "arguments": {
+                                "input_dir": str(messy_dir),
+                                "output_dir": str(ingested_dir),
+                                "ocr_scanned_pdfs": False,
+                            },
+                        },
+                    }
+                )
+                r_ing = recv()
+                self.assertEqual(r_ing["id"], 9)
+                self.assertFalse(r_ing["result"]["isError"], r_ing["result"])
+                ing_payload = json.loads(r_ing["result"]["content"][0]["text"])
+                self.assertTrue(ing_payload["ok"])
+                self.assertEqual(ing_payload["row_counts"], {"vendor_invoices": 4})
+                self.assertEqual(ing_payload["indexed_doc_count"], 1)
+                self.assertEqual(ing_payload["ocr_pages"], 0)
+                self.assertGreaterEqual(len(ing_payload["vendor_alias_clusters"]), 1)
+                self.assertIn("duplicate_candidates", ing_payload)
+                self.assertGreaterEqual(
+                    ing_payload["duplicate_candidates"]["near_duplicate_candidates"], 1
+                )
+
+                # Tool 7: run_rulebook_audit_packet
+                send(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 10,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "run_rulebook_audit_packet",
+                            "arguments": {
+                                "rulebook_path": str(rulebook_path),
+                                "ledger_db": ing_payload["ledger_db_path"],
+                                "docs_path": ing_payload["documents_db_path"],
+                                "output_dir": str(packet_dir),
+                                "backend": "heuristic",
+                                "top_k": 10,
+                            },
+                        },
+                    }
+                )
+                r_pkt = recv()
+                self.assertEqual(r_pkt["id"], 10)
+                self.assertFalse(r_pkt["result"]["isError"], r_pkt["result"])
+                pkt_payload = json.loads(r_pkt["result"]["content"][0]["text"])
+                self.assertTrue(pkt_payload["ok"])
+                self.assertEqual(pkt_payload["rulebook_id"], "messy_folder_e2e_v1")
+                self.assertEqual(pkt_payload["s1_backend"], "heuristic")
+                self.assertEqual(pkt_payload["citation_summary"]["total_rules"], 3)
+                self.assertEqual(pkt_payload["citation_summary"]["verified_rules"], 3)
+                self.assertEqual(pkt_payload["citation_summary"]["unverified_rules"], 0)
+                self.assertIn("HIGH_CONFIDENCE", pkt_payload["triage_counts"])
+                self.assertIn("NEEDS_REVIEW", pkt_payload["triage_counts"])
+                self.assertIn("CLEAN", pkt_payload["triage_counts"])
+                self.assertGreaterEqual(pkt_payload["high_confidence_count"], 2)
+                self.assertGreater(pkt_payload["total_flagged_exposure_usd"], 0.0)
+                self.assertTrue(pkt_payload["top_findings"])
+
+                # Verify all 3 Proof Packet artifacts were generated cleanly
+                html_file = Path(pkt_payload["proof_packet_html"])
+                csv_file = Path(pkt_payload["audit_export_csv"])
+                json_file = Path(pkt_payload["audit_report_json"])
+                self.assertTrue(html_file.is_file())
+                self.assertTrue(csv_file.is_file())
+                self.assertTrue(json_file.is_file())
+                self.assertEqual(pkt_payload["outputs"]["html"], str(html_file))
+                self.assertEqual(pkt_payload["outputs"]["csv"], str(csv_file))
+                self.assertEqual(pkt_payload["outputs"]["json"], str(json_file))
+
+                html_content = html_file.read_text(encoding="utf-8")
+                self.assertIn("<!DOCTYPE html>", html_content)
+                self.assertIn("Messy Folder E2E AP Audit", html_content)
+                self.assertIn("R-CAP-EXCEEDED", html_content)
+                self.assertIn("R-DUP-INV", html_content)
+                self.assertIn("Export Reviewed CSV", html_content)
 
             proc.stdin.close()
             rc = proc.wait(timeout=10)

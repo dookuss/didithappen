@@ -1,0 +1,114 @@
+{
+  "rulebook_id": "scag_municipal_procurement_audit_v1",
+  "domain": "vendor_procurement",
+  "title": "Municipal Vendor Procurement & Fraud Audit \u2014 SCAG Manual + 40,149 Chicago Payments",
+  "description": "Declarative procurement audit detecting split-purchase fragmenting (<$10K within 7d across clustered vendor variants), duplicate payments, unaudited >=$250K sole-source awards, and vague/high-risk sole-source/consulting justifications via live gemini-decision-2.",
+  "contract_doc": "scag_contracts_procurement_manual_2024.pdf",
+  "rules": [
+    {
+      "rule_id": "SCAG_SPLIT_PURCHASE_FRAGMENTING",
+      "category": "split_purchase_fragmenting",
+      "title": "Split-Purchase 'Fragmenting' (3+ Sub-$10K Vouchers Within 7 Days >= $10K)",
+      "severity": "high",
+      "check_type": "sql_assertion",
+      "contract_citation": {
+        "doc": "scag_contracts_procurement_manual_2024.pdf",
+        "pages": [
+          14,
+          31
+        ],
+        "clause_ref": "Section 3.H & Section 7.2.C \u2014 Prohibition on Splitting of Purchases (Fragmenting)",
+        "verbatim_quote": "Splitting of purchases"
+      },
+      "params": {
+        "source_table": "chicago_vendor_payments",
+        "sql": "WITH clustered_micro AS (  SELECT p.voucher_number, p.vendor_name, p.check_date, p.amount, p.department_name,          p._source_file, p._source_row,          COALESCE(ec.cluster_id, LOWER(TRIM(p.vendor_name))) AS vendor_cluster,          COALESCE(ec.canonical_name, p.vendor_name) AS canonical_vendor   FROM chicago_vendor_payments p   LEFT JOIN _entity_clusters ec ON p.vendor_name = ec.raw_variant   WHERE p.procurement_method = 'MICRO_PURCHASE'     AND p.amount > 0 AND p.amount < 10000.0) SELECT MIN(voucher_number) AS record_id,        canonical_vendor AS vendor_name,        vendor_cluster,        COUNT(*) AS voucher_count,        MIN(check_date) AS first_date,        MAX(check_date) AS last_date,        CAST(JULIANDAY(MAX(check_date)) - JULIANDAY(MIN(check_date)) AS INTEGER) AS span_days,        ROUND(SUM(amount), 2) AS overcharge_usd,        GROUP_CONCAT(voucher_number, ', ') AS vouchers_joined,        MIN(_source_file) AS _source_file,        MIN(_source_row) AS _source_row FROM clustered_micro GROUP BY vendor_cluster HAVING COUNT(*) >= 3    AND SUM(amount) >= 10000.0    AND (JULIANDAY(MAX(check_date)) - JULIANDAY(MIN(check_date))) <= 7",
+        "formula_template": "vendor_cluster={vendor_cluster} ({vendor_name}): {voucher_count} sub-$10K vouchers ({vouchers_joined}) over {span_days}d ({first_date}..{last_date}) sum=${overcharge_usd:,.2f} >= $10,000",
+        "summary_template": "{record_id} ({vendor_name}): {voucher_count} fragmented sub-$10K vouchers within {span_days} days totaling ${overcharge_usd:,.2f} (violates SCAG $10K micro-purchase cap)."
+      }
+    },
+    {
+      "rule_id": "SCAG_DUP_VENDOR_PAYMENTS",
+      "category": "duplicate_vendor_payment",
+      "title": "Exact & Cross-Variant Duplicate Vendor Payments",
+      "severity": "high",
+      "check_type": "duplicate_detector",
+      "contract_citation": {
+        "doc": "scag_contracts_procurement_manual_2024.pdf",
+        "pages": [
+          14,
+          31
+        ],
+        "clause_ref": "Section 3.H & Section 7.2 \u2014 Competitive & Payment Controls",
+        "verbatim_quote": "avoid competitive procurement requirements"
+      },
+      "params": {
+        "table": "vendor_ap_invoices",
+        "id_col": "ap_record_id",
+        "vendor_col": "vendor_name",
+        "amount_col": "amount_usd",
+        "date_col": "check_date",
+        "invoice_col": "invoice_ref",
+        "description_col": null,
+        "use_entity_clusters": true,
+        "amount_tolerance_usd": 0.01,
+        "date_window_days": 30,
+        "fuzzy_threshold": 0.99,
+        "high_threshold": 0.99,
+        "min_amount_usd": 500.0
+      }
+    },
+    {
+      "rule_id": "SCAG_UNAUDITED_250K_SOLE_SOURCE",
+      "category": "unaudited_sole_source_250k",
+      "title": "Unaudited >= $250,000 Sole-Source / Non-Competitive Awards Missing Pre-Award Audit",
+      "severity": "high",
+      "check_type": "sql_assertion",
+      "contract_citation": {
+        "doc": "scag_contracts_procurement_manual_2024.pdf",
+        "pages": [
+          35,
+          47,
+          52
+        ],
+        "clause_ref": "Sections 7.3, 7.12 & 8.4 \u2014 Mandatory Pre-Award Internal Audit (>= $250,000)",
+        "verbatim_quote": "$250,000 or greater"
+      },
+      "params": {
+        "source_table": "chicago_vendor_payments",
+        "sql": "SELECT voucher_number AS record_id, vendor_name, department_name, contract_number,        check_date, amount AS overcharge_usd, procurement_method, pre_award_audit_completed,        justification_memo, _source_file, _source_row FROM chicago_vendor_payments WHERE procurement_method = 'SOLE_SOURCE'   AND amount >= 250000.0   AND COALESCE(pre_award_audit_completed, 0) = 0",
+        "formula_template": "procurement_method={procurement_method}, amount=${overcharge_usd:,.2f} >= $250,000.00, pre_award_audit_completed={pre_award_audit_completed} (REQUIRED=1)",
+        "summary_template": "{record_id} ({vendor_name}): ${overcharge_usd:,.2f} sole-source award missing mandatory pre-award Internal Audit (SCAG >=$250K threshold)."
+      }
+    },
+    {
+      "rule_id": "SCAG_VAGUE_SOLE_SOURCE_S1",
+      "category": "vague_high_risk_sole_source",
+      "title": "Vague / High-Risk Sole-Source or Consulting Justifications (Semantic S1)",
+      "severity": "high",
+      "check_type": "s1_semantic_filter",
+      "contract_citation": {
+        "doc": "scag_contracts_procurement_manual_2024.pdf",
+        "pages": [
+          9,
+          10,
+          32
+        ],
+        "clause_ref": "Section 2.2 & Section 7.3 \u2014 Written Sole-Source Justification Requirement",
+        "verbatim_quote": "sole source written justification"
+      },
+      "params": {
+        "table": "chicago_vendor_payments",
+        "id_col": "voucher_number",
+        "amount_col": "amount",
+        "candidate_sql": "SELECT voucher_number, vendor_name, department_name, contract_number, check_date,        amount, procurement_method, justification_memo, _source_file, _source_row FROM chicago_vendor_payments WHERE procurement_method IN ('SOLE_SOURCE', 'CONSULTING')   AND amount >= 10000.0 AND amount < 250000.0   AND LENGTH(COALESCE(justification_memo, '')) > 0",
+        "item_template": "Voucher: {voucher_number} | Vendor: {vendor_name} | Method: {procurement_method} | Amount: ${amount} | Justification: {justification_memo}",
+        "statement": "Does this sole-source or consulting procurement justification show high fraud/compliance risk \u2014 specifically vague or undefined advisory/consulting deliverables ('TBD', 'miscellaneous', 'ad-hoc'), lack of written scope of work, or bidding waived due to personal preference/relationship \u2014 rather than a legitimate, specific OEM/proprietary technical justification or competitively bid fixed scope?",
+        "high_threshold": 0.85,
+        "review_threshold": 0.45,
+        "batch_size": 32,
+        "summary_template": "{voucher_number} ({vendor_name}): High-risk vague {procurement_method} justification (${overcharge_usd:,.2f}, P={probability:.2f})."
+      }
+    }
+  ]
+}

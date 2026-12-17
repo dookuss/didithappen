@@ -2,6 +2,9 @@ __pycache__/
 *.pyc
 .pytest_cache/
 data/raw/
+data/multidomain_raw/
+data/multidomain_workspaces/
+data/multidomain_truth/
 data/audit_workspace/
 data/ground_truth/
 data/laya_splits/

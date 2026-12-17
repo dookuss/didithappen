@@ -27,6 +27,7 @@ from .checkpoints import (
     parse_verification_signal,
 )
 from .cli import check_health
+from .ingest import IngestReport, ingest_folder
 from .llm_client import (
     LLMResponse,
     LLMStats,
@@ -37,6 +38,8 @@ from .llm_client import (
     parse_fallback_tool_calls,
 )
 from .mcp_server import LocalHarnessMCPServer, MCP_TOOLS
+from .proof_packet import render_proof_packet
+from .rulebook import AuditReport, load_rulebook, run_rulebook_audit
 from .sandbox import BashSandbox, ExecResult
 from .system1 import (
     ChoiceResult,
@@ -61,6 +64,7 @@ __all__ = [
     "ARM_3_FULL_TRIO",
     "ARM_4_HYBRID_ESCALATION",
     "VALID_ARMS",
+    "AuditReport",
     "BashSandbox",
     "CheckpointRecord",
     "ChoiceResult",
@@ -69,6 +73,7 @@ __all__ = [
     "HarnessAgent",
     "HarnessConfig",
     "HeuristicBackend",
+    "IngestReport",
     "JevBackend",
     "LLMResponse",
     "LLMStats",
@@ -97,7 +102,11 @@ __all__ = [
     "common_prefix_len",
     "compute_workspace_manifest",
     "extract_deterministic_facts",
+    "ingest_folder",
+    "load_rulebook",
     "parse_fallback_tool_calls",
     "parse_verification_signal",
+    "render_proof_packet",
     "run_bigacr_audit",
+    "run_rulebook_audit",
 ]

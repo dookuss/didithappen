@@ -2,6 +2,8 @@
 
 Subcommands:
 - `local-harness health`
+- `local-harness ingest <input_dir> --out <output_dir> [--no-ocr] [--json]`
+- `local-harness audit-rulebook --rulebook <rulebook.json|yaml> --ledger <ingested_ledger.sqlite> [--docs <documents.sqlite|documents_pages.json>] --out-dir <proof_packet_dir> [--backend gemini_decision_2|laya|heuristic] [--env-file <path>]`
 - `local-harness audit-bigacr --workspace <dir> --out <findings.json>`
 - `local-harness classify --db <sqlite> --table <tbl> --col <col> --out-col <col> ...`
 - `local-harness contract-search --pages <contract_pages.json> --query <q>`
@@ -23,7 +25,10 @@ import urllib.parse
 
 from .agent import ARM_3_FULL_TRIO, VALID_ARMS, HarnessAgent, HarnessConfig
 from .bigacr_engine import run_bigacr_audit
+from .ingest import ingest_folder
 from .llm_client import OpenAICompatibleClient
+from .proof_packet import render_proof_packet
+from .rulebook import run_rulebook_audit
 from .s1_cli import _parse_choices, classify_sqlite_column, score_sqlite_noul
 from .sandbox import _check_bwrap_usable
 from .system1 import System1Client
@@ -251,6 +256,77 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--two-tool", action="store_true", help="Expose legacy 2-tool (bash+expand) schema")
     p_run.add_argument("--no-bwrap", action="store_true", help="Disable bubblewrap sandbox")
 
+    # 7. ingest
+    p_ing = sub.add_parser(
+        "ingest",
+        help="Universal Messy-Folder Ingester -> SQLite Ledger + FTS5 Document Tree + Data Quality X-Ray",
+    )
+    p_ing.add_argument(
+        "input_dir",
+        type=Path,
+        help="Messy folder containing PDFs, XLSX, CSV/TSV, DOCX, JSON, TXT/MD",
+    )
+    p_ing.add_argument(
+        "--out",
+        "--output-dir",
+        dest="out",
+        required=True,
+        type=Path,
+        help="Destination directory for ingested_ledger.sqlite, documents.sqlite, documents_pages.json, and manifest",
+    )
+    p_ing.add_argument(
+        "--no-ocr",
+        action="store_true",
+        help="Disable pdftoppm + tesseract OCR fallback on scanned PDFs",
+    )
+    p_ing.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        help="Print full JSON Data Quality X-Ray report to stdout",
+    )
+
+    # 8. audit-rulebook
+    p_rb = sub.add_parser(
+        "audit-rulebook",
+        help="Run a declarative JSON/YAML audit rulebook over a SQLite ledger + doc corpus and render a Clickable Proof Packet",
+    )
+    p_rb.add_argument(
+        "--rulebook",
+        required=True,
+        type=Path,
+        help="Path to declarative rulebook (.json/.yaml/.yml)",
+    )
+    p_rb.add_argument(
+        "--ledger",
+        required=True,
+        type=Path,
+        help="Path to ingested_ledger.sqlite database",
+    )
+    p_rb.add_argument(
+        "--docs",
+        default=None,
+        type=Path,
+        help="Optional path to documents.sqlite, documents_pages.json, contract_pages.json, or directory",
+    )
+    p_rb.add_argument(
+        "--out-dir",
+        required=True,
+        type=Path,
+        help="Output directory for proof_packet.html, audit_export.csv, and audit_report.json",
+    )
+    p_rb.add_argument(
+        "--backend",
+        default=os.environ.get("HARNESS_S1_BACKEND") or "gemini_decision_2",
+        help="System 1 backend (gemini_decision_2|laya|heuristic; default: gemini_decision_2)",
+    )
+    p_rb.add_argument(
+        "--env-file",
+        default=None,
+        type=Path,
+        help="Optional .env file providing GEMINI_API_KEY or backend configuration",
+    )
+
     return parser
 
 
@@ -434,6 +510,72 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
         finally:
             agent.close()
+
+    if args.cmd == "ingest":
+        report = ingest_folder(
+            input_dir=args.input_dir,
+            output_dir=args.out,
+            ocr_scanned_pdfs=not args.no_ocr,
+        )
+        if args.as_json:
+            print(json.dumps({"ok": True, **report.to_dict()}, indent=2, ensure_ascii=False))
+        else:
+            s = report.stats
+            print(f"Ingested {s['files_ingested']}/{s['total_files_scanned']} files from {report.input_dir}")
+            print(f"  Ledger DB   : {report.ledger_db_path} ({s['table_count']} tables, {s['total_rows']} rows)")
+            print(
+                f"  Documents DB: {report.documents_db_path} "
+                f"({s['document_count']} docs, {s['total_pages']} pages, {s['ocr_pages']} OCR)"
+            )
+            print(
+                f"  Entity Clust: {s['entity_cluster_count']} total "
+                f"({s['multi_variant_cluster_count']} multi-variant)"
+            )
+            print(
+                f"  Data Quality: {s['total_currency_parsed']} currency, {s['total_dates_parsed']} dates, "
+                f"{s['total_exact_duplicate_rows']} exact dups, "
+                f"{s['total_near_duplicate_candidates']} near-dup candidates"
+            )
+            print(f"  Manifest    : {report.manifest_path} ({s['warning_count']} warnings)")
+        return 0
+
+    if args.cmd == "audit-rulebook":
+        report = run_rulebook_audit(
+            rulebook_path=args.rulebook,
+            ledger_db=args.ledger,
+            docs_path=args.docs,
+            s1_backend=args.backend,
+            env_file=args.env_file,
+        )
+        outputs = render_proof_packet(report, args.out_dir)
+        summary = {
+            "ok": True,
+            "audit_id": report.audit_id,
+            "rulebook_id": report.rulebook_id,
+            "domain": report.domain,
+            "title": report.title,
+            "s1_backend": report.s1_backend,
+            "runtime_ms": round(report.runtime_ms, 2),
+            "records_scanned": report.records_scanned,
+            "total_high_confidence_exposure_usd": round(report.total_high_confidence_exposure_usd, 2),
+            "total_needs_review_exposure_usd": round(report.total_needs_review_exposure_usd, 2),
+            "total_flagged_exposure_usd": round(report.total_flagged_exposure_usd, 2),
+            "high_confidence_count": report.high_confidence_count,
+            "needs_review_count": report.needs_review_count,
+            "clean_count": report.clean_count,
+            "unverified_citations_count": report.unverified_citations_count,
+            "s1_calls": report.s1_calls,
+            "s1_items_scored": report.s1_items_scored,
+            "s1_input_tokens": report.s1_input_tokens,
+            "s1_estimated_cost_usd": round(report.s1_estimated_cost_usd, 6),
+            "receipt_sha256": report.receipt_sha256,
+            "outputs": outputs,
+            "proof_packet_html": outputs["html"],
+            "audit_export_csv": outputs["csv"],
+            "audit_report_json": outputs["json"],
+        }
+        print(json.dumps(summary, indent=2, ensure_ascii=False))
+        return 0
 
     return 1
 

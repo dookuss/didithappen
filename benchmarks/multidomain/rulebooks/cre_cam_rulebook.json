@@ -1,0 +1,132 @@
+{
+  "rulebook_id": "cre_ziprecruiter_cam_audit_v1",
+  "domain": "cre_lease_cam",
+  "title": "Commercial Real Estate Lease / CAM Audit \u2014 ZipRecruiter SEC Ex. 10.2 + L.A. Facilities Ledger",
+  "description": "Declarative CAM audit verifying CapEx exclusions (live gemini-decision-2), 3% Management Fee Cap, 5% Controllable OpEx Cap, 36.13% Pro-Rata Share, and Cross-Variant Duplicate Invoices.",
+  "contract_doc": "ziprecruiter_office_lease_ex10_2.pdf",
+  "rules": [
+    {
+      "rule_id": "CRE_DISGUISED_CAPEX_S1",
+      "category": "excluded_capex",
+      "title": "Disguised Capital Expenditures in Routine Maintenance/Contractual Accounts",
+      "severity": "high",
+      "check_type": "s1_semantic_filter",
+      "contract_citation": {
+        "doc": "ziprecruiter_office_lease_ex10_2.pdf",
+        "pages": [
+          22,
+          36
+        ],
+        "clause_ref": "Article 4.2.4(xiii) & 4.4 \u2014 Permitted Capital Expenditures & Exclusions",
+        "verbatim_quote": "Permitted Capital Expenditures"
+      },
+      "params": {
+        "table": "cam_expenses",
+        "id_col": "entry_id",
+        "amount_col": "tenant_exposure_usd",
+        "candidate_sql": "SELECT entry_id, vendor_name, account_name, transaction_date, dollar_amount, ROUND(dollar_amount * 0.3613, 2) AS tenant_exposure_usd, description, detailed_item_description, _source_file, _source_row FROM cam_expenses WHERE account_name IN ('MAINTENANCE MATERIALS, SUPPLIES & SERVICES', 'CONTRACTUAL SERVICES') AND dollar_amount >= 100000.0",
+        "item_template": "Expense ID: {entry_id} | Vendor: {vendor_name} | Account: {account_name} | Amount: ${dollar_amount} | Desc: {description} | Detail: {detailed_item_description}",
+        "statement": "Is this facilities expense a major non-routine Capital Expenditure (CapEx) \u2014 such as full roof membrane replacement, new chiller plant installation, full structural lobby remodel, elevator hoist modernization, main electrical switchgear replacement, or structural concrete slab/seismic replacement \u2014 that should be excluded from routine annual CAM operating expenses, rather than ordinary recurring maintenance, janitorial, security, utility, or service-contract operating costs?",
+        "high_threshold": 0.85,
+        "review_threshold": 0.45,
+        "batch_size": 32,
+        "summary_template": "{entry_id} ({vendor_name}): Disguised CapEx ${dollar_amount:,.2f} in {account_name} (Tenant 36.13% share = ${overcharge_usd:,.2f}, P={probability:.2f})."
+      }
+    },
+    {
+      "rule_id": "CRE_MGMT_FEE_3PCT_CAP",
+      "category": "management_fee_cap_breach",
+      "title": "Management Fee Exceeds 3.0% Grossed-Up Rental Revenue Cap",
+      "severity": "high",
+      "check_type": "sql_assertion",
+      "contract_citation": {
+        "doc": "ziprecruiter_office_lease_ex10_2.pdf",
+        "pages": [
+          22,
+          26
+        ],
+        "clause_ref": "Article 4.2.4(vi) & Exclusion (v) \u2014 3% Management Fee Cap",
+        "verbatim_quote": "in excess of three percent (3%) of Landlord's gross rental revenues"
+      },
+      "params": {
+        "source_table": "cam_reconciliation_statements",
+        "sql": "SELECT statement_id AS record_id, period_label, grossed_up_rental_revenue_usd, management_fee_billed_usd, ROUND(grossed_up_rental_revenue_usd * 0.03, 2) AS allowed_fee_usd, ROUND((management_fee_billed_usd - grossed_up_rental_revenue_usd * 0.03) * 0.3613, 2) AS overcharge_usd, ROUND((management_fee_billed_usd / grossed_up_rental_revenue_usd) * 100.0, 2) AS billed_pct, _source_file, _source_row FROM cam_reconciliation_statements WHERE grossed_up_rental_revenue_usd > 0 AND management_fee_billed_usd > (grossed_up_rental_revenue_usd * 0.03 + 0.01)",
+        "formula_template": "billed_fee=${management_fee_billed_usd:,.2f} ({billed_pct}%) > 3.0% cap=${allowed_fee_usd:,.2f} on grossed_up_rev=${grossed_up_rental_revenue_usd:,.2f}; tenant_36.13%_overcharge=${overcharge_usd:,.2f}",
+        "summary_template": "{record_id} ({period_label}): Management fee {billed_pct}% (${management_fee_billed_usd:,.2f}) exceeds 3.0% cap (${allowed_fee_usd:,.2f}); Tenant 36.13% overcharge=${overcharge_usd:,.2f}."
+      }
+    },
+    {
+      "rule_id": "CRE_CONTROLLABLE_OPEX_5PCT_CAP",
+      "category": "controllable_opex_cap_breach",
+      "title": "Controllable Operating Expenses Breach 5.0% Annual Compounded Cap",
+      "severity": "high",
+      "check_type": "sql_assertion",
+      "contract_citation": {
+        "doc": "ziprecruiter_office_lease_ex10_2.pdf",
+        "pages": [
+          34
+        ],
+        "clause_ref": "Article 4.3.4 \u2014 5% Cap on Controllable Operating Expenses",
+        "verbatim_quote": "increase by more than five percent (5%) per Expense Year on a cumulative, compounded basis"
+      },
+      "params": {
+        "source_table": "cam_reconciliation_statements",
+        "sql": "SELECT statement_id AS record_id, period_label, prior_year_controllable_opex_usd, current_year_controllable_opex_usd, ROUND(prior_year_controllable_opex_usd * 1.05, 2) AS capped_opex_usd, ROUND((current_year_controllable_opex_usd - prior_year_controllable_opex_usd * 1.05) * 0.3613, 2) AS overcharge_usd, ROUND(((current_year_controllable_opex_usd / prior_year_controllable_opex_usd) - 1.0) * 100.0, 2) AS yoy_pct, _source_file, _source_row FROM cam_reconciliation_statements WHERE prior_year_controllable_opex_usd > 0 AND current_year_controllable_opex_usd > (prior_year_controllable_opex_usd * 1.05 + 0.01)",
+        "formula_template": "current_ctrl=${current_year_controllable_opex_usd:,.2f} (+{yoy_pct}%) > 105% cap=${capped_opex_usd:,.2f}; tenant_36.13%_overcharge=${overcharge_usd:,.2f}",
+        "summary_template": "{record_id} ({period_label}): Controllable OpEx grew +{yoy_pct}% vs 5.0% cap; Tenant 36.13% overcharge=${overcharge_usd:,.2f}."
+      }
+    },
+    {
+      "rule_id": "CRE_PRORATA_SHARE_36_13PCT",
+      "category": "prorata_share_overbilling",
+      "title": "Tenant Pro-Rata Share Overbilling (> 36.13% Lease Share)",
+      "severity": "high",
+      "check_type": "sql_assertion",
+      "contract_citation": {
+        "doc": "ziprecruiter_office_lease_ex10_2.pdf",
+        "pages": [
+          9
+        ],
+        "clause_ref": "Summary Section 6 \u2014 Tenant's Share (36.13%)",
+        "verbatim_quote": "Approximately 36.13% of the Building"
+      },
+      "params": {
+        "source_table": "cam_reconciliation_statements",
+        "sql": "SELECT statement_id AS record_id, period_label, total_building_cam_pool_usd, tenant_share_billed_pct, tenant_cam_billed_usd, ROUND(total_building_cam_pool_usd * 0.3613, 2) AS allowed_cam_usd, ROUND(tenant_cam_billed_usd - total_building_cam_pool_usd * 0.3613, 2) AS overcharge_usd, _source_file, _source_row FROM cam_reconciliation_statements WHERE tenant_share_billed_pct > 36.1301",
+        "formula_template": "billed_share={tenant_share_billed_pct}% (${tenant_cam_billed_usd:,.2f}) vs lease_share=36.13% (${allowed_cam_usd:,.2f}) on pool=${total_building_cam_pool_usd:,.2f} -> overcharge=${overcharge_usd:,.2f}",
+        "summary_template": "{record_id} ({period_label}): Billed {tenant_share_billed_pct}% Tenant Share vs 36.13% lease cap -> ${overcharge_usd:,.2f} overbilling."
+      }
+    },
+    {
+      "rule_id": "CRE_DUP_VENDOR_INVOICES",
+      "category": "duplicate_vendor_invoice",
+      "title": "Duplicate CAM Vendor Invoices Across Vendor-Name Variants",
+      "severity": "high",
+      "check_type": "duplicate_detector",
+      "contract_citation": {
+        "doc": "ziprecruiter_office_lease_ex10_2.pdf",
+        "pages": [
+          36,
+          38
+        ],
+        "clause_ref": "Article 4.6 \u2014 Tenant Audit Rights & Overcharge Reimbursement",
+        "verbatim_quote": "Audit Period"
+      },
+      "params": {
+        "table": "cam_vendor_invoices",
+        "id_col": "invoice_id",
+        "vendor_col": "vendor_name",
+        "amount_col": "amount_usd",
+        "date_col": "invoice_date",
+        "invoice_col": "invoice_number_raw",
+        "description_col": null,
+        "use_entity_clusters": true,
+        "amount_tolerance_usd": 0.01,
+        "date_window_days": 30,
+        "fuzzy_threshold": 0.99,
+        "high_threshold": 0.99,
+        "min_amount_usd": 100.0
+      }
+    }
+  ]
+}

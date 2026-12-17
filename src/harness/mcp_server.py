@@ -4,11 +4,13 @@ Exposes the $0 local 3-Pillar System-1 Harness directly to Antigravity (or any M
 stdio client) over JSON-RPC 2.0 (`initialize`, `tools/list`, `tools/call`):
 
 Tools exposed:
-1. `s1_classify_batch`      - Bulk CUDA Laya classification or Noul scoring over lists or SQLite columns
-2. `s1_safety_check`        - Hard-Wall + CUDA Laya bash command safety risk check
-3. `contract_search`        - FTS5 + CUDA Laya reranked search over any 1-indexed contract_pages.json
-4. `contract_read_page`     - Exact verbatim 1-indexed page quote retrieval
-5. `bigacr_audit_workspace` - Deterministic Code Mode + Tree Memory + CUDA Laya BigACR audit engine
+1. `s1_classify_batch`         - Bulk CUDA Laya classification or Noul scoring over lists or SQLite columns
+2. `s1_safety_check`           - Hard-Wall + CUDA Laya bash command safety risk check
+3. `contract_search`           - FTS5 + CUDA Laya reranked search over any 1-indexed contract_pages.json
+4. `contract_read_page`        - Exact verbatim 1-indexed page quote retrieval
+5. `bigacr_audit_workspace`    - Deterministic Code Mode + Tree Memory + CUDA Laya BigACR audit engine
+6. `ingest_messy_folder`       - Universal messy-folder ingester -> SQLite Ledger + FTS5 Document Tree + Data Quality X-Ray
+7. `run_rulebook_audit_packet` - Declarative rulebook audit + verified citations + clickable offline Proof Packet renderer
 
 Run via:
     PYTHONPATH=src python3 -m harness.mcp_server
@@ -23,6 +25,9 @@ import sys
 from typing import Any, BinaryIO
 
 from .bigacr_engine import collect_page_proofs, run_bigacr_audit
+from .ingest import ingest_folder
+from .proof_packet import render_proof_packet
+from .rulebook import run_rulebook_audit
 from .s1_cli import classify_sqlite_column, score_sqlite_noul
 from .system1 import System1Client
 from .tree_memory import TreeMemory
@@ -189,6 +194,75 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "batch_size": {"type": "integer", "description": "System 1 batch size (default: 8)."},
             },
             "required": ["workspace_dir"],
+        },
+    },
+    {
+        "name": "ingest_messy_folder",
+        "description": (
+            "Universal Messy-Folder Ingester: convert any folder of PDFs (text or scanned with OCR), "
+            "multi-sheet XLSX, CSV/TSV, DOCX, JSON, and TXT/MD files into a clean SQLite ledger "
+            "(ingested_ledger.sqlite), 1-indexed FTS5 document store (documents.sqlite + documents_pages.json), "
+            "and Data Quality X-Ray manifest (ingest_manifest.json)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "input_dir": {
+                    "type": "string",
+                    "description": "Path to messy source folder containing tabular and/or document files.",
+                },
+                "output_dir": {
+                    "type": "string",
+                    "description": "Destination directory for ingested_ledger.sqlite, documents.sqlite, documents_pages.json, and ingest_manifest.json.",
+                },
+                "ocr_scanned_pdfs": {
+                    "type": "boolean",
+                    "description": "Enable automatic pdftoppm + tesseract OCR fallback on scanned PDF pages (default: true).",
+                },
+            },
+            "required": ["input_dir", "output_dir"],
+        },
+    },
+    {
+        "name": "run_rulebook_audit_packet",
+        "description": (
+            "Run a declarative JSON/YAML audit rulebook over any SQLite ledger + indexed document corpus "
+            "(with anti-hallucination citation verification and 3-bucket calibrated System-1 triage), then "
+            "render a clickable offline Proof Packet (proof_packet.html + audit_export.csv + audit_report.json)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "rulebook_path": {
+                    "type": "string",
+                    "description": "Path to declarative audit rulebook (.json, .yaml, or .yml).",
+                },
+                "ledger_db": {
+                    "type": "string",
+                    "description": "Path to SQLite ledger database (e.g. ingested_ledger.sqlite).",
+                },
+                "docs_path": {
+                    "type": "string",
+                    "description": "Optional path to documents.sqlite, documents_pages.json, contract_pages.json, or directory containing them.",
+                },
+                "output_dir": {
+                    "type": "string",
+                    "description": "Destination directory for proof_packet.html, audit_export.csv, and audit_report.json.",
+                },
+                "backend": {
+                    "type": "string",
+                    "description": "System 1 backend: gemini_decision_2|laya|jev|heuristic (default: HARNESS_S1_BACKEND or gemini_decision_2).",
+                },
+                "top_k": {
+                    "type": "integer",
+                    "description": "Number of top flagged exceptions to return inline (default: 15).",
+                },
+                "env_file": {
+                    "type": "string",
+                    "description": "Optional .env file path for GEMINI_API_KEY or backend settings.",
+                },
+            },
+            "required": ["rulebook_path", "ledger_db", "output_dir"],
         },
     },
 ]
@@ -465,6 +539,150 @@ class LocalHarnessMCPServer:
             result["findings"] = findings
         return result
 
+    def _tool_ingest_messy_folder(self, args: dict[str, Any]) -> dict[str, Any]:
+        input_dir = str(args.get("input_dir") or "").strip()
+        output_dir = str(args.get("output_dir") or "").strip()
+        if not input_dir or not output_dir:
+            raise ValueError("'input_dir' and 'output_dir' are required.")
+        ocr_scanned_pdfs = bool(args.get("ocr_scanned_pdfs", True))
+
+        report = ingest_folder(
+            input_dir=input_dir,
+            output_dir=output_dir,
+            ocr_scanned_pdfs=ocr_scanned_pdfs,
+        )
+        s = report.stats
+        tables_summary = [
+            {
+                "table_name": t.table_name,
+                "source_file": t.source_file,
+                "sheet_name": t.sheet_name,
+                "row_count": t.row_count,
+                "column_count": len(t.columns),
+                "columns": [c.name for c in t.columns],
+                "null_rates": t.null_rates,
+                "currency_parse_count": t.currency_parse_count,
+                "date_parse_count": t.date_parse_count,
+                "exact_duplicate_rows": t.exact_duplicate_rows,
+                "near_duplicate_candidates": t.near_duplicate_candidates,
+                "entity_columns": t.entity_columns,
+            }
+            for t in report.tables
+        ]
+        vendor_alias_clusters = [c.to_dict() for c in report.entity_clusters if c.variant_count > 1]
+        dup_by_table = {
+            t.table_name: {
+                "exact_duplicate_rows": t.exact_duplicate_rows,
+                "near_duplicate_candidates": t.near_duplicate_candidates,
+            }
+            for t in report.tables
+            if t.exact_duplicate_rows or t.near_duplicate_candidates
+        }
+
+        return {
+            "ok": True,
+            "input_dir": report.input_dir,
+            "output_dir": report.output_dir,
+            "ledger_db_path": report.ledger_db_path,
+            "documents_db_path": report.documents_db_path,
+            "documents_pages_path": report.documents_pages_path,
+            "manifest_path": report.manifest_path,
+            "tables": tables_summary,
+            "row_counts": {t.table_name: t.row_count for t in report.tables},
+            "total_rows": s["total_rows"],
+            "vendor_alias_clusters": vendor_alias_clusters,
+            "entity_cluster_count": s["entity_cluster_count"],
+            "multi_variant_cluster_count": s["multi_variant_cluster_count"],
+            "duplicate_candidates": {
+                "exact_duplicate_rows": s["total_exact_duplicate_rows"],
+                "near_duplicate_candidates": s["total_near_duplicate_candidates"],
+                "by_table": dup_by_table,
+            },
+            "ocr_pages": s["ocr_pages"],
+            "indexed_doc_count": s["document_count"],
+            "total_pages": s["total_pages"],
+            "documents": [d.to_dict() for d in report.documents],
+            "warnings": report.warnings[:50],
+            "warning_count": len(report.warnings),
+            "stats": s,
+        }
+
+    def _tool_run_rulebook_audit_packet(self, args: dict[str, Any]) -> dict[str, Any]:
+        rulebook_path = str(args.get("rulebook_path") or "").strip()
+        ledger_db = str(args.get("ledger_db") or "").strip()
+        output_dir = str(args.get("output_dir") or "").strip()
+        if not rulebook_path or not ledger_db or not output_dir:
+            raise ValueError("'rulebook_path', 'ledger_db', and 'output_dir' are required.")
+        docs_path = args.get("docs_path")
+        if isinstance(docs_path, str) and not docs_path.strip():
+            docs_path = None
+        backend = str(args.get("backend") or os.environ.get("HARNESS_S1_BACKEND") or "gemini_decision_2")
+        top_k = max(1, min(200, int(args.get("top_k") or 15)))
+        env_file = args.get("env_file")
+        if isinstance(env_file, str) and not env_file.strip():
+            env_file = None
+
+        report = run_rulebook_audit(
+            rulebook_path=rulebook_path,
+            ledger_db=ledger_db,
+            docs_path=docs_path,
+            s1_backend=backend,
+            env_file=env_file,
+        )
+        outputs = render_proof_packet(report, output_dir)
+
+        verified_rules = sum(1 for r in report.rule_summaries if r.citation_verified)
+        citation_summary = {
+            "total_rules": len(report.rule_summaries),
+            "verified_rules": verified_rules,
+            "unverified_rules": report.unverified_citations_count,
+            "by_rule": [
+                {
+                    "rule_id": r.rule_id,
+                    "citation_verified": r.citation_verified,
+                    "citation_status": r.citation_status,
+                    "citation_warning": r.citation_warning,
+                }
+                for r in report.rule_summaries
+            ],
+        }
+
+        return {
+            "ok": True,
+            "audit_id": report.audit_id,
+            "rulebook_id": report.rulebook_id,
+            "domain": report.domain,
+            "title": report.title,
+            "s1_backend": report.s1_backend,
+            "runtime_ms": round(report.runtime_ms, 2),
+            "receipt_sha256": report.receipt_sha256,
+            "records_scanned": report.records_scanned,
+            "total_high_confidence_exposure_usd": round(report.total_high_confidence_exposure_usd, 2),
+            "total_needs_review_exposure_usd": round(report.total_needs_review_exposure_usd, 2),
+            "total_flagged_exposure_usd": round(report.total_flagged_exposure_usd, 2),
+            "triage_counts": {
+                "HIGH_CONFIDENCE": report.high_confidence_count,
+                "NEEDS_REVIEW": report.needs_review_count,
+                "CLEAN": report.clean_count,
+            },
+            "high_confidence_count": report.high_confidence_count,
+            "needs_review_count": report.needs_review_count,
+            "clean_count": report.clean_count,
+            "unverified_citations_count": report.unverified_citations_count,
+            "citation_summary": citation_summary,
+            "s1_calls": report.s1_calls,
+            "s1_items_scored": report.s1_items_scored,
+            "s1_input_tokens": report.s1_input_tokens,
+            "s1_estimated_cost_usd": round(report.s1_estimated_cost_usd, 6),
+            "total_findings": len(report.findings),
+            "top_findings": [f.to_dict() for f in report.findings[:top_k]],
+            "rule_summaries": [r.to_dict() for r in report.rule_summaries],
+            "outputs": outputs,
+            "proof_packet_html": outputs["html"],
+            "audit_export_csv": outputs["csv"],
+            "audit_report_json": outputs["json"],
+        }
+
     # ------------------------------------------------------------------
     # JSON-RPC 2.0 Dispatcher
     # ------------------------------------------------------------------
@@ -476,6 +694,8 @@ class LocalHarnessMCPServer:
             "contract_search": self._tool_contract_search,
             "contract_read_page": self._tool_contract_read_page,
             "bigacr_audit_workspace": self._tool_bigacr_audit_workspace,
+            "ingest_messy_folder": self._tool_ingest_messy_folder,
+            "run_rulebook_audit_packet": self._tool_run_rulebook_audit_packet,
         }
         handler = dispatch.get(name)
         if handler is None:
