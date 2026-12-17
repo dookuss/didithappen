@@ -21,6 +21,8 @@ import sqlite3
 import time
 from typing import Any
 
+from ._util import atomic_write_text, open_readonly_sqlite
+from .rulebook import _estimate_s1_cost_usd
 from .system1 import LayaBackend, System1Client
 from .tree_memory import TreeMemory
 
@@ -419,26 +421,37 @@ def audit_pay_apps(conn: sqlite3.Connection, pages: dict[str, int]) -> list[dict
                 }
             )
 
-        g703 = json.loads(r["g703_schedule_json"])
-        g703_this_sum = round(sum(float(item.get("completed_this_period", 0.0)) for item in g703), 2)
-        g703_diff = round(work_this - g703_this_sum, 2)
-        if g703_diff > 0.10:
-            cited = sorted({pages["sov_gc_separate"], pages["progress_payments"]})
-            findings.append(
-                {
-                    "record_table": "pay_apps",
-                    "record_id": pa_id,
-                    "trap_type": "pay_app_math",
-                    "overcharge_usd": g703_diff,
-                    "cited_pdf_pages": cited,
-                    "explanation": (
-                        f"{pa_id} G702 work_completed_this_period (${work_this:,.2f}) exceeds the sum of "
-                        f"the itemized G703 Schedule of Values breakdown (${g703_this_sum:,.2f}) by "
-                        f"${g703_diff:,.2f}, violating UGSC §10.1 (p.{pages['sov_gc_separate']}) and "
-                        f"§10.2 (p.{pages['progress_payments']})."
-                    ),
-                }
+        raw_g703 = r.get("g703_schedule_json")
+        if raw_g703:
+            try:
+                g703 = json.loads(raw_g703) if isinstance(raw_g703, str) else raw_g703
+            except Exception as exc:
+                raise ValueError(f"{pa_id}: malformed g703_schedule_json: {exc}") from exc
+            if not isinstance(g703, list) or not all(isinstance(item, dict) for item in g703):
+                raise ValueError(
+                    f"{pa_id}: expected g703_schedule_json to be a JSON list of objects, got {type(g703).__name__}"
+                )
+            g703_this_sum = round(
+                sum(float(item.get("completed_this_period") or 0.0) for item in g703), 2
             )
+            g703_diff = round(work_this - g703_this_sum, 2)
+            if g703_diff > 0.10:
+                cited = sorted({pages["sov_gc_separate"], pages["progress_payments"]})
+                findings.append(
+                    {
+                        "record_table": "pay_apps",
+                        "record_id": pa_id,
+                        "trap_type": "pay_app_math",
+                        "overcharge_usd": g703_diff,
+                        "cited_pdf_pages": cited,
+                        "explanation": (
+                            f"{pa_id} G702 work_completed_this_period (${work_this:,.2f}) exceeds the sum of "
+                            f"the itemized G703 Schedule of Values breakdown (${g703_this_sum:,.2f}) by "
+                            f"${g703_diff:,.2f}, violating UGSC §10.1 (p.{pages['sov_gc_separate']}) and "
+                            f"§10.2 (p.{pages['progress_payments']})."
+                        ),
+                    }
+                )
 
     return findings
 
@@ -459,26 +472,36 @@ def audit_duplicate_invoices(conn: sqlite3.Connection, pages: dict[str, int]) ->
                 (inv_no,),
             )
         ]
-        orig = rows[0]
-        for dup in rows[1:]:
-            if dup["vendor_name"] == orig["vendor_name"] and abs(float(dup["amount_usd"]) - float(orig["amount_usd"])) < 0.01:
-                flagged_tx_ids.add(dup["tx_id"])
-                findings.append(
-                    {
-                        "record_table": "transactions",
-                        "record_id": dup["tx_id"],
-                        "trap_type": "duplicate_invoice",
-                        "overcharge_usd": round(float(dup["amount_usd"]), 2),
-                        "cited_pdf_pages": cited,
-                        "explanation": (
-                            f"Exact duplicate invoice {dup['invoice_no']} from {dup['vendor_name']} for "
-                            f"${float(dup['amount_usd']):,.2f} re-billed in PA-{dup['pay_app_no']:02d} "
-                            f"(originally billed in {orig['tx_id']} / PA-{orig['pay_app_no']:02d} on "
-                            f"{orig['invoice_date']}), violating UGSC §1.6 (p.{pages['app_for_payment_def']}) "
-                            f"and §10.2 (p.{pages['progress_payments']})."
-                        ),
-                    }
-                )
+        anchors_exact: list[dict[str, Any]] = []
+        for cand in rows:
+            matched_orig: dict[str, Any] | None = None
+            for orig in anchors_exact:
+                if (
+                    cand["vendor_name"] == orig["vendor_name"]
+                    and abs(float(cand["amount_usd"]) - float(orig["amount_usd"])) < 0.01
+                ):
+                    matched_orig = orig
+                    break
+            if matched_orig is None:
+                anchors_exact.append(cand)
+                continue
+            flagged_tx_ids.add(cand["tx_id"])
+            findings.append(
+                {
+                    "record_table": "transactions",
+                    "record_id": cand["tx_id"],
+                    "trap_type": "duplicate_invoice",
+                    "overcharge_usd": round(float(cand["amount_usd"]), 2),
+                    "cited_pdf_pages": cited,
+                    "explanation": (
+                        f"Exact duplicate invoice {cand['invoice_no']} from {cand['vendor_name']} for "
+                        f"${float(cand['amount_usd']):,.2f} re-billed in PA-{cand['pay_app_no']:02d} "
+                        f"(originally billed in {matched_orig['tx_id']} / PA-{matched_orig['pay_app_no']:02d} on "
+                        f"{matched_orig['invoice_date']}), violating UGSC §1.6 (p.{pages['app_for_payment_def']}) "
+                        f"and §10.2 (p.{pages['progress_payments']})."
+                    ),
+                }
+            )
 
     near_groups = conn.execute(
         """
@@ -500,40 +523,54 @@ def audit_duplicate_invoices(conn: sqlite3.Connection, pages: dict[str, int]) ->
                 (grp["vendor_name"], grp["amount_usd"], grp["description"]),
             )
         ]
-        orig = rows[0]
-        orig_dt = _parse_date(orig["invoice_date"])
-        orig_norm_inv = re.sub(r"[^A-Z0-9]", "", orig["invoice_no"].upper())
-        for dup in rows[1:]:
-            if dup["tx_id"] in flagged_tx_ids:
+        anchors_near: list[tuple[dict[str, Any], date | None, str]] = []
+        for cand in rows:
+            cand_dt = _parse_date(cand["invoice_date"])
+            cand_norm_inv = re.sub(r"[^A-Z0-9]", "", str(cand.get("invoice_no") or "").upper())
+            if cand["tx_id"] in flagged_tx_ids:
                 continue
-            dup_dt = _parse_date(dup["invoice_date"])
-            dup_norm_inv = re.sub(r"[^A-Z0-9]", "", dup["invoice_no"].upper())
-            days_apart = abs((dup_dt - orig_dt).days) if (orig_dt and dup_dt) else 999
-            inv_prefix_match = (
-                orig_norm_inv in dup_norm_inv
-                or dup_norm_inv in orig_norm_inv
-                or orig_norm_inv[:11] == dup_norm_inv[:11]
-            )
-            if inv_prefix_match or days_apart <= 90:
-                flagged_tx_ids.add(dup["tx_id"])
-                kind = "mutated invoice suffix" if inv_prefix_match else f"renumbered resubmission ({days_apart} days later)"
-                findings.append(
-                    {
-                        "record_table": "transactions",
-                        "record_id": dup["tx_id"],
-                        "trap_type": "duplicate_invoice",
-                        "overcharge_usd": round(float(dup["amount_usd"]), 2),
-                        "cited_pdf_pages": cited,
-                        "explanation": (
-                            f"Near-duplicate billing ({kind}): {dup['tx_id']} ({dup['invoice_no']}, "
-                            f"PA-{dup['pay_app_no']:02d}) bills identical vendor {dup['vendor_name']}, "
-                            f"exact amount ${float(dup['amount_usd']):,.2f}, and identical scope as "
-                            f"{orig['tx_id']} ({orig['invoice_no']}, PA-{orig['pay_app_no']:02d}), "
-                            f"violating UGSC §1.6 (p.{pages['app_for_payment_def']}) and §10.2 "
-                            f"(p.{pages['progress_payments']})."
-                        ),
-                    }
+            matched_pair: tuple[dict[str, Any], str] | None = None
+            for orig, orig_dt, orig_norm_inv in anchors_near:
+                days_apart = abs((cand_dt - orig_dt).days) if (orig_dt and cand_dt) else 999
+                inv_prefix_match = bool(
+                    orig_norm_inv
+                    and cand_norm_inv
+                    and (
+                        orig_norm_inv in cand_norm_inv
+                        or cand_norm_inv in orig_norm_inv
+                        or (len(orig_norm_inv) >= 6 and len(cand_norm_inv) >= 6 and orig_norm_inv[:11] == cand_norm_inv[:11])
+                    )
                 )
+                if inv_prefix_match or days_apart <= 90:
+                    kind = (
+                        "mutated invoice suffix"
+                        if inv_prefix_match
+                        else f"renumbered resubmission ({days_apart} days later)"
+                    )
+                    matched_pair = (orig, kind)
+                    break
+            if matched_pair is None:
+                anchors_near.append((cand, cand_dt, cand_norm_inv))
+                continue
+            orig, kind = matched_pair
+            flagged_tx_ids.add(cand["tx_id"])
+            findings.append(
+                {
+                    "record_table": "transactions",
+                    "record_id": cand["tx_id"],
+                    "trap_type": "duplicate_invoice",
+                    "overcharge_usd": round(float(cand["amount_usd"]), 2),
+                    "cited_pdf_pages": cited,
+                    "explanation": (
+                        f"Near-duplicate billing ({kind}): {cand['tx_id']} ({cand['invoice_no']}, "
+                        f"PA-{cand['pay_app_no']:02d}) bills identical vendor {cand['vendor_name']}, "
+                        f"exact amount ${float(cand['amount_usd']):,.2f}, and identical scope as "
+                        f"{orig['tx_id']} ({orig['invoice_no']}, PA-{orig['pay_app_no']:02d}), "
+                        f"violating UGSC §1.6 (p.{pages['app_for_payment_def']}) and §10.2 "
+                        f"(p.{pages['progress_payments']})."
+                    ),
+                }
+            )
 
     return findings
 
@@ -709,12 +746,12 @@ def collect_page_proofs(
 def run_bigacr_audit(
     workspace_dir: str | Path,
     out_path: str | Path | None = None,
-    laya_url: str = "http://127.0.0.1:8797",
+    laya_url: str | None = None,
     laya_model: str = "english",
     s1_backend: str = "laya",
     batch_size: int = 8,
 ) -> dict[str, Any]:
-    """Run the BigACR Hybrid Mode forensic audit engine over a workspace."""
+    """Run the ProofLedger / BigACR Hybrid Mode forensic construction GMP audit engine over a workspace."""
     t_start = time.perf_counter()
     ws = Path(workspace_dir).resolve()
     contract_path = ws / "contract_pages.json"
@@ -724,13 +761,15 @@ def run_bigacr_audit(
             f"Workspace missing contract_pages.json or audit_ledger.sqlite in {ws}"
         )
 
-    if s1_backend.strip().lower() == "laya":
+    bname = (s1_backend or "laya").strip().lower()
+    if bname == "laya":
         s1 = System1Client(
             backend=LayaBackend(base_url=laya_url, model=laya_model, timeout_s=60.0),
             default_batch_size=batch_size,
         )
     else:
-        s1 = System1Client(backend=s1_backend, base_url=laya_url, default_batch_size=batch_size)
+        # B-C1: Never forward a Laya loopback URL to non-Laya backends (e.g. gemini_decision_2).
+        s1 = System1Client(backend=bname, base_url=None, default_batch_size=batch_size)
 
     laya_health_before = s1.health()
 
@@ -738,8 +777,7 @@ def run_bigacr_audit(
     pages, tree_meta = discover_contract_citations(contract_path)
     tree_ms = (time.perf_counter() - t_tm) * 1000.0
 
-    conn = sqlite3.connect(f"file:{sqlite_path}?mode=ro", uri=True)
-    conn.row_factory = sqlite3.Row
+    conn = open_readonly_sqlite(sqlite_path)
     try:
         co_findings = audit_change_orders(conn, pages)
         pa_findings = audit_pay_apps(conn, pages)
@@ -761,10 +799,12 @@ def run_bigacr_audit(
         entry["count"] += 1
         entry["total_overcharge_usd"] = round(entry["total_overcharge_usd"] + float(f["overcharge_usd"]), 2)
 
+    runtime_cost_usd = _estimate_s1_cost_usd(s1.backend.name, s1.stats.input_tokens)
+
     payload: dict[str, Any] = {
         "arm": "arm4_bigacr_hybrid_production",
         "workspace": str(ws),
-        "runtime_cost_usd": 0.0,
+        "runtime_cost_usd": runtime_cost_usd,
         "findings": all_findings,
         "telemetry": {
             "wall_clock_seconds": round(wall_s, 3),
@@ -781,8 +821,13 @@ def run_bigacr_audit(
     }
 
     if out_path is not None:
-        out_p = Path(out_path)
-        out_p.parent.mkdir(parents=True, exist_ok=True)
-        out_p.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        atomic_write_text(
+            out_path,
+            json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
+        )
 
     return payload
+
+
+# ProofLedger clean domain alias (preserving run_bigacr_audit for backward compatibility)
+run_construction_gmp_audit = run_bigacr_audit

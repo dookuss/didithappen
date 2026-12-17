@@ -18,7 +18,11 @@ import os
 import re
 import time
 from typing import Any, Callable, Sequence
-import urllib.parse
+
+from ._util import DEFAULT_MAX_HTTP_BYTES, validate_url
+
+
+DEFAULT_MAX_LLM_RESPONSE_BYTES: int = DEFAULT_MAX_HTTP_BYTES  # 16 MiB bounded response read
 
 
 # ---------------------------------------------------------------------------
@@ -86,7 +90,81 @@ class LLMStats:
 
 _RE_XML_TOOL_CALL = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.DOTALL | re.IGNORECASE)
 _RE_FENCED_JSON = re.compile(r"```(?:json|tool_call|tool)\s*(.*?)\s*```", re.DOTALL | re.IGNORECASE)
-_RE_FENCED_BASH = re.compile(r"```(?:bash|sh|shell)(?:[ \t]*\r?\n|\s+)(.*?)\s*```", re.DOTALL | re.IGNORECASE)
+# Line-anchored bash fences: the opening fence must start a line and be followed by a newline, and the
+# closing fence must be a line consisting only of ``` (optionally indented). Backticks INSIDE a command
+# (heredocs containing markdown, `cmd` substitutions, inline ```...``` mid-line) no longer terminate the
+# block early.
+_RE_FENCED_BASH = re.compile(
+    r"(?m)^[ \t]{0,3}```(?:bash|sh|shell)[ \t]*\r?\n(.*?)^[ \t]{0,3}```[ \t]*\r?$",
+    re.DOTALL | re.IGNORECASE,
+)
+_RE_ANY_FENCE_BLOCK = re.compile(r"(?ms)^[ \t]{0,3}```[^\n]*\n.*?^[ \t]{0,3}```[ \t]*\r?$")
+_RE_FENCE_OPEN_BASH = re.compile(r"^[ \t]{0,3}```(?:bash|sh|shell)[ \t]*\r?$", re.IGNORECASE)
+_RE_FENCE_OPEN_INFO = re.compile(r"^[ \t]{0,3}```[ \t]*[A-Za-z0-9_+.#-]+[^`]*\r?$")
+_RE_FENCE_CLOSE = re.compile(r"^[ \t]{0,3}```[ \t]*\r?$")
+
+
+@dataclass(frozen=True)
+class FenceMatch:
+    """`re.Match`-like result for a bash fence found by `find_bash_fences`."""
+
+    _start: int
+    _end: int
+    command: str
+
+    def start(self) -> int:
+        return self._start
+
+    def end(self) -> int:
+        return self._end
+
+    def group(self, idx: int = 0) -> str:
+        return self.command
+
+
+def find_bash_fences(text: str) -> list[FenceMatch]:
+    """Find line-anchored ```bash/sh/shell fences, honoring nested info-string fences.
+
+    A heredoc inside the bash block may itself contain markdown such as ```python ... ``` (e.g.
+    writing a README). Inner fences that open with an info string increase nesting depth, and a
+    bare ``` closes the innermost open fence, so the bash block only ends at its own closing fence.
+    """
+    src = text or ""
+    results: list[FenceMatch] = []
+    lines = src.splitlines(keepends=True)
+    offsets: list[int] = []
+    pos = 0
+    for ln in lines:
+        offsets.append(pos)
+        pos += len(ln)
+    i = 0
+    n = len(lines)
+    while i < n:
+        if not _RE_FENCE_OPEN_BASH.match(lines[i].rstrip("\n")):
+            i += 1
+            continue
+        start_off = offsets[i]
+        body_start = i + 1
+        depth = 1
+        j = body_start
+        close_idx = -1
+        while j < n:
+            raw = lines[j].rstrip("\n")
+            if _RE_FENCE_CLOSE.match(raw):
+                depth -= 1
+                if depth == 0:
+                    close_idx = j
+                    break
+            elif _RE_FENCE_OPEN_INFO.match(raw):
+                depth += 1
+            j += 1
+        if close_idx == -1:
+            break  # unterminated fence: not an executable block
+        body = "".join(lines[body_start:close_idx])
+        end_off = offsets[close_idx] + len(lines[close_idx].rstrip("\r\n"))
+        results.append(FenceMatch(start_off, end_off, body))
+        i = close_idx + 1
+    return results
 
 
 def _safe_json_loads(raw: str) -> Any | None:
@@ -171,15 +249,23 @@ def parse_fallback_tool_calls(
     allowed_set = set(allowed_tools) if allowed_tools is not None else None
     calls: list[ToolCall] = []
 
-    def _extract_bash_fences() -> list[ToolCall]:
+    def _final_answer_outside_fences() -> bool:
+        # Legacy (non text-bash) mode only: a FINAL_ANSWER marker in PROSE means the model is done.
+        # A FINAL_ANSWER string inside a command (e.g. `grep FINAL_ANSWER log.txt`) never counts.
+        if "FINAL_ANSWER" not in text:
+            return False
+        return "FINAL_ANSWER" in _RE_ANY_FENCE_BLOCK.sub("", text)
+
+    def _extract_bash_fences(suppress_on_final_answer: bool) -> list[ToolCall]:
         if not (
             allow_bash_fence_fallback
             and (allowed_set is None or "bash" in allowed_set)
-            and "FINAL_ANSWER" not in text
         ):
             return []
+        if suppress_on_final_answer and _final_answer_outside_fences():
+            return []
         found: list[ToolCall] = []
-        for idx, match in enumerate(_RE_FENCED_BASH.finditer(text), start=1):
+        for idx, match in enumerate(find_bash_fences(text), start=1):
             cmd = match.group(1).strip()
             if cmd:
                 found.append(
@@ -195,7 +281,9 @@ def parse_fallback_tool_calls(
         return found
 
     if prefer_bash_fence:
-        bash_calls = _extract_bash_fences()
+        # Text-based bash protocol: a bash fence is the action. Never suppress it because the
+        # command (or its prose) mentions FINAL_ANSWER.
+        bash_calls = _extract_bash_fences(suppress_on_final_answer=False)
         if bash_calls:
             return bash_calls
 
@@ -253,8 +341,8 @@ def parse_fallback_tool_calls(
         if calls:
             return calls
 
-    # 4. Fenced bash fallback (only when `bash` is allowed and no final answer marker)
-    return _extract_bash_fences()
+    # 4. Fenced bash fallback (only when `bash` is allowed and no prose final answer marker)
+    return _extract_bash_fences(suppress_on_final_answer=True)
 
 
 # ---------------------------------------------------------------------------
@@ -299,8 +387,11 @@ def _post_chat_completions(
     payload: dict[str, Any],
     headers: dict[str, str],
     timeout_s: float,
+    max_response_bytes: int = DEFAULT_MAX_LLM_RESPONSE_BYTES,
 ) -> dict[str, Any]:
-    parsed = urllib.parse.urlsplit(url)
+    # Scheme/host validation: https anywhere, cleartext http ONLY to loopback (prevents leaking the
+    # bearer API key over plaintext to a LAN/remote host and SSRF to arbitrary schemes).
+    parsed = validate_url(url)
     host = parsed.hostname or "127.0.0.1"
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
     path = parsed.path or "/v1/chat/completions"
@@ -320,7 +411,12 @@ def _post_chat_completions(
     try:
         conn.request("POST", path, body=body, headers=req_headers)
         resp = conn.getresponse()
-        raw = resp.read().decode("utf-8", errors="replace")
+        raw_bytes = resp.read(int(max_response_bytes) + 1)
+        if len(raw_bytes) > int(max_response_bytes):
+            raise RuntimeError(
+                f"LLM response from {host} exceeded {int(max_response_bytes)} byte limit"
+            )
+        raw = raw_bytes.decode("utf-8", errors="replace")
         if resp.status >= 400:
             raise RuntimeError(f"LLM HTTP {resp.status} from {url}: {raw[:500]}")
         return json.loads(raw)
@@ -357,6 +453,7 @@ class OpenAICompatibleClient:
         max_retries: int = 2,
         retry_backoff_s: float = 2.0,
         transport: Callable[[str, dict[str, Any], dict[str, str], float], dict[str, Any]] | None = None,
+        max_response_bytes: int = DEFAULT_MAX_LLM_RESPONSE_BYTES,
     ) -> None:
         self.model = model
         self.base_url = (
@@ -365,6 +462,10 @@ class OpenAICompatibleClient:
             or os.environ.get("OPENAI_BASE_URL")
             or "http://127.0.0.1:11434/v1"
         ).rstrip("/")
+        self.max_response_bytes = max(1024, int(max_response_bytes))
+        if transport is None:
+            # Fail fast on an unsafe endpoint (cleartext non-loopback http / unsupported scheme)
+            validate_url(self.base_url)
         self.api_key = (
             api_key
             if api_key is not None
@@ -376,10 +477,17 @@ class OpenAICompatibleClient:
         self.allow_bash_fence_fallback = allow_bash_fence_fallback
         self.max_retries = max(0, int(max_retries))
         self.retry_backoff_s = max(0.0, float(retry_backoff_s))
-        self._transport = transport or _post_chat_completions
+        self._transport = transport or self._default_transport
 
         self.stats = LLMStats()
         self._last_prompt_str: str | None = None
+
+    def _default_transport(
+        self, url: str, payload: dict[str, Any], headers: dict[str, str], timeout_s: float
+    ) -> dict[str, Any]:
+        return _post_chat_completions(
+            url, payload, headers, timeout_s, max_response_bytes=self.max_response_bytes
+        )
 
     def reset_tracking(self) -> None:
         self.stats = LLMStats()

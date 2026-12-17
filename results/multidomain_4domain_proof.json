@@ -1,19 +1,38 @@
 {
-  "benchmark": "4-Domain End-to-End Real-Data Proof Suite",
-  "generated_at_utc": "2026-12-17T04:09:45.006869+00:00",
+  "benchmark": "ProofLedger 4-Domain End-to-End Real-Data Forensic Audit Suite",
+  "generated_at_utc": "2026-12-17T18:32:59.272595+00:00",
   "laya_service_status": "inactive",
-  "s1_backend_live_domains": "gemini_decision_2",
-  "total_wall_clock_seconds": 28.578,
+  "s1_backend": "gemini_decision_2",
+  "total_wall_clock_seconds": 31.039,
   "totals": {
     "domains_run": 4,
     "all_html_js_valid": true,
-    "total_records_scanned": 194921,
-    "total_gemini_d2_items_scored": 111,
-    "total_gemini_d2_input_tokens": 23687,
-    "total_gemini_d2_cost_usd": 0.002368,
-    "total_all_s1_items_scored": 288,
-    "total_all_s1_input_tokens": 32169,
-    "total_all_s1_cost_usd": 0.002368
+    "total_failed_rules": 0,
+    "total_unique_records": 114463,
+    "total_rule_evaluations": 247623,
+    "high_confidence_tp": 121,
+    "high_confidence_fp": 37,
+    "high_confidence_fn": 0,
+    "total_truth_traps": 121,
+    "high_confidence_precision": 0.7658,
+    "high_confidence_recall": 1.0,
+    "high_confidence_f1": 0.8674,
+    "total_truth_exposure_usd": 7399939.03,
+    "high_confidence_recovered_usd": 7399939.03,
+    "high_confidence_recovery_pct": 100.0,
+    "high_confidence_over_reported_usd": 2652903.87,
+    "findings_verified": 172,
+    "findings_total": 172,
+    "findings_verified_pct": 100.0,
+    "total_all_s1_items_scored": 371,
+    "total_all_s1_input_tokens": 83634,
+    "total_all_s1_cost_usd": 0.008363,
+    "domain_wall_clock_seconds": {
+      "domain_1_cre_lease_cam": 5.99,
+      "domain_2_vendor_procurement": 16.688,
+      "domain_3_nightmare_folder": 2.644,
+      "domain_4_construction_gmp": 5.665
+    }
   },
   "domains": {
     "domain_1_cre_lease_cam": {
@@ -32,15 +51,16 @@
         "ok": true,
         "returncode": 0,
         "stderr": "",
-        "html_bytes": 88084
+        "html_bytes": 92911
       },
-      "ingest_ms": 6371.98,
+      "ingest_ms": 4057.96,
       "ingest_stats": {
         "total_files_scanned": 4,
         "files_ingested": 4,
         "tabular_files": 3,
         "document_files": 1,
         "skipped_files": 0,
+        "error_files": 0,
         "table_count": 3,
         "total_rows": 20579,
         "document_count": 1,
@@ -52,9 +72,18 @@
         "total_dates_parsed": 40614,
         "total_exact_duplicate_rows": 0,
         "total_near_duplicate_candidates": 8038,
+        "document_pages_mirrored": 159,
+        "document_sections_mirrored": 0,
         "warning_count": 0
       },
-      "total_wall_ms": 8326.1,
+      "unique_records": 20579,
+      "table_counts": {
+        "cam_expenses": 20053,
+        "cam_reconciliation_statements": 18,
+        "cam_vendor_invoices": 508
+      },
+      "rule_evaluations": 20615,
+      "total_wall_ms": 5989.67,
       "grade": {
         "overall": {
           "true_positives": 20,
@@ -67,10 +96,18 @@
           "f1": 0.9756,
           "truth_exposure_usd": 963390.11,
           "recovered_exposure_usd": 963390.11,
+          "strict_matched_exposure_usd": 963390.11,
+          "over_reported_usd": 63444.28,
+          "fp_claimed_usd": 63444.28,
           "dollar_recovery_pct": 100.0,
+          "strict_dollar_recovery_pct": 100.0,
+          "credited_recovery_pct": 100.0,
           "max_tp_dollar_error_usd": 0.0,
+          "truth_citation_hits": 20,
+          "truth_citation_accuracy_pct": 100.0,
+          "truth_citation_precision_pct": 100.0,
           "false_positive_ids": [
-            "LA-01795"
+            "excluded_capex:LA-01795"
           ],
           "false_negative_ids": [],
           "by_category": {
@@ -117,8 +154,16 @@
           "f1": 1.0,
           "truth_exposure_usd": 963390.11,
           "recovered_exposure_usd": 963390.11,
+          "strict_matched_exposure_usd": 963390.11,
+          "over_reported_usd": 0.0,
+          "fp_claimed_usd": 0,
           "dollar_recovery_pct": 100.0,
+          "strict_dollar_recovery_pct": 100.0,
+          "credited_recovery_pct": 100.0,
           "max_tp_dollar_error_usd": 0.0,
+          "truth_citation_hits": 20,
+          "truth_citation_accuracy_pct": 100.0,
+          "truth_citation_precision_pct": 100.0,
           "false_positive_ids": [],
           "false_negative_ids": [],
           "by_category": {
@@ -172,14 +217,17 @@
         },
         "s1_telemetry": {
           "backend": "gemini_decision_2",
-          "calls": 1,
+          "calls": 73,
           "items_scored": 73,
-          "input_tokens": 15178,
-          "estimated_cost_usd": 0.001518
+          "input_tokens": 14740,
+          "estimated_cost_usd": 0.001474
         },
-        "runtime_ms": 1656.63,
+        "failed_rules_count": 0,
+        "runtime_ms": 1635.28,
+        "rule_evaluations": 20615,
         "records_scanned": 20615,
-        "receipt_sha256": "5520dfeb4bcf9e3dd1a28a7af71e921f426270c71cb8fa70c5974bd6aead91bd"
+        "receipt_sha256": "1e72eecf62c616e7260c6687f93ffdd6c159054fb8215b96575a4e93383e9216",
+        "unique_records": 20579
       }
     },
     "domain_2_vendor_procurement": {
@@ -198,15 +246,16 @@
         "ok": true,
         "returncode": 0,
         "stderr": "",
-        "html_bytes": 88263
+        "html_bytes": 92743
       },
-      "ingest_ms": 16891.12,
+      "ingest_ms": 15894.67,
       "ingest_stats": {
         "total_files_scanned": 3,
         "files_ingested": 3,
         "tabular_files": 2,
         "document_files": 1,
         "skipped_files": 0,
+        "error_files": 0,
         "table_count": 2,
         "total_rows": 40710,
         "document_count": 1,
@@ -218,9 +267,26 @@
         "total_dates_parsed": 40570,
         "total_exact_duplicate_rows": 4,
         "total_near_duplicate_candidates": 4745,
+        "document_pages_mirrored": 77,
+        "document_sections_mirrored": 0,
         "warning_count": 0
       },
-      "total_wall_ms": 17727.72,
+      "unique_records": 40710,
+      "table_counts": {
+        "chicago_vendor_payments": 40200,
+        "vendor_ap_invoices": 510
+      },
+      "rule_evaluations": 121110,
+      "row_provenance": {
+        "real_chicago_payment_rows": 40149,
+        "synthetic_payment_rows": 51,
+        "real_chicago_ap_rows": 500,
+        "synthetic_ap_rows": 10,
+        "total_real_rows": 40649,
+        "total_synthetic_rows": 61,
+        "evaluation_note": "All 40,149 real Chicago rows in chicago_vendor_payments carry procurement_method='COMPETITIVE_BID' and are excluded by the MICRO_PURCHASE/SOLE_SOURCE/CONSULTING WHERE predicates (which evaluate the 51 synthetic procurement rows); SCAG_DUP_VENDOR_PAYMENTS evaluates all 500 real Chicago vouchers in vendor_ap_invoices plus 10 synthetic AP rows."
+      },
+      "total_wall_ms": 16687.56,
       "grade": {
         "overall": {
           "true_positives": 20,
@@ -233,8 +299,16 @@
           "f1": 1.0,
           "truth_exposure_usd": 2818840.0,
           "recovered_exposure_usd": 2818840.0,
+          "strict_matched_exposure_usd": 2818840.0,
+          "over_reported_usd": 0.0,
+          "fp_claimed_usd": 0,
           "dollar_recovery_pct": 100.0,
+          "strict_dollar_recovery_pct": 100.0,
+          "credited_recovery_pct": 100.0,
           "max_tp_dollar_error_usd": 0.0,
+          "truth_citation_hits": 20,
+          "truth_citation_accuracy_pct": 100.0,
+          "truth_citation_precision_pct": 100.0,
           "false_positive_ids": [],
           "false_negative_ids": [],
           "by_category": {
@@ -275,8 +349,16 @@
           "f1": 1.0,
           "truth_exposure_usd": 2818840.0,
           "recovered_exposure_usd": 2818840.0,
+          "strict_matched_exposure_usd": 2818840.0,
+          "over_reported_usd": 0.0,
+          "fp_claimed_usd": 0,
           "dollar_recovery_pct": 100.0,
+          "strict_dollar_recovery_pct": 100.0,
+          "credited_recovery_pct": 100.0,
           "max_tp_dollar_error_usd": 0.0,
+          "truth_citation_hits": 20,
+          "truth_citation_accuracy_pct": 100.0,
+          "truth_citation_precision_pct": 100.0,
           "false_positive_ids": [],
           "false_negative_ids": [],
           "by_category": {
@@ -324,14 +406,17 @@
         },
         "s1_telemetry": {
           "backend": "gemini_decision_2",
-          "calls": 1,
+          "calls": 20,
           "items_scored": 20,
-          "input_tokens": 3913,
-          "estimated_cost_usd": 0.000391
+          "input_tokens": 4013,
+          "estimated_cost_usd": 0.000401
         },
-        "runtime_ms": 558.26,
+        "failed_rules_count": 0,
+        "runtime_ms": 506.23,
+        "rule_evaluations": 121110,
         "records_scanned": 121110,
-        "receipt_sha256": "f2895210fd4b5e19041290cc740565258585e47c186005f276458213cf99c208"
+        "receipt_sha256": "3c930919a0b62cbceeef84bbb4cd8b6e2a9b92665e08b157e86a512a1f43667b",
+        "unique_records": 40710
       }
     },
     "domain_3_nightmare_folder": {
@@ -350,15 +435,16 @@
         "ok": true,
         "returncode": 0,
         "stderr": "",
-        "html_bytes": 59748
+        "html_bytes": 63437
       },
-      "ingest_ms": 1545.5,
+      "ingest_ms": 1891.18,
       "ingest_stats": {
         "total_files_scanned": 5,
         "files_ingested": 5,
         "tabular_files": 2,
         "document_files": 3,
         "skipped_files": 0,
+        "error_files": 0,
         "table_count": 4,
         "total_rows": 116,
         "document_count": 3,
@@ -370,6 +456,8 @@
         "total_dates_parsed": 89,
         "total_exact_duplicate_rows": 0,
         "total_near_duplicate_candidates": 11,
+        "document_pages_mirrored": 12,
+        "document_sections_mirrored": 5,
         "warning_count": 5
       },
       "mirror_stats": {
@@ -378,7 +466,7 @@
       },
       "nightmare_checks": {
         "ocr_used": true,
-        "ocr_chars": 1059,
+        "ocr_chars": 1058,
         "walsh_cluster_id": "ent_0031",
         "walsh_canonical_name": "WALSH CONSTRUCTION COMPANY II, LLC.",
         "walsh_variants_merged": [
@@ -395,7 +483,15 @@
         "docx_memo_chars": 2946,
         "docx_verbal_dates_extracted": true
       },
-      "total_wall_ms": 2372.04,
+      "unique_records": 116,
+      "table_counts": {
+        "change_orders": 5,
+        "field_disbursements_ragged_bom": 48,
+        "pay_apps": 27,
+        "vendor_invoices": 36
+      },
+      "rule_evaluations": 138,
+      "total_wall_ms": 2643.83,
       "grade": {
         "overall": {
           "true_positives": 7,
@@ -408,8 +504,16 @@
           "f1": 1.0,
           "truth_exposure_usd": 72412.5,
           "recovered_exposure_usd": 72412.5,
+          "strict_matched_exposure_usd": 72412.5,
+          "over_reported_usd": 0.0,
+          "fp_claimed_usd": 0,
           "dollar_recovery_pct": 100.0,
+          "strict_dollar_recovery_pct": 100.0,
+          "credited_recovery_pct": 100.0,
           "max_tp_dollar_error_usd": 0.0,
+          "truth_citation_hits": 7,
+          "truth_citation_accuracy_pct": 100.0,
+          "truth_citation_precision_pct": 100.0,
           "false_positive_ids": [],
           "false_negative_ids": [],
           "by_category": {
@@ -462,8 +566,16 @@
           "f1": 1.0,
           "truth_exposure_usd": 72412.5,
           "recovered_exposure_usd": 72412.5,
+          "strict_matched_exposure_usd": 72412.5,
+          "over_reported_usd": 0.0,
+          "fp_claimed_usd": 0,
           "dollar_recovery_pct": 100.0,
+          "strict_dollar_recovery_pct": 100.0,
+          "credited_recovery_pct": 100.0,
           "max_tp_dollar_error_usd": 0.0,
+          "truth_citation_hits": 7,
+          "truth_citation_accuracy_pct": 100.0,
+          "truth_citation_precision_pct": 100.0,
           "false_positive_ids": [],
           "false_negative_ids": [],
           "by_category": {
@@ -523,19 +635,25 @@
         },
         "s1_telemetry": {
           "backend": "gemini_decision_2",
-          "calls": 4,
+          "calls": 18,
           "items_scored": 18,
-          "input_tokens": 4596,
-          "estimated_cost_usd": 0.000459
+          "input_tokens": 4585,
+          "estimated_cost_usd": 0.000458
         },
-        "runtime_ms": 772.82,
+        "failed_rules_count": 0,
+        "runtime_ms": 718.14,
+        "rule_evaluations": 138,
         "records_scanned": 138,
-        "receipt_sha256": "7a9653452f7cf7508a3a26c650f35b4911a4c101e7318f5c9d954d48a074804c"
+        "receipt_sha256": "97560390d6ce8fe8d0d71c5f09b1861bb331c5221346eaa8dd60e17bb9677f1c",
+        "unique_records": 116
       }
     },
-    "domain_4_bigacr_texas_tech": {
-      "domain_id": "domain_4_bigacr_texas_tech",
-      "title": "BigACR Texas Tech 51K Corpus (110p UGSC + 53,058 Ledger Rows, Blind 74/74 Audit)",
+    "domain_4_construction_gmp": {
+      "domain_id": "domain_4_construction_gmp",
+      "legacy_domain_id": "domain_4_bigacr_texas_tech",
+      "title": "Construction GMP Audit \u2014 Texas Tech UGSC (110p) + 53,058 Project Ledger Rows (LIVE Rulebook)",
+      "rulebook_path": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/benchmarks/multidomain/rulebooks/construction_gmp_rulebook.json",
+      "truth_path": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/data/ground_truth/bigacr_truth.json",
       "proof_packet_paths": {
         "html": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/results/proof_packets/bigacr_texas_tech/proof_packet.html",
         "csv": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/results/proof_packets/bigacr_texas_tech/audit_export.csv",
@@ -545,50 +663,278 @@
         "ok": true,
         "returncode": 0,
         "stderr": "",
-        "html_bytes": 234790
+        "html_bytes": 355774
       },
-      "render_ms": 100.92,
-      "audit_wall_ms": 2831.0,
+      "unique_records": 53058,
+      "table_counts": {
+        "change_orders": 500,
+        "daily_site_logs": 1500,
+        "pay_apps": 36,
+        "transactions": 51022
+      },
+      "rule_evaluations": 105760,
+      "pay_apps_findings_count": 12,
+      "pay_apps_empty_raw_records": 0,
+      "total_wall_ms": 5665.26,
+      "audit_wall_ms": 5600.27,
       "grade": {
         "overall": {
           "true_positives": 74,
-          "false_positives": 0,
+          "false_positives": 50,
           "false_negatives": 0,
           "truth_count": 74,
-          "predicted_count": 74,
-          "precision": 1.0,
+          "predicted_count": 124,
+          "precision": 0.5968,
           "recall": 1.0,
-          "f1": 1.0,
-          "truth_exposure_usd": 3556408.42,
-          "recovered_exposure_usd": 3556408.42,
-          "dollar_recovery_pct": 100.0
+          "f1": 0.7475,
+          "truth_exposure_usd": 3545296.42,
+          "recovered_exposure_usd": 3545296.42,
+          "strict_matched_exposure_usd": 3545296.42,
+          "over_reported_usd": 3426936.01,
+          "fp_claimed_usd": 3426936.01,
+          "total_usd_error": 3426936.01,
+          "dollar_recovery_pct": 100.0,
+          "strict_dollar_recovery_pct": 100.0,
+          "credited_recovery_pct": 100.0,
+          "truth_citation_hits": 74,
+          "truth_citation_accuracy_pct": 100.0,
+          "truth_citation_precision_pct": 100.0,
+          "truth_citation_exact_subset_pct": 100.0
+        },
+        "high_confidence_only": {
+          "true_positives": 74,
+          "false_positives": 37,
+          "false_negatives": 0,
+          "truth_count": 74,
+          "predicted_count": 111,
+          "precision": 0.6667,
+          "recall": 1.0,
+          "f1": 0.8,
+          "truth_exposure_usd": 3545296.42,
+          "recovered_exposure_usd": 3545296.42,
+          "strict_matched_exposure_usd": 3545296.42,
+          "over_reported_usd": 2652903.87,
+          "fp_claimed_usd": 2652903.87,
+          "total_usd_error": 2652903.87,
+          "dollar_recovery_pct": 100.0,
+          "strict_dollar_recovery_pct": 100.0,
+          "credited_recovery_pct": 100.0,
+          "truth_citation_hits": 74,
+          "truth_citation_accuracy_pct": 100.0,
+          "truth_citation_precision_pct": 100.0,
+          "truth_citation_exact_subset_pct": 100.0
+        },
+        "gmp_grader_hc_full": {
+          "benchmark": "BigACR Construction Audit Benchmark",
+          "counts": {
+            "total_truth": 74,
+            "total_pred": 111,
+            "duplicate_preds_ignored": 0,
+            "missing_trap_type_count": 0,
+            "tp": 74,
+            "fp": 37,
+            "fn": 0,
+            "total_clean_records": 51484
+          },
+          "metrics": {
+            "dollar_recovery_pct": 100.0,
+            "credited_recovery_pct": 100.0,
+            "exact_matched_overcharge_usd": 3545296.42,
+            "total_planted_overcharge_usd": 3545296.42,
+            "total_usd_error": 2652903.87,
+            "matched_usd_error": 0.0,
+            "over_reported_usd": 2652903.87,
+            "missed_usd_error": 0.0,
+            "fp_claimed_usd": 2652903.87,
+            "precision": 0.6667,
+            "recall": 1.0,
+            "f1": 0.8,
+            "false_positive_rate": 0.000719,
+            "false_discovery_rate": 0.3333,
+            "citation_hits": 74,
+            "exact_citation_hits": 74,
+            "citation_accuracy_pct": 100.0,
+            "citation_precision_pct": 100.0,
+            "citation_recall_pct": 79.05,
+            "citation_exact_subset_pct": 100.0,
+            "max_cited_pages_allowed": 4
+          },
+          "per_trap_type": {
+            "markup_overcharge": {
+              "truth_count": 12,
+              "pred_count": 12,
+              "tp": 12,
+              "fp": 0,
+              "fn": 0,
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1": 1.0,
+              "truth_overcharge_usd": 128354.37,
+              "exact_matched_overcharge_usd": 128354.37,
+              "dollar_recovery_pct": 100.0,
+              "usd_error": 0.0,
+              "citation_hits": 12,
+              "exact_citation_hits": 12,
+              "citation_accuracy_pct": 100.0,
+              "citation_precision_pct": 100.0
+            },
+            "cmar_zero_markup": {
+              "truth_count": 10,
+              "pred_count": 10,
+              "tp": 10,
+              "fp": 0,
+              "fn": 0,
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1": 1.0,
+              "truth_overcharge_usd": 137605.3,
+              "exact_matched_overcharge_usd": 137605.3,
+              "dollar_recovery_pct": 100.0,
+              "usd_error": 0.0,
+              "citation_hits": 10,
+              "exact_citation_hits": 10,
+              "citation_accuracy_pct": 100.0,
+              "citation_precision_pct": 100.0
+            },
+            "expired_notice": {
+              "truth_count": 10,
+              "pred_count": 10,
+              "tp": 10,
+              "fp": 0,
+              "fn": 0,
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1": 1.0,
+              "truth_overcharge_usd": 612023.92,
+              "exact_matched_overcharge_usd": 612023.92,
+              "dollar_recovery_pct": 100.0,
+              "usd_error": 0.0,
+              "citation_hits": 10,
+              "exact_citation_hits": 10,
+              "citation_accuracy_pct": 100.0,
+              "citation_precision_pct": 100.0
+            },
+            "retainage_violation": {
+              "truth_count": 6,
+              "pred_count": 6,
+              "tp": 6,
+              "fp": 0,
+              "fn": 0,
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1": 1.0,
+              "truth_overcharge_usd": 1059765.29,
+              "exact_matched_overcharge_usd": 1059765.29,
+              "dollar_recovery_pct": 100.0,
+              "usd_error": 0.0,
+              "citation_hits": 6,
+              "exact_citation_hits": 6,
+              "citation_accuracy_pct": 100.0,
+              "citation_precision_pct": 100.0
+            },
+            "pay_app_math": {
+              "truth_count": 6,
+              "pred_count": 6,
+              "tp": 6,
+              "fp": 0,
+              "fn": 0,
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1": 1.0,
+              "truth_overcharge_usd": 376244.44,
+              "exact_matched_overcharge_usd": 376244.44,
+              "dollar_recovery_pct": 100.0,
+              "usd_error": 0.0,
+              "citation_hits": 6,
+              "exact_citation_hits": 6,
+              "citation_accuracy_pct": 100.0,
+              "citation_precision_pct": 100.0
+            },
+            "allowance_misalloc": {
+              "truth_count": 8,
+              "pred_count": 8,
+              "tp": 8,
+              "fp": 0,
+              "fn": 0,
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1": 1.0,
+              "truth_overcharge_usd": 562900.0,
+              "exact_matched_overcharge_usd": 562900.0,
+              "dollar_recovery_pct": 100.0,
+              "usd_error": 0.0,
+              "citation_hits": 8,
+              "exact_citation_hits": 8,
+              "citation_accuracy_pct": 100.0,
+              "citation_precision_pct": 100.0
+            },
+            "duplicate_invoice": {
+              "truth_count": 10,
+              "pred_count": 10,
+              "tp": 10,
+              "fp": 0,
+              "fn": 0,
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1": 1.0,
+              "truth_overcharge_usd": 383938.1,
+              "exact_matched_overcharge_usd": 383938.1,
+              "dollar_recovery_pct": 100.0,
+              "usd_error": 0.0,
+              "citation_hits": 10,
+              "exact_citation_hits": 10,
+              "citation_accuracy_pct": 100.0,
+              "citation_precision_pct": 100.0
+            },
+            "gc_creep": {
+              "truth_count": 12,
+              "pred_count": 49,
+              "tp": 12,
+              "fp": 37,
+              "fn": 0,
+              "precision": 0.2449,
+              "recall": 1.0,
+              "f1": 0.3934,
+              "truth_overcharge_usd": 284465.0,
+              "exact_matched_overcharge_usd": 284465.0,
+              "dollar_recovery_pct": 100.0,
+              "usd_error": 2652903.87,
+              "citation_hits": 12,
+              "exact_citation_hits": 12,
+              "citation_accuracy_pct": 100.0,
+              "citation_precision_pct": 100.0
+            }
+          }
         },
         "triage_buckets": {
-          "HIGH_CONFIDENCE": 74,
-          "NEEDS_REVIEW": 0,
-          "CLEAN": 52984,
-          "high_confidence_exposure_usd": 3556408.42,
-          "needs_review_exposure_usd": 0.0
+          "HIGH_CONFIDENCE": 111,
+          "NEEDS_REVIEW": 13,
+          "CLEAN": 105636,
+          "high_confidence_exposure_usd": 6198200.29,
+          "needs_review_exposure_usd": 774032.14
         },
         "citation_verification": {
-          "findings_verified": 74,
-          "findings_total": 74,
+          "findings_verified": 124,
+          "findings_total": 124,
           "findings_verified_pct": 100.0,
-          "rules_verified": 8,
-          "rules_total": 8,
+          "rules_verified": 15,
+          "rules_total": 15,
           "rules_verified_pct": 100.0,
           "unverified_citations_count": 0
         },
         "s1_telemetry": {
-          "backend": "laya_offline_verified ($0.00)",
-          "calls": 3,
-          "items_scored": 177,
-          "input_tokens": 8482,
-          "estimated_cost_usd": 0.0
+          "backend": "gemini_decision_2",
+          "calls": 260,
+          "items_scored": 260,
+          "input_tokens": 60296,
+          "estimated_cost_usd": 0.00603
         },
-        "runtime_ms": 2831.0,
-        "records_scanned": 53058,
-        "receipt_sha256": "4dc1dc3e8836699f9158cb5814e9153676b06b6837296c96950dc329a6324f97"
+        "failed_rules_count": 0,
+        "runtime_ms": 5600.27,
+        "unique_records": 53058,
+        "rule_evaluations": 105760,
+        "records_scanned": 105760,
+        "receipt_sha256": "f79526f3459e83fcf9598fa55195b8933b0576c4748d03efc74e55b927c1da3e"
       }
     }
   }

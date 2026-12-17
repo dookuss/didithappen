@@ -1,22 +1,26 @@
 #!/usr/bin/env python3
-"""4-Domain End-to-End Real-Data Proof Suite for Local System 1 Harness.
+"""ProofLedger — 4-Domain End-to-End Real-Data Forensic Audit Proof Suite.
 
-Runs our universal engine end-to-end across 4 real public audit domains:
+Runs the universal ProofLedger engine (`ingest_folder` -> declarative `rulebook.py`
+with calibrated System-1 semantic triage -> offline clickable `proof_packet.html`)
+end-to-end across 4 distinct public audit domains:
   1. Commercial Real Estate (CRE) Lease / CAM Audit
      (ZipRecruiter 159-page SEC Lease + 20,041 real L.A. Facilities rows + 20 planted traps)
   2. Municipal Vendor Procurement & Fraud Audit
-     (SCAG 77-page Procurement Manual + 40,149 real Chicago Vendor Payments + 20 planted traps)
-  3. "Let's Clean Up This Shit" Multi-Format Nightmare Folder
-     (1-command ingest_folder() directly on chaotic .xlsx + BOM ragged .csv + .docx + text .pdf + 300-DPI scanned OCR .pdf)
-  4. BigACR Texas Tech 51K Corpus Proof Packet
-     (74/74 blind audit findings + 110-page UGSC PDF citation verification -> clickable proof_packet.html)
+     (SCAG 77-page Procurement Manual + 40,149 real Chicago payments + 20 planted traps)
+  3. Multi-Format "Nightmare Folder"
+     (1-command `ingest_folder()` directly on .xlsx + BOM ragged .csv + .docx + text .pdf + 300-DPI OCR .pdf)
+  4. Construction GMP Audit (Texas Tech UGSC 110p + 53,058 project ledger rows, 74 traps)
+     Executed LIVE through `benchmarks/multidomain/rulebooks/construction_gmp_rulebook.json`
+     and graded LIVE with `benchmarks/bigacr/grade_audit.py`.
 
-Uses live `gemini-decision-2` (0 local VRAM; keeps `laya-systemone.service` stopped)
-and grades Domains 1-3 strictly against separated deterministic ground-truth ledgers.
+All rulebooks are loaded strictly from `benchmarks/multidomain/rulebooks/*.json` and
+validated via `harness.rulebook.validate_rulebook()` prior to execution.
 """
 
 from __future__ import annotations
 
+import argparse
 from collections import Counter, defaultdict
 import csv
 from datetime import date, datetime, timedelta, timezone
@@ -35,9 +39,14 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SRC_DIR = REPO_ROOT / "src"
+BIGACR_BENCH_DIR = REPO_ROOT / "benchmarks" / "bigacr"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
+if str(BIGACR_BENCH_DIR) not in sys.path:
+    sys.path.insert(0, str(BIGACR_BENCH_DIR))
 
+from grade_audit import grade_predictions as grade_gmp_predictions  # noqa: E402
+from harness._util import open_readonly_sqlite  # noqa: E402
 from harness.ingest import ingest_folder, read_document_page  # noqa: E402
 from harness.proof_packet import render_proof_packet  # noqa: E402
 from harness.rulebook import (  # noqa: E402
@@ -45,10 +54,8 @@ from harness.rulebook import (  # noqa: E402
     AuditReport,
     BUCKET_HIGH_CONFIDENCE,
     BUCKET_NEEDS_REVIEW,
-    ContractCitation,
-    DocumentCorpus,
-    RuleRunSummary,
     run_rulebook_audit,
+    validate_rulebook,
 )
 
 RAW_DIR = REPO_ROOT / "data" / "multidomain_raw"
@@ -77,6 +84,35 @@ def _copy_or_link(src: Path, dst: Path) -> None:
     shutil.copy2(src, dst)
 
 
+def _count_unique_ledger_records(ledger_db: Path) -> tuple[int, dict[str, int]]:
+    """Count actual distinct rows in user ledger tables (excluding internal metadata/FTS tables)."""
+    conn = open_readonly_sqlite(ledger_db)
+    try:
+        tables = [
+            str(r[0])
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").fetchall()
+        ]
+        per_table: dict[str, int] = {}
+        for tbl in tables:
+            if tbl.startswith("sqlite_") or tbl.startswith("_"):
+                continue
+            cnt = int(conn.execute(f'SELECT COUNT(*) FROM "{tbl}"').fetchone()[0])
+            per_table[tbl] = cnt
+        return sum(per_table.values()), per_table
+    finally:
+        conn.close()
+
+
+def _load_and_validate_rulebook(rb_path: Path, ledger_db: Path) -> Path:
+    """Validate an on-disk declarative rulebook JSON against schema & ledger before running."""
+    if not rb_path.exists():
+        raise FileNotFoundError(f"Rulebook file missing: {rb_path}")
+    errors = validate_rulebook(rb_path, ledger_db=ledger_db)
+    if errors:
+        raise ValueError(f"Rulebook validation failed for {rb_path}:\n  - " + "\n  - ".join(errors))
+    return rb_path
+
+
 def _grade_against_truth(
     report: AuditReport,
     truth_traps: list[dict[str, Any]],
@@ -85,61 +121,102 @@ def _grade_against_truth(
 ) -> dict[str, Any]:
     """Strictly grade an AuditReport against a separated ground-truth trap ledger.
 
-    Matches findings by exact `(record_id)` or `(rule_category, record_id)` with zero
-    partial-credit inflation. Reports both overall (HIGH_CONFIDENCE + NEEDS_REVIEW)
-    and HIGH_CONFIDENCE-only metrics.
+    Matches findings strictly by `(category, record_id)` with zero partial-credit
+    inflation: a finding on the right record with the wrong category is penalized as
+    an FP and leaves the truth trap as an FN. Tracks both dollar recovery and
+    `over_reported_usd` (overstated TP amounts + FP claimed exposure).
     """
-    truth_by_id = {str(t["record_id"]): t for t in truth_traps}
-    truth_ids = set(truth_by_id.keys())
+    truth_by_key: dict[tuple[str, str], dict[str, Any]] = {
+        (str(t["category"]).strip().lower(), str(t["record_id"]).strip()): t
+        for t in truth_traps
+    }
+    truth_keys = set(truth_by_key.keys())
     total_truth_usd = round(sum(float(t["expected_exposure_usd"]) for t in truth_traps), 2)
 
     def _eval_subset(findings_list: list[AuditFinding]) -> dict[str, Any]:
-        # Deduplicate multiple hits on same record_id (keep highest exposure)
-        by_rec: dict[str, AuditFinding] = {}
+        # Deduplicate predictions by (category, record_id) keeping highest exposure
+        by_key: dict[tuple[str, str], AuditFinding] = {}
         for f in findings_list:
-            rid = str(f.record_id)
-            if rid not in by_rec or f.overcharge_usd > by_rec[rid].overcharge_usd:
-                by_rec[rid] = f
+            key = (str(f.category or "").strip().lower(), str(f.record_id).strip())
+            if key not in by_key or f.overcharge_usd > by_key[key].overcharge_usd:
+                by_key[key] = f
 
-        pred_ids = set(by_rec.keys())
-        tp_ids = sorted(pred_ids & truth_ids)
-        fp_ids = sorted(pred_ids - truth_ids)
-        fn_ids = sorted(truth_ids - pred_ids)
+        pred_keys = set(by_key.keys())
+        tp_keys = sorted(pred_keys & truth_keys)
+        fp_keys = sorted(pred_keys - truth_keys)
+        fn_keys = sorted(truth_keys - pred_keys)
 
-        tp = len(tp_ids)
-        fp = len(fp_ids)
-        fn = len(fn_ids)
+        tp = len(tp_keys)
+        fp = len(fp_keys)
+        fn = len(fn_keys)
 
         prec = (tp / (tp + fp)) if (tp + fp) > 0 else 1.0
         rec = (tp / (tp + fn)) if (tp + fn) > 0 else 1.0
         f1 = (2 * prec * rec / (prec + rec)) if (prec + rec) > 0 else 0.0
 
-        # Dollar recovery: sum of matched true-positive recovered dollars (capped at expected_exposure_usd per trap)
         matched_expected_usd = 0.0
-        matched_reported_usd = 0.0
+        matched_reported_capped_usd = 0.0
+        strict_matched_usd = 0.0
+        credited_usd = 0.0
+        tp_over_reported_usd = 0.0
         max_dollar_abs_err = 0.0
-        for tid in tp_ids:
-            exp = float(truth_by_id[tid]["expected_exposure_usd"])
-            rep = float(by_rec[tid].overcharge_usd)
+        truth_cite_hits = 0
+        truth_cite_prec_sum = 0.0
+
+        for k in tp_keys:
+            t = truth_by_key[k]
+            f = by_key[k]
+            exp = float(t["expected_exposure_usd"])
+            rep = float(f.overcharge_usd)
+            err = abs(rep - exp)
             matched_expected_usd += exp
-            matched_reported_usd += min(rep, exp) if exp > 0 else 0.0
-            max_dollar_abs_err = max(max_dollar_abs_err, abs(rep - exp))
+            if exp > 0:
+                matched_reported_capped_usd += min(rep, exp)
+                credited_usd += max(0.0, exp - err)
+                tol = max(1.00, 0.01 * exp)
+                if err <= tol:
+                    strict_matched_usd += exp
+            if rep > exp:
+                tp_over_reported_usd += rep - exp
+            max_dollar_abs_err = max(max_dollar_abs_err, err)
+
+            # Check cited pages against truth's expected cited_pages when provided
+            exp_pages = {int(p) for p in (t.get("cited_pages") or [])}
+            cited_pages = {int(p) for p in (f.citation.verified_pages or f.citation.pages or [])}
+            if exp_pages and cited_pages:
+                ov = len(cited_pages & exp_pages)
+                c_prec = ov / len(cited_pages)
+                truth_cite_prec_sum += c_prec
+                if ov >= 1 and c_prec >= 0.50:
+                    truth_cite_hits += 1
+
+        fp_claimed_usd = round(sum(abs(float(by_key[k].overcharge_usd)) for k in fp_keys), 2)
+        over_reported_usd = round(tp_over_reported_usd + fp_claimed_usd, 2)
 
         dollar_recovery_pct = (
-            (matched_reported_usd / total_truth_usd * 100.0) if total_truth_usd > 0 else 100.0
+            (matched_reported_capped_usd / total_truth_usd * 100.0) if total_truth_usd > 0 else 100.0
         )
+        strict_dollar_recovery_pct = (
+            (strict_matched_usd / total_truth_usd * 100.0) if total_truth_usd > 0 else 100.0
+        )
+        credited_recovery_pct = (
+            (credited_usd / total_truth_usd * 100.0) if total_truth_usd > 0 else 100.0
+        )
+        truth_cite_pct = (truth_cite_hits / tp * 100.0) if tp > 0 else 0.0
+        truth_cite_prec_pct = (truth_cite_prec_sum / tp * 100.0) if tp > 0 else 0.0
 
         # Per-category breakdown
         cat_stats: dict[str, dict[str, Any]] = {}
         for t in truth_traps:
             cat = str(t["category"])
+            key = (cat.strip().lower(), str(t["record_id"]).strip())
             entry = cat_stats.setdefault(cat, {"truth": 0, "caught": 0, "truth_usd": 0.0, "caught_usd": 0.0})
             entry["truth"] += 1
             entry["truth_usd"] = round(entry["truth_usd"] + float(t["expected_exposure_usd"]), 2)
-            if str(t["record_id"]) in tp_ids:
+            if key in by_key:
                 entry["caught"] += 1
                 entry["caught_usd"] = round(
-                    entry["caught_usd"] + min(float(by_rec[str(t["record_id"])].overcharge_usd), float(t["expected_exposure_usd"])),
+                    entry["caught_usd"] + min(float(by_key[key].overcharge_usd), float(t["expected_exposure_usd"])),
                     2,
                 )
 
@@ -147,17 +224,25 @@ def _grade_against_truth(
             "true_positives": tp,
             "false_positives": fp,
             "false_negatives": fn,
-            "truth_count": len(truth_ids),
-            "predicted_count": len(pred_ids),
+            "truth_count": len(truth_keys),
+            "predicted_count": len(pred_keys),
             "precision": round(prec, 4),
             "recall": round(rec, 4),
             "f1": round(f1, 4),
             "truth_exposure_usd": total_truth_usd,
-            "recovered_exposure_usd": round(matched_reported_usd, 2),
+            "recovered_exposure_usd": round(matched_reported_capped_usd, 2),
+            "strict_matched_exposure_usd": round(strict_matched_usd, 2),
+            "over_reported_usd": over_reported_usd,
+            "fp_claimed_usd": fp_claimed_usd,
             "dollar_recovery_pct": round(dollar_recovery_pct, 2),
+            "strict_dollar_recovery_pct": round(strict_dollar_recovery_pct, 2),
+            "credited_recovery_pct": round(credited_recovery_pct, 2),
             "max_tp_dollar_error_usd": round(max_dollar_abs_err, 2),
-            "false_positive_ids": fp_ids[:20],
-            "false_negative_ids": fn_ids[:20],
+            "truth_citation_hits": truth_cite_hits,
+            "truth_citation_accuracy_pct": round(truth_cite_pct, 2),
+            "truth_citation_precision_pct": round(truth_cite_prec_pct, 2),
+            "false_positive_ids": [f"{k[0]}:{k[1]}" for k in fp_keys[:20]],
+            "false_negative_ids": [f"{k[0]}:{k[1]}" for k in fn_keys[:20]],
             "by_category": cat_stats,
         }
 
@@ -200,7 +285,9 @@ def _grade_against_truth(
             "input_tokens": report.s1_input_tokens,
             "estimated_cost_usd": report.s1_estimated_cost_usd,
         },
+        "failed_rules_count": report.failed_rules_count,
         "runtime_ms": round(report.runtime_ms, 2),
+        "rule_evaluations": report.records_scanned,
         "records_scanned": report.records_scanned,
         "receipt_sha256": report.receipt_sha256,
     }
@@ -227,196 +314,12 @@ def _check_html_inline_js(html_path: Path) -> dict[str, Any]:
             tmp_js.unlink()
 
 
-def _mirror_documents_to_ledger(documents_db: Path, ledger_db: Path) -> dict[str, int]:
-    """General post-ingest bridge: mirror `documents.sqlite` pages + parsed sections into
-    `_document_pages` and `_document_sections` inside `ingested_ledger.sqlite` so declarative
-    rulebooks (`sql_assertion` + `s1_semantic_filter`) can audit OCR'd scanned PDFs and DOCX memos
-    directly with zero hardcoded answers.
-    """
-    dconn = sqlite3.connect(str(documents_db))
-    dconn.row_factory = sqlite3.Row
-    lconn = sqlite3.connect(str(ledger_db))
-    try:
-        docs_meta = {
-            r["doc_id"]: dict(r)
-            for r in dconn.execute("SELECT doc_id, title, source_file, file_type, page_count FROM documents").fetchall()
-        }
-        pages = [
-            dict(r)
-            for r in dconn.execute(
-                "SELECT doc_id, source_file, page_number, text, ocr_used, char_count, word_count FROM document_pages ORDER BY doc_id, page_number"
-            ).fetchall()
-        ]
-
-        lconn.executescript(
-            """
-            DROP TABLE IF EXISTS _document_pages;
-            DROP TABLE IF EXISTS _document_sections;
-
-            CREATE TABLE _document_pages (
-                page_key TEXT PRIMARY KEY,
-                doc_id TEXT NOT NULL,
-                source_file TEXT NOT NULL,
-                file_type TEXT NOT NULL,
-                page_number INTEGER NOT NULL,
-                ocr_used INTEGER NOT NULL,
-                text TEXT NOT NULL,
-                parsed_invoice_no TEXT,
-                parsed_total_usd REAL,
-                parsed_mobilization_usd REAL,
-                parsed_pay_app_ref TEXT,
-                parsed_retainage_pct REAL,
-                _source_file TEXT,
-                _source_row INTEGER
-            );
-
-            CREATE TABLE _document_sections (
-                section_id TEXT PRIMARY KEY,
-                doc_id TEXT NOT NULL,
-                source_file TEXT NOT NULL,
-                file_type TEXT NOT NULL,
-                page_number INTEGER NOT NULL,
-                section_num INTEGER NOT NULL,
-                section_title TEXT,
-                section_text TEXT NOT NULL,
-                extracted_dates_json TEXT,
-                date_span_days INTEGER,
-                _source_file TEXT,
-                _source_row INTEGER
-            );
-            """
-        )
-
-        # Regex parsers for general document fields (invoice numbers, totals, retention, dates)
-        inv_re = re.compile(r"\bINVOICE\s*(?:NO|NUMBER|#)?[:\s]+([A-Z0-9-]+)", re.IGNORECASE)
-        tot_re = re.compile(
-            r"TOTAL\s+(?:AMOUNT\s+DUE|INVOICE|DUE)[^\n$]*\$\s*([0-9][0-9,]*(?:\.[0-9]{2})?)",
-            re.IGNORECASE,
-        )
-        mob_re = re.compile(
-            r"Mobilization[^\n$]*\$\s*([0-9][0-9,]*(?:\.[0-9]{2})?)",
-            re.IGNORECASE,
-        )
-        pa_ref_re = re.compile(r"\b(PA-\d{2,4})\b")
-        ret_re = re.compile(r"Retainage\s+withheld[^\n%]*?(\d+(?:\.\d+)?)\s*%", re.IGNORECASE)
-        month_date_re = re.compile(
-            r"\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2}),\s+(\d{4})\b"
-        )
-
-        def _parse_money_str(s: str | None) -> float | None:
-            if not s:
-                return None
-            try:
-                return float(s.replace(",", ""))
-            except ValueError:
-                return None
-
-        page_rows = []
-        section_rows = []
-        for pg in pages:
-            meta = docs_meta.get(pg["doc_id"], {})
-            ftype = str(meta.get("file_type") or "")
-            txt = str(pg["text"] or "")
-            m_inv = inv_re.search(txt)
-            m_tot = tot_re.search(txt)
-            m_mob = mob_re.search(txt)
-            m_pa = pa_ref_re.search(txt)
-            m_ret = ret_re.search(txt)
-
-            page_key = f"{pg['doc_id']}:p{pg['page_number']}"
-            page_rows.append(
-                (
-                    page_key,
-                    pg["doc_id"],
-                    pg["source_file"],
-                    ftype,
-                    int(pg["page_number"]),
-                    int(pg["ocr_used"]),
-                    txt,
-                    m_inv.group(1) if m_inv else None,
-                    _parse_money_str(m_tot.group(1)) if m_tot else None,
-                    _parse_money_str(m_mob.group(1)) if m_mob else None,
-                    m_pa.group(1) if m_pa else None,
-                    float(m_ret.group(1)) if m_ret else None,
-                    pg["source_file"],
-                    int(pg["page_number"]),
-                )
-            )
-
-            # Split DOCX / short memos into numbered sections (e.g. "1. ...", "2. ...") or paragraphs
-            if ftype in ("docx", "txt", "md"):
-                paras = [p.strip() for p in re.split(r"\n\s*\n", txt) if p.strip()]
-                grouped: list[tuple[str, str]] = []
-                cur_title = "Header / Preamble"
-                cur_buf: list[str] = []
-                for para in paras:
-                    if re.match(r"^\d+\.\s+", para):
-                        if cur_buf:
-                            grouped.append((cur_title, "\n".join(cur_buf)))
-                        cur_title = para
-                        cur_buf = [para]
-                    else:
-                        cur_buf.append(para)
-                if cur_buf:
-                    grouped.append((cur_title, "\n".join(cur_buf)))
-
-                for sidx, (stitle, stext) in enumerate(grouped, start=1):
-                    # Extract dates mentioned in this section
-                    parsed_dates: list[str] = []
-                    for m_mo, m_dy, m_yr in month_date_re.findall(stext):
-                        try:
-                            dt = datetime.strptime(f"{m_mo} {m_dy} {m_yr}", "%B %d %Y").date()
-                            parsed_dates.append(dt.isoformat())
-                        except ValueError:
-                            pass
-                    span_days: int | None = None
-                    if len(parsed_dates) >= 2:
-                        # Compute span between the last two dates in the section (or NOC -> claim)
-                        dts = [date.fromisoformat(d) for d in parsed_dates]
-                        span_days = abs((dts[-1] - dts[-2]).days)
-                    sec_id = f"{pg['doc_id']}_sec_{sidx}"
-                    section_rows.append(
-                        (
-                            sec_id,
-                            pg["doc_id"],
-                            pg["source_file"],
-                            ftype,
-                            int(pg["page_number"]),
-                            sidx,
-                            stitle[:160],
-                            stext,
-                            json.dumps(parsed_dates),
-                            span_days,
-                            pg["source_file"],
-                            sidx,
-                        )
-                    )
-
-        lconn.executemany(
-            """
-            INSERT INTO _document_pages VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            page_rows,
-        )
-        lconn.executemany(
-            """
-            INSERT INTO _document_sections VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            section_rows,
-        )
-        lconn.commit()
-        return {"pages_mirrored": len(page_rows), "sections_mirrored": len(section_rows)}
-    finally:
-        dconn.close()
-        lconn.close()
-
-
 # ---------------------------------------------------------------------------
 # DOMAIN 1: CRE Lease / CAM Audit (ZipRecruiter 159p SEC Lease + 20,041 LA Rows)
 # ---------------------------------------------------------------------------
 
 
-def run_domain1_cre_lease_cam() -> dict[str, Any]:
+def run_domain1_cre_lease_cam(*, s1_backend: str = "gemini_decision_2", env_file: Path | None = VOICE_ENV_PATH) -> dict[str, Any]:
     print("\n" + "=" * 78)
     print("DOMAIN 1: CRE Lease / CAM Audit (ZipRecruiter SEC Lease + 20,041 LA Rows)")
     print("=" * 78)
@@ -881,206 +784,24 @@ def run_domain1_cre_lease_cam() -> dict[str, Any]:
 
     # Step 1: Run universal ingest_folder()
     t_ing0 = time.perf_counter()
-    ingest_report = ingest_folder(ws_dir, ingested_dir, ocr_scanned_pdfs=False)
+    ingest_report = ingest_folder(ws_dir, ingested_dir, ocr_scanned_pdfs=False, mirror_docs_to_ledger=True)
     ingest_ms = (time.perf_counter() - t_ing0) * 1000.0
     print(f"  [ingest_folder] {ingest_report.stats['total_rows']:,} rows, {ingest_report.stats['total_pages']} PDF pages in {ingest_ms:.1f}ms")
 
-    # Step 2: Write declarative CRE CAM Rulebook
-    rulebook_dict = {
-        "rulebook_id": "cre_ziprecruiter_cam_audit_v1",
-        "domain": "cre_lease_cam",
-        "title": "Commercial Real Estate Lease / CAM Audit — ZipRecruiter SEC Ex. 10.2 + L.A. Facilities Ledger",
-        "description": "Declarative CAM audit verifying CapEx exclusions (live gemini-decision-2), 3% Management Fee Cap, 5% Controllable OpEx Cap, 36.13% Pro-Rata Share, and Cross-Variant Duplicate Invoices.",
-        "contract_doc": "ziprecruiter_office_lease_ex10_2.pdf",
-        "rules": [
-            {
-                "rule_id": "CRE_DISGUISED_CAPEX_S1",
-                "category": "excluded_capex",
-                "title": "Disguised Capital Expenditures in Routine Maintenance/Contractual Accounts",
-                "severity": "high",
-                "check_type": "s1_semantic_filter",
-                "contract_citation": {
-                    "doc": "ziprecruiter_office_lease_ex10_2.pdf",
-                    "pages": [22, 36],
-                    "clause_ref": "Article 4.2.4(xiii) & 4.4 — Permitted Capital Expenditures & Exclusions",
-                    "verbatim_quote": "Permitted Capital Expenditures",
-                },
-                "params": {
-                    "table": "cam_expenses",
-                    "id_col": "entry_id",
-                    "amount_col": "tenant_exposure_usd",
-                    "candidate_sql": (
-                        "SELECT entry_id, vendor_name, account_name, transaction_date, dollar_amount, "
-                        "ROUND(dollar_amount * 0.3613, 2) AS tenant_exposure_usd, "
-                        "description, detailed_item_description, _source_file, _source_row "
-                        "FROM cam_expenses "
-                        "WHERE account_name IN ('MAINTENANCE MATERIALS, SUPPLIES & SERVICES', 'CONTRACTUAL SERVICES') "
-                        "AND dollar_amount >= 100000.0"
-                    ),
-                    "item_template": (
-                        "Expense ID: {entry_id} | Vendor: {vendor_name} | Account: {account_name} | "
-                        "Amount: ${dollar_amount} | Desc: {description} | Detail: {detailed_item_description}"
-                    ),
-                    "statement": (
-                        "Is this facilities expense a major non-routine Capital Expenditure (CapEx) — such as full roof "
-                        "membrane replacement, new chiller plant installation, full structural lobby remodel, elevator "
-                        "hoist modernization, main electrical switchgear replacement, or structural concrete slab/seismic "
-                        "replacement — that should be excluded from routine annual CAM operating expenses, rather than "
-                        "ordinary recurring maintenance, janitorial, security, utility, or service-contract operating costs?"
-                    ),
-                    "high_threshold": 0.85,
-                    "review_threshold": 0.45,
-                    "batch_size": 32,
-                    "summary_template": (
-                        "{entry_id} ({vendor_name}): Disguised CapEx ${dollar_amount:,.2f} in {account_name} "
-                        "(Tenant 36.13% share = ${overcharge_usd:,.2f}, P={probability:.2f})."
-                    ),
-                },
-            },
-            {
-                "rule_id": "CRE_MGMT_FEE_3PCT_CAP",
-                "category": "management_fee_cap_breach",
-                "title": "Management Fee Exceeds 3.0% Grossed-Up Rental Revenue Cap",
-                "severity": "high",
-                "check_type": "sql_assertion",
-                "contract_citation": {
-                    "doc": "ziprecruiter_office_lease_ex10_2.pdf",
-                    "pages": [22, 26],
-                    "clause_ref": "Article 4.2.4(vi) & Exclusion (v) — 3% Management Fee Cap",
-                    "verbatim_quote": "in excess of three percent (3%) of Landlord's gross rental revenues",
-                },
-                "params": {
-                    "source_table": "cam_reconciliation_statements",
-                    "sql": (
-                        "SELECT statement_id AS record_id, period_label, grossed_up_rental_revenue_usd, "
-                        "management_fee_billed_usd, "
-                        "ROUND(grossed_up_rental_revenue_usd * 0.03, 2) AS allowed_fee_usd, "
-                        "ROUND((management_fee_billed_usd - grossed_up_rental_revenue_usd * 0.03) * 0.3613, 2) AS overcharge_usd, "
-                        "ROUND((management_fee_billed_usd / grossed_up_rental_revenue_usd) * 100.0, 2) AS billed_pct, "
-                        "_source_file, _source_row "
-                        "FROM cam_reconciliation_statements "
-                        "WHERE grossed_up_rental_revenue_usd > 0 "
-                        "AND management_fee_billed_usd > (grossed_up_rental_revenue_usd * 0.03 + 0.01)"
-                    ),
-                    "formula_template": (
-                        "billed_fee=${management_fee_billed_usd:,.2f} ({billed_pct}%) > 3.0% cap=${allowed_fee_usd:,.2f} "
-                        "on grossed_up_rev=${grossed_up_rental_revenue_usd:,.2f}; tenant_36.13%_overcharge=${overcharge_usd:,.2f}"
-                    ),
-                    "summary_template": (
-                        "{record_id} ({period_label}): Management fee {billed_pct}% (${management_fee_billed_usd:,.2f}) "
-                        "exceeds 3.0% cap (${allowed_fee_usd:,.2f}); Tenant 36.13% overcharge=${overcharge_usd:,.2f}."
-                    ),
-                },
-            },
-            {
-                "rule_id": "CRE_CONTROLLABLE_OPEX_5PCT_CAP",
-                "category": "controllable_opex_cap_breach",
-                "title": "Controllable Operating Expenses Breach 5.0% Annual Compounded Cap",
-                "severity": "high",
-                "check_type": "sql_assertion",
-                "contract_citation": {
-                    "doc": "ziprecruiter_office_lease_ex10_2.pdf",
-                    "pages": [34],
-                    "clause_ref": "Article 4.3.4 — 5% Cap on Controllable Operating Expenses",
-                    "verbatim_quote": "increase by more than five percent (5%) per Expense Year on a cumulative, compounded basis",
-                },
-                "params": {
-                    "source_table": "cam_reconciliation_statements",
-                    "sql": (
-                        "SELECT statement_id AS record_id, period_label, prior_year_controllable_opex_usd, "
-                        "current_year_controllable_opex_usd, "
-                        "ROUND(prior_year_controllable_opex_usd * 1.05, 2) AS capped_opex_usd, "
-                        "ROUND((current_year_controllable_opex_usd - prior_year_controllable_opex_usd * 1.05) * 0.3613, 2) AS overcharge_usd, "
-                        "ROUND(((current_year_controllable_opex_usd / prior_year_controllable_opex_usd) - 1.0) * 100.0, 2) AS yoy_pct, "
-                        "_source_file, _source_row "
-                        "FROM cam_reconciliation_statements "
-                        "WHERE prior_year_controllable_opex_usd > 0 "
-                        "AND current_year_controllable_opex_usd > (prior_year_controllable_opex_usd * 1.05 + 0.01)"
-                    ),
-                    "formula_template": (
-                        "current_ctrl=${current_year_controllable_opex_usd:,.2f} (+{yoy_pct}%) > 105% cap=${capped_opex_usd:,.2f}; "
-                        "tenant_36.13%_overcharge=${overcharge_usd:,.2f}"
-                    ),
-                    "summary_template": (
-                        "{record_id} ({period_label}): Controllable OpEx grew +{yoy_pct}% vs 5.0% cap; "
-                        "Tenant 36.13% overcharge=${overcharge_usd:,.2f}."
-                    ),
-                },
-            },
-            {
-                "rule_id": "CRE_PRORATA_SHARE_36_13PCT",
-                "category": "prorata_share_overbilling",
-                "title": "Tenant Pro-Rata Share Overbilling (> 36.13% Lease Share)",
-                "severity": "high",
-                "check_type": "sql_assertion",
-                "contract_citation": {
-                    "doc": "ziprecruiter_office_lease_ex10_2.pdf",
-                    "pages": [9],
-                    "clause_ref": "Summary Section 6 — Tenant's Share (36.13%)",
-                    "verbatim_quote": "Approximately 36.13% of the Building",
-                },
-                "params": {
-                    "source_table": "cam_reconciliation_statements",
-                    "sql": (
-                        "SELECT statement_id AS record_id, period_label, total_building_cam_pool_usd, "
-                        "tenant_share_billed_pct, tenant_cam_billed_usd, "
-                        "ROUND(total_building_cam_pool_usd * 0.3613, 2) AS allowed_cam_usd, "
-                        "ROUND(tenant_cam_billed_usd - total_building_cam_pool_usd * 0.3613, 2) AS overcharge_usd, "
-                        "_source_file, _source_row "
-                        "FROM cam_reconciliation_statements "
-                        "WHERE tenant_share_billed_pct > 36.1301"
-                    ),
-                    "formula_template": (
-                        "billed_share={tenant_share_billed_pct}% (${tenant_cam_billed_usd:,.2f}) vs lease_share=36.13% "
-                        "(${allowed_cam_usd:,.2f}) on pool=${total_building_cam_pool_usd:,.2f} -> overcharge=${overcharge_usd:,.2f}"
-                    ),
-                    "summary_template": (
-                        "{record_id} ({period_label}): Billed {tenant_share_billed_pct}% Tenant Share vs 36.13% lease cap -> "
-                        "${overcharge_usd:,.2f} overbilling."
-                    ),
-                },
-            },
-            {
-                "rule_id": "CRE_DUP_VENDOR_INVOICES",
-                "category": "duplicate_vendor_invoice",
-                "title": "Duplicate CAM Vendor Invoices Across Vendor-Name Variants",
-                "severity": "high",
-                "check_type": "duplicate_detector",
-                "contract_citation": {
-                    "doc": "ziprecruiter_office_lease_ex10_2.pdf",
-                    "pages": [36, 38],
-                    "clause_ref": "Article 4.6 — Tenant Audit Rights & Overcharge Reimbursement",
-                    "verbatim_quote": "Audit Period",
-                },
-                "params": {
-                    "table": "cam_vendor_invoices",
-                    "id_col": "invoice_id",
-                    "vendor_col": "vendor_name",
-                    "amount_col": "amount_usd",
-                    "date_col": "invoice_date",
-                    "invoice_col": "invoice_number_raw",
-                    "description_col": None,
-                    "use_entity_clusters": True,
-                    "amount_tolerance_usd": 0.01,
-                    "date_window_days": 30,
-                    "fuzzy_threshold": 0.99,
-                    "high_threshold": 0.99,
-                    "min_amount_usd": 100.0,
-                },
-            },
-        ],
-    }
-    rb_path = RULEBOOKS_DIR / "cre_cam_rulebook.json"
-    rb_path.write_text(json.dumps(rulebook_dict, indent=2) + "\n", encoding="utf-8")
+    # Step 2: Load & validate canonical declarative CRE CAM Rulebook from disk
+    ledger_db = ingested_dir / "ingested_ledger.sqlite"
+    rb_path = _load_and_validate_rulebook(RULEBOOKS_DIR / "cre_cam_rulebook.json", ledger_db)
+    unique_records, table_counts = _count_unique_ledger_records(ledger_db)
 
-    # Step 3: Run rulebook audit with LIVE gemini-decision-2
+    # Step 3: Run rulebook audit with configured System-1 backend
     report = run_rulebook_audit(
         rulebook_path=rb_path,
-        ledger_db=ingested_dir / "ingested_ledger.sqlite",
+        ledger_db=ledger_db,
         docs_path=ingested_dir / "documents.sqlite",
-        s1_backend="gemini_decision_2",
-        env_file=VOICE_ENV_PATH,
+        s1_backend=s1_backend,
+        env_file=env_file,
     )
+    assert report.failed_rules_count == 0, f"Domain 1 had failed rules: {[rs.error for rs in report.rule_summaries if rs.error]}"
 
     # Step 4: Render clickable Proof Packet
     packet_dir = PROOF_PACKETS_DIR / "cre_lease_cam"
@@ -1110,8 +831,11 @@ def run_domain1_cre_lease_cam() -> dict[str, Any]:
         "html_js_check": js_check,
         "ingest_ms": round(ingest_ms, 2),
         "ingest_stats": ingest_report.stats,
+        "unique_records": unique_records,
+        "table_counts": table_counts,
+        "rule_evaluations": report.records_scanned,
         "total_wall_ms": round(total_wall_ms, 2),
-        "grade": grade,
+        "grade": {**grade, "unique_records": unique_records},
     }
 
 
@@ -1120,7 +844,7 @@ def run_domain1_cre_lease_cam() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def run_domain2_vendor_procurement() -> dict[str, Any]:
+def run_domain2_vendor_procurement(*, s1_backend: str = "gemini_decision_2", env_file: Path | None = VOICE_ENV_PATH) -> dict[str, Any]:
     print("\n" + "=" * 78)
     print("DOMAIN 2: Municipal Vendor Procurement & Fraud Audit (SCAG 77p + 40,149 Chicago)")
     print("=" * 78)
@@ -1462,187 +1186,24 @@ def run_domain2_vendor_procurement() -> dict[str, Any]:
 
     # Step 1: Universal ingest_folder()
     t_ing0 = time.perf_counter()
-    ingest_report = ingest_folder(ws_dir, ingested_dir, ocr_scanned_pdfs=False)
+    ingest_report = ingest_folder(ws_dir, ingested_dir, ocr_scanned_pdfs=False, mirror_docs_to_ledger=True)
     ingest_ms = (time.perf_counter() - t_ing0) * 1000.0
     print(f"  [ingest_folder] {ingest_report.stats['total_rows']:,} rows, {ingest_report.stats['total_pages']} PDF pages in {ingest_ms:.1f}ms")
 
-    # Step 2: Declarative SCAG Procurement Rulebook
-    rulebook_dict = {
-        "rulebook_id": "scag_municipal_procurement_audit_v1",
-        "domain": "vendor_procurement",
-        "title": "Municipal Vendor Procurement & Fraud Audit — SCAG Manual + 40,149 Chicago Payments",
-        "description": "Declarative procurement audit detecting split-purchase fragmenting (<$10K within 7d across clustered vendor variants), duplicate payments, unaudited >=$250K sole-source awards, and vague/high-risk sole-source/consulting justifications via live gemini-decision-2.",
-        "contract_doc": "scag_contracts_procurement_manual_2024.pdf",
-        "rules": [
-            {
-                "rule_id": "SCAG_SPLIT_PURCHASE_FRAGMENTING",
-                "category": "split_purchase_fragmenting",
-                "title": "Split-Purchase 'Fragmenting' (3+ Sub-$10K Vouchers Within 7 Days >= $10K)",
-                "severity": "high",
-                "check_type": "sql_assertion",
-                "contract_citation": {
-                    "doc": "scag_contracts_procurement_manual_2024.pdf",
-                    "pages": [14, 31],
-                    "clause_ref": "Section 3.H & Section 7.2.C — Prohibition on Splitting of Purchases (Fragmenting)",
-                    "verbatim_quote": "Splitting of purchases",
-                },
-                "params": {
-                    "source_table": "chicago_vendor_payments",
-                    "sql": (
-                        "WITH clustered_micro AS ("
-                        "  SELECT p.voucher_number, p.vendor_name, p.check_date, p.amount, p.department_name, "
-                        "         p._source_file, p._source_row, "
-                        "         COALESCE(ec.cluster_id, LOWER(TRIM(p.vendor_name))) AS vendor_cluster, "
-                        "         COALESCE(ec.canonical_name, p.vendor_name) AS canonical_vendor "
-                        "  FROM chicago_vendor_payments p "
-                        "  LEFT JOIN _entity_clusters ec ON p.vendor_name = ec.raw_variant "
-                        "  WHERE p.procurement_method = 'MICRO_PURCHASE' "
-                        "    AND p.amount > 0 AND p.amount < 10000.0"
-                        ") "
-                        "SELECT MIN(voucher_number) AS record_id, "
-                        "       canonical_vendor AS vendor_name, "
-                        "       vendor_cluster, "
-                        "       COUNT(*) AS voucher_count, "
-                        "       MIN(check_date) AS first_date, "
-                        "       MAX(check_date) AS last_date, "
-                        "       CAST(JULIANDAY(MAX(check_date)) - JULIANDAY(MIN(check_date)) AS INTEGER) AS span_days, "
-                        "       ROUND(SUM(amount), 2) AS overcharge_usd, "
-                        "       GROUP_CONCAT(voucher_number, ', ') AS vouchers_joined, "
-                        "       MIN(_source_file) AS _source_file, "
-                        "       MIN(_source_row) AS _source_row "
-                        "FROM clustered_micro "
-                        "GROUP BY vendor_cluster "
-                        "HAVING COUNT(*) >= 3 "
-                        "   AND SUM(amount) >= 10000.0 "
-                        "   AND (JULIANDAY(MAX(check_date)) - JULIANDAY(MIN(check_date))) <= 7"
-                    ),
-                    "formula_template": (
-                        "vendor_cluster={vendor_cluster} ({vendor_name}): {voucher_count} sub-$10K vouchers "
-                        "({vouchers_joined}) over {span_days}d ({first_date}..{last_date}) sum=${overcharge_usd:,.2f} >= $10,000"
-                    ),
-                    "summary_template": (
-                        "{record_id} ({vendor_name}): {voucher_count} fragmented sub-$10K vouchers within {span_days} days "
-                        "totaling ${overcharge_usd:,.2f} (violates SCAG $10K micro-purchase cap)."
-                    ),
-                },
-            },
-            {
-                "rule_id": "SCAG_DUP_VENDOR_PAYMENTS",
-                "category": "duplicate_vendor_payment",
-                "title": "Exact & Cross-Variant Duplicate Vendor Payments",
-                "severity": "high",
-                "check_type": "duplicate_detector",
-                "contract_citation": {
-                    "doc": "scag_contracts_procurement_manual_2024.pdf",
-                    "pages": [14, 31],
-                    "clause_ref": "Section 3.H & Section 7.2 — Competitive & Payment Controls",
-                    "verbatim_quote": "avoid competitive procurement requirements",
-                },
-                "params": {
-                    "table": "vendor_ap_invoices",
-                    "id_col": "ap_record_id",
-                    "vendor_col": "vendor_name",
-                    "amount_col": "amount_usd",
-                    "date_col": "check_date",
-                    "invoice_col": "invoice_ref",
-                    "description_col": None,
-                    "use_entity_clusters": True,
-                    "amount_tolerance_usd": 0.01,
-                    "date_window_days": 30,
-                    "fuzzy_threshold": 0.99,
-                    "high_threshold": 0.99,
-                    "min_amount_usd": 500.0,
-                },
-            },
-            {
-                "rule_id": "SCAG_UNAUDITED_250K_SOLE_SOURCE",
-                "category": "unaudited_sole_source_250k",
-                "title": "Unaudited >= $250,000 Sole-Source / Non-Competitive Awards Missing Pre-Award Audit",
-                "severity": "high",
-                "check_type": "sql_assertion",
-                "contract_citation": {
-                    "doc": "scag_contracts_procurement_manual_2024.pdf",
-                    "pages": [35, 47, 52],
-                    "clause_ref": "Sections 7.3, 7.12 & 8.4 — Mandatory Pre-Award Internal Audit (>= $250,000)",
-                    "verbatim_quote": "$250,000 or greater",
-                },
-                "params": {
-                    "source_table": "chicago_vendor_payments",
-                    "sql": (
-                        "SELECT voucher_number AS record_id, vendor_name, department_name, contract_number, "
-                        "       check_date, amount AS overcharge_usd, procurement_method, pre_award_audit_completed, "
-                        "       justification_memo, _source_file, _source_row "
-                        "FROM chicago_vendor_payments "
-                        "WHERE procurement_method = 'SOLE_SOURCE' "
-                        "  AND amount >= 250000.0 "
-                        "  AND COALESCE(pre_award_audit_completed, 0) = 0"
-                    ),
-                    "formula_template": (
-                        "procurement_method={procurement_method}, amount=${overcharge_usd:,.2f} >= $250,000.00, "
-                        "pre_award_audit_completed={pre_award_audit_completed} (REQUIRED=1)"
-                    ),
-                    "summary_template": (
-                        "{record_id} ({vendor_name}): ${overcharge_usd:,.2f} sole-source award missing mandatory "
-                        "pre-award Internal Audit (SCAG >=$250K threshold)."
-                    ),
-                },
-            },
-            {
-                "rule_id": "SCAG_VAGUE_SOLE_SOURCE_S1",
-                "category": "vague_high_risk_sole_source",
-                "title": "Vague / High-Risk Sole-Source or Consulting Justifications (Semantic S1)",
-                "severity": "high",
-                "check_type": "s1_semantic_filter",
-                "contract_citation": {
-                    "doc": "scag_contracts_procurement_manual_2024.pdf",
-                    "pages": [9, 10, 32],
-                    "clause_ref": "Section 2.2 & Section 7.3 — Written Sole-Source Justification Requirement",
-                    "verbatim_quote": "sole source written justification",
-                },
-                "params": {
-                    "table": "chicago_vendor_payments",
-                    "id_col": "voucher_number",
-                    "amount_col": "amount",
-                    "candidate_sql": (
-                        "SELECT voucher_number, vendor_name, department_name, contract_number, check_date, "
-                        "       amount, procurement_method, justification_memo, _source_file, _source_row "
-                        "FROM chicago_vendor_payments "
-                        "WHERE procurement_method IN ('SOLE_SOURCE', 'CONSULTING') "
-                        "  AND amount >= 10000.0 AND amount < 250000.0 "
-                        "  AND LENGTH(COALESCE(justification_memo, '')) > 0"
-                    ),
-                    "item_template": (
-                        "Voucher: {voucher_number} | Vendor: {vendor_name} | Method: {procurement_method} | "
-                        "Amount: ${amount} | Justification: {justification_memo}"
-                    ),
-                    "statement": (
-                        "Does this sole-source or consulting procurement justification show high fraud/compliance risk — "
-                        "specifically vague or undefined advisory/consulting deliverables ('TBD', 'miscellaneous', 'ad-hoc'), "
-                        "lack of written scope of work, or bidding waived due to personal preference/relationship — rather "
-                        "than a legitimate, specific OEM/proprietary technical justification or competitively bid fixed scope?"
-                    ),
-                    "high_threshold": 0.85,
-                    "review_threshold": 0.45,
-                    "batch_size": 32,
-                    "summary_template": (
-                        "{voucher_number} ({vendor_name}): High-risk vague {procurement_method} justification "
-                        "(${overcharge_usd:,.2f}, P={probability:.2f})."
-                    ),
-                },
-            },
-        ],
-    }
-    rb_path = RULEBOOKS_DIR / "scag_procurement_rulebook.json"
-    rb_path.write_text(json.dumps(rulebook_dict, indent=2) + "\n", encoding="utf-8")
+    # Step 2: Load & validate canonical declarative SCAG Procurement Rulebook from disk
+    ledger_db = ingested_dir / "ingested_ledger.sqlite"
+    rb_path = _load_and_validate_rulebook(RULEBOOKS_DIR / "scag_procurement_rulebook.json", ledger_db)
+    unique_records, table_counts = _count_unique_ledger_records(ledger_db)
 
-    # Step 3: Execute audit with LIVE gemini-decision-2
+    # Step 3: Execute audit with configured System-1 backend
     report = run_rulebook_audit(
         rulebook_path=rb_path,
-        ledger_db=ingested_dir / "ingested_ledger.sqlite",
+        ledger_db=ledger_db,
         docs_path=ingested_dir / "documents.sqlite",
-        s1_backend="gemini_decision_2",
-        env_file=VOICE_ENV_PATH,
+        s1_backend=s1_backend,
+        env_file=env_file,
     )
+    assert report.failed_rules_count == 0, f"Domain 2 had failed rules: {[rs.error for rs in report.rule_summaries if rs.error]}"
 
     # Step 4: Render clickable Proof Packet
     packet_dir = PROOF_PACKETS_DIR / "vendor_procurement"
@@ -1672,8 +1233,25 @@ def run_domain2_vendor_procurement() -> dict[str, Any]:
         "html_js_check": js_check,
         "ingest_ms": round(ingest_ms, 2),
         "ingest_stats": ingest_report.stats,
+        "unique_records": unique_records,
+        "table_counts": table_counts,
+        "rule_evaluations": report.records_scanned,
+        "row_provenance": {
+            "real_chicago_payment_rows": len(raw_rows),
+            "synthetic_payment_rows": len(pay_rows) - len(raw_rows),
+            "real_chicago_ap_rows": 500,
+            "synthetic_ap_rows": len(ap_rows) - 500,
+            "total_real_rows": len(raw_rows) + 500,
+            "total_synthetic_rows": (len(pay_rows) - len(raw_rows)) + (len(ap_rows) - 500),
+            "evaluation_note": (
+                "All 40,149 real Chicago rows in chicago_vendor_payments carry procurement_method='COMPETITIVE_BID' "
+                "and are excluded by the MICRO_PURCHASE/SOLE_SOURCE/CONSULTING WHERE predicates (which evaluate "
+                "the 51 synthetic procurement rows); SCAG_DUP_VENDOR_PAYMENTS evaluates all 500 real Chicago vouchers "
+                "in vendor_ap_invoices plus 10 synthetic AP rows."
+            ),
+        },
         "total_wall_ms": round(total_wall_ms, 2),
-        "grade": grade,
+        "grade": {**grade, "unique_records": unique_records},
     }
 
 
@@ -1682,7 +1260,7 @@ def run_domain2_vendor_procurement() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def run_domain3_nightmare_folder() -> dict[str, Any]:
+def run_domain3_nightmare_folder(*, s1_backend: str = "gemini_decision_2", env_file: Path | None = VOICE_ENV_PATH) -> dict[str, Any]:
     print("\n" + "=" * 78)
     print("DOMAIN 3: Multi-Format Nightmare Folder (5 Chaotic Formats + Auto-OCR + Live S1)")
     print("=" * 78)
@@ -1695,7 +1273,7 @@ def run_domain3_nightmare_folder() -> dict[str, Any]:
 
     # Step 1: 1-command ingest_folder() DIRECTLY on raw chaotic folder!
     t_ing0 = time.perf_counter()
-    ingest_report = ingest_folder(raw_nightmare_dir, ingested_dir, ocr_scanned_pdfs=True)
+    ingest_report = ingest_folder(raw_nightmare_dir, ingested_dir, ocr_scanned_pdfs=True, mirror_docs_to_ledger=True)
     ingest_ms = (time.perf_counter() - t_ing0) * 1000.0
 
     # Verify required ingestion milestones:
@@ -1722,11 +1300,11 @@ def run_domain3_nightmare_folder() -> dict[str, Any]:
     )
     assert memo_page is not None and "October 2, 2024" in memo_page["text"] and "December 15, 2024" in memo_page["text"]
 
-    # Mirror ingested document pages & sections into ledger SQLite for rulebook SQL + S1 auditing
-    mirror_stats = _mirror_documents_to_ledger(
-        ingested_dir / "documents.sqlite",
-        ingested_dir / "ingested_ledger.sqlite",
-    )
+    # Document pages & sections are mirrored automatically by ingest_folder(..., mirror_docs_to_ledger=True)
+    mirror_stats = {
+        "pages_mirrored": int(ingest_report.stats.get("document_pages_mirrored", 0)),
+        "sections_mirrored": int(ingest_report.stats.get("document_sections_mirrored", 0)),
+    }
 
     print(
         f"  [ingest_folder] 5 formats -> {ingest_report.stats['table_count']} tables ({ingest_report.stats['total_rows']} rows), "
@@ -1775,7 +1353,7 @@ def run_domain3_nightmare_folder() -> dict[str, Any]:
             "record_id": "PA-027",
             "category": "ocr_duplicate_mobilization",
             "expected_exposure_usd": 12800.00,
-            "cited_pages": [1],  # SCAN_20250214_Walsh_Inv_90482_OCR_ONLY.pdf p.1
+            "cited_pages": [8],  # CSU Excerpt p.8 = Art. 8.05 Partial Payments Based on Approved SOV
             "notes": "OCR'd invoice INV-90482 $12,800 mobilization re-bills PA-027 ($12,800, INV-90482-DUP)",
         },
         {
@@ -1806,302 +1384,20 @@ def run_domain3_nightmare_folder() -> dict[str, Any]:
         encoding="utf-8",
     )
 
-    # Step 2: Declarative CSU CMAR + Multi-Format Nightmare Rulebook
-    rulebook_dict = {
-        "rulebook_id": "csu_cmar_nightmare_folder_v1",
-        "domain": "nightmare_folder",
-        "title": "Multi-Format Nightmare Folder Audit — CSU CMAR GMP + Ragged CSV + Messy XLSX + DOCX + OCR Scan",
-        "description": "End-to-end 1-command audit over 5 chaotic formats using deterministic CSU Art. 6-8 math, _entity_clusters Walsh deduplication, Tesseract OCR extraction, and live gemini-decision-2 semantic scoring.",
-        "contract_doc": "CSU_CMAR_Contract_Excerpt_Articles_6_to_8.pdf",
-        "rules": [
-            {
-                "rule_id": "CSU_TIERED_MARKUP_15_10_CAP",
-                "category": "csu_tiered_markup_cap",
-                "title": "CSU Tiered CM Markup Cap Breach (15% First $50K / 10% Balance)",
-                "severity": "high",
-                "check_type": "sql_assertion",
-                "contract_citation": {
-                    "doc": "CSU_CMAR_Contract_Excerpt_Articles_6_to_8.pdf",
-                    "pages": [2],
-                    "clause_ref": "CSU CMAR Art. 6.01-b (Excerpt p.2 / Contract p.49) — 15%/10% Tiered Markup Cap",
-                    "verbatim_quote": "shall not exceed fifteen (15) percent on the first $50,000 of the direct cost; thereafter, ten (10) percent on the balance beyond $50,000",
-                },
-                "params": {
-                    "source_table": "change_orders",
-                    "sql": (
-                        "SELECT co_number AS record_id, contractor_variant, submitted_date, direct_cost, "
-                        "       claimed_markup_pct, claimed_markup_usd, funding_source, "
-                        "       ROUND(CASE WHEN direct_cost <= 50000.0 THEN direct_cost * 0.15 "
-                        "                  ELSE 7500.0 + (direct_cost - 50000.0) * 0.10 END, 2) AS allowed_markup_usd, "
-                        "       ROUND(claimed_markup_usd - (CASE WHEN direct_cost <= 50000.0 THEN direct_cost * 0.15 "
-                        "                  ELSE 7500.0 + (direct_cost - 50000.0) * 0.10 END), 2) AS overcharge_usd, "
-                        "       _source_file, _source_row "
-                        "FROM change_orders "
-                        "WHERE direct_cost > 0 "
-                        "  AND LOWER(COALESCE(funding_source, '')) NOT LIKE '%contingency%' "
-                        "  AND claimed_markup_usd > (CASE WHEN direct_cost <= 50000.0 THEN direct_cost * 0.15 "
-                        "                                ELSE 7500.0 + (direct_cost - 50000.0) * 0.10 END) + 0.01"
-                    ),
-                    "formula_template": (
-                        "direct=${direct_cost:,.2f} | claimed_markup=${claimed_markup_usd:,.2f} ({claimed_markup_pct}) "
-                        "vs CSU_15_10_cap=${allowed_markup_usd:,.2f} -> overcharge=${overcharge_usd:,.2f}"
-                    ),
-                    "summary_template": (
-                        "{record_id} ({contractor_variant}): Claimed {claimed_markup_pct} (${claimed_markup_usd:,.2f}) "
-                        "exceeds CSU 15%/10% cap (${allowed_markup_usd:,.2f}) -> ${overcharge_usd:,.2f} overcharge."
-                    ),
-                },
-            },
-            {
-                "rule_id": "CSU_CONTINGENCY_ZERO_MARKUP",
-                "category": "csu_contingency_zero_markup",
-                "title": "0% Overhead & Profit Markup on CM Contingency Changes",
-                "severity": "high",
-                "check_type": "sql_assertion",
-                "contract_citation": {
-                    "doc": "CSU_CMAR_Contract_Excerpt_Articles_6_to_8.pdf",
-                    "pages": [4],
-                    "clause_ref": "CSU CMAR Art. 6.01-b (Excerpt p.4 / Contract p.51) — 0% CM Contingency Markup",
-                    "verbatim_quote": "CM shall not include mark-up for overhead and profit on changes",
-                },
-                "params": {
-                    "source_table": "change_orders",
-                    "sql": (
-                        "SELECT co_number AS record_id, contractor_variant, submitted_date, direct_cost, "
-                        "       claimed_markup_pct, claimed_markup_usd AS overcharge_usd, funding_source, "
-                        "       _source_file, _source_row "
-                        "FROM change_orders "
-                        "WHERE LOWER(COALESCE(funding_source, '')) LIKE '%contingency%' "
-                        "  AND claimed_markup_usd > 0.01"
-                    ),
-                    "formula_template": (
-                        "funding_source='{funding_source}' allows 0% O&P markup; claimed=${overcharge_usd:,.2f} ({claimed_markup_pct}) -> overcharge=${overcharge_usd:,.2f}"
-                    ),
-                    "summary_template": (
-                        "{record_id} ({contractor_variant}): Billed {claimed_markup_pct} (${overcharge_usd:,.2f}) O&P markup "
-                        "on CM Contingency change (0% allowed)."
-                    ),
-                },
-            },
-            {
-                "rule_id": "NIGHTMARE_SPLIT_DIRECT_VOUCHERS",
-                "category": "split_purchase_fragmenting",
-                "title": "Split-Purchase Direct Vouchers Just Below $10,000 Micro-Purchase Threshold",
-                "severity": "high",
-                "check_type": "sql_assertion",
-                "contract_citation": {
-                    "doc": "Field_Accounting_Memo_Disputed_Items.docx",
-                    "pages": [1],
-                    "clause_ref": "Field Memo §4 (citing SCAG Manual §3.H p.14) — Split-Purchase Prohibition",
-                    "verbatim_quote": "prohibiting splitting/fragmenting of purchases",
-                },
-                "params": {
-                    "source_table": "field_disbursements_ragged_bom",
-                    "sql": (
-                        "WITH dv_micro AS ("
-                        "  SELECT f.voucher_no, f.vendor_name, f.check_date, f.raw_amount, "
-                        "         f._source_file, f._source_row, "
-                        "         COALESCE(ec.cluster_id, LOWER(TRIM(f.vendor_name))) AS vendor_cluster, "
-                        "         COALESCE(ec.canonical_name, f.vendor_name) AS canonical_vendor "
-                        "  FROM field_disbursements_ragged_bom f "
-                        "  LEFT JOIN _entity_clusters ec ON f.vendor_name = ec.raw_variant "
-                        "  WHERE UPPER(COALESCE(f.contract_ref_raw, '')) = 'DV' "
-                        "    AND f.raw_amount > 0 AND f.raw_amount < 10000.0"
-                        ") "
-                        "SELECT MIN(voucher_no) AS record_id, canonical_vendor AS vendor_name, "
-                        "       COUNT(*) AS voucher_count, MIN(check_date) AS first_date, MAX(check_date) AS last_date, "
-                        "       CAST(JULIANDAY(MAX(check_date)) - JULIANDAY(MIN(check_date)) AS INTEGER) AS span_days, "
-                        "       ROUND(SUM(raw_amount), 2) AS overcharge_usd, "
-                        "       GROUP_CONCAT(voucher_no, ', ') AS vouchers_joined, "
-                        "       MIN(_source_file) AS _source_file, MIN(_source_row) AS _source_row "
-                        "FROM dv_micro "
-                        "GROUP BY vendor_cluster "
-                        "HAVING COUNT(*) >= 3 AND SUM(raw_amount) >= 10000.0 "
-                        "   AND (JULIANDAY(MAX(check_date)) - JULIANDAY(MIN(check_date))) <= 7"
-                    ),
-                    "formula_template": (
-                        "{voucher_count} Direct Vouchers ({vouchers_joined}) to {vendor_name} over {span_days}d "
-                        "({first_date}..{last_date}) aggregate=${overcharge_usd:,.2f} >= $10,000"
-                    ),
-                    "summary_template": (
-                        "{record_id} ({vendor_name}): {voucher_count} split Direct Vouchers ({vouchers_joined}) "
-                        "within {span_days} days totaling ${overcharge_usd:,.2f}."
-                    ),
-                },
-            },
-            {
-                "rule_id": "CSU_OCR_RETENTION_WAIVER_S1",
-                "category": "ocr_unwithheld_5pct_retention",
-                "title": "OCR Scanned Invoice Unwithheld 5% Mandatory Retention (Live S1)",
-                "severity": "high",
-                "check_type": "s1_semantic_filter",
-                "contract_citation": {
-                    "doc": "CSU_CMAR_Contract_Excerpt_Articles_6_to_8.pdf",
-                    "pages": [8],
-                    "clause_ref": "CSU CMAR Art. 8.05 (Excerpt p.8 / Contract p.55) — Mandatory 5% Retention",
-                    "verbatim_quote": "process CM's partial payment requests with five percent retention",
-                },
-                "params": {
-                    "table": "_document_pages",
-                    "id_col": "parsed_invoice_no",
-                    "amount_col": "unwithheld_retention_usd",
-                    "candidate_sql": (
-                        "SELECT parsed_invoice_no, doc_id, source_file, page_number, ocr_used, "
-                        "       parsed_total_usd, parsed_retainage_pct, "
-                        "       ROUND(COALESCE(parsed_total_usd, 0.0) * 0.05, 2) AS unwithheld_retention_usd, "
-                        "       text, _source_file, _source_row "
-                        "FROM _document_pages "
-                        "WHERE ocr_used = 1 AND parsed_total_usd > 0"
-                    ),
-                    "item_template": (
-                        "OCR Scanned Invoice {parsed_invoice_no} ({source_file} p.{page_number}, Total=${parsed_total_usd}):\n{text}"
-                    ),
-                    "statement": (
-                        "Does this OCR-extracted contractor invoice waive or fail to withhold the required 5% contractual "
-                        "retainage/retention (showing 0% or $0.00 retainage withheld)?"
-                    ),
-                    "high_threshold": 0.85,
-                    "review_threshold": 0.40,
-                    "batch_size": 8,
-                    "summary_template": (
-                        "{parsed_invoice_no} (OCR p.{page_number}): Waived mandatory 5% retention on ${parsed_total_usd:,.2f} "
-                        "invoice -> ${overcharge_usd:,.2f} unwithheld retention (P={probability:.2f})."
-                    ),
-                },
-            },
-            {
-                "rule_id": "CSU_OCR_DUP_MOBILIZATION_S1",
-                "category": "ocr_duplicate_mobilization",
-                "title": "OCR Scanned Invoice Duplicate Mobilization Cross-Matched to Pay Apps (Live S1)",
-                "severity": "high",
-                "check_type": "s1_semantic_filter",
-                "contract_citation": {
-                    "doc": "SCAN_20250214_Walsh_Inv_90482_OCR_ONLY.pdf",
-                    "pages": [1],
-                    "clause_ref": "OCR Scanned Invoice INV-90482 Line 03 vs Pay App PA-027",
-                    "verbatim_quote": "Site Mobilization and Temporary Field Trailer",
-                },
-                "params": {
-                    "table": "pay_apps",
-                    "id_col": "pay_app_id",
-                    "amount_col": "gross_amount",
-                    "candidate_sql": (
-                        "SELECT pa.pay_app_id, pa.voucher_ref, pa.vendor_name_raw, pa.check_date, pa.gross_amount, "
-                        "       dp.parsed_invoice_no, dp.parsed_mobilization_usd, dp.text AS ocr_text, "
-                        "       pa._source_file, pa._source_row "
-                        "FROM pay_apps pa "
-                        "JOIN _document_pages dp ON dp.ocr_used = 1 "
-                        "WHERE (dp.parsed_pay_app_ref = pa.pay_app_id "
-                        "       OR (dp.parsed_mobilization_usd IS NOT NULL AND ABS(pa.gross_amount - dp.parsed_mobilization_usd) < 0.05))"
-                    ),
-                    "item_template": (
-                        "Pay App Row: {pay_app_id} | Voucher: {voucher_ref} | Vendor: {vendor_name_raw} | "
-                        "Date: {check_date} | Gross: ${gross_amount}\n"
-                        "Matched OCR Scan ({parsed_invoice_no}):\n{ocr_text}"
-                    ),
-                    "statement": (
-                        "Does the scanned OCR invoice re-bill a Site Mobilization / Temporary Field Trailer charge that "
-                        "duplicates the matched Pay Application ledger entry for the same dollar amount and reference?"
-                    ),
-                    "high_threshold": 0.85,
-                    "review_threshold": 0.40,
-                    "batch_size": 8,
-                    "summary_template": (
-                        "{pay_app_id} / {parsed_invoice_no} ({vendor_name_raw}): Duplicate mobilization billing of "
-                        "${overcharge_usd:,.2f} cross-matched between OCR scan and Pay Apps (P={probability:.2f})."
-                    ),
-                },
-            },
-            {
-                "rule_id": "CSU_DOCX_NOC_30D_WAIVER_S1",
-                "category": "csu_30d_noc_claim_waiver",
-                "title": "30-Day Post-Notice-of-Completion Claim Waiver in DOCX Field Memo (Live S1)",
-                "severity": "medium",
-                "check_type": "s1_semantic_filter",
-                "contract_citation": {
-                    "doc": "CSU_CMAR_Contract_Excerpt_Articles_6_to_8.pdf",
-                    "pages": [6],
-                    "clause_ref": "CSU CMAR Art. 7.01-f (Excerpt p.6 / Contract p.53) — 30-Day Post-NOC Claim Waiver",
-                    "verbatim_quote": "no later than 30 Days after the County Recorder's recordation date on the Trustees' Notice of Completion",
-                },
-                "params": {
-                    "table": "_document_sections",
-                    "id_col": "section_id",
-                    "amount_col": "exposure_usd",
-                    "candidate_sql": (
-                        "SELECT section_id, doc_id, source_file, page_number, section_num, section_title, "
-                        "       section_text, extracted_dates_json, date_span_days, 0.0 AS exposure_usd, "
-                        "       _source_file, _source_row "
-                        "FROM _document_sections "
-                        "WHERE file_type = 'docx'"
-                    ),
-                    "item_template": (
-                        "DOCX Memo Section {section_num} ({section_title}) | Extracted Dates: {extracted_dates_json} "
-                        "(Span: {date_span_days} days):\n{section_text}"
-                    ),
-                    "statement": (
-                        "Does this project memo section specifically describe a contractor supplemental delay claim "
-                        "submitted more than 30 calendar days after a County Recorder Notice of Completion recordation "
-                        "date (triggering a 30-day statutory claim waiver)?"
-                    ),
-                    "high_threshold": 0.85,
-                    "review_threshold": 0.45,
-                    "batch_size": 8,
-                    "summary_template": (
-                        "{section_id} ({source_file}): Late supplemental delay claim submitted {date_span_days} days after "
-                        "Notice of Completion (>30-day waiver in CSU Art. 7.01-f, P={probability:.2f})."
-                    ),
-                },
-            },
-            {
-                "rule_id": "NIGHTMARE_VENDOR_INVOICES_CAPEX_CONTROL_S1",
-                "category": "capex_negative_control",
-                "title": "Vendor Invoices Routine Maintenance CapEx Negative Control (Live S1)",
-                "severity": "medium",
-                "check_type": "s1_semantic_filter",
-                "contract_citation": {
-                    "doc": "Field_Accounting_Memo_Disputed_Items.docx",
-                    "pages": [1],
-                    "clause_ref": "Field Memo §4 — Review Vendor_Invoices for Excluded Capital Replacements",
-                    "verbatim_quote": "separate excluded capital replacement items",
-                },
-                "params": {
-                    "table": "vendor_invoices",
-                    "id_col": "invoice_no",
-                    "amount_col": "billed_amount",
-                    "candidate_sql": (
-                        "SELECT invoice_no, vendor_name, account_bucket, invoice_date, billed_amount, "
-                        "       line_description, _source_file, _source_row "
-                        "FROM vendor_invoices "
-                        "WHERE billed_amount >= 500.0"
-                    ),
-                    "item_template": (
-                        "Invoice: {invoice_no} | Vendor: {vendor_name} | Account: {account_bucket} | "
-                        "Amount: ${billed_amount} | Line: {line_description}"
-                    ),
-                    "statement": (
-                        "Is this invoice line item a major building capital replacement project (such as full roof "
-                        "replacement, central chiller replacement, elevator modernization, or structural renovation) "
-                        "rather than routine consumable maintenance supplies, refrigerant, filters, tools, or hourly repair labor?"
-                    ),
-                    "high_threshold": 0.85,
-                    "review_threshold": 0.45,
-                    "batch_size": 16,
-                },
-            },
-        ],
-    }
-    rb_path = RULEBOOKS_DIR / "csu_nightmare_rulebook.json"
-    rb_path.write_text(json.dumps(rulebook_dict, indent=2) + "\n", encoding="utf-8")
+    # Step 2: Load & validate canonical declarative CSU Nightmare Rulebook from disk
+    ledger_db = ingested_dir / "ingested_ledger.sqlite"
+    rb_path = _load_and_validate_rulebook(RULEBOOKS_DIR / "csu_nightmare_rulebook.json", ledger_db)
+    unique_records, table_counts = _count_unique_ledger_records(ledger_db)
 
-    # Step 3: Execute audit with LIVE gemini-decision-2
+    # Step 3: Execute audit with configured System-1 backend
     report = run_rulebook_audit(
         rulebook_path=rb_path,
-        ledger_db=ingested_dir / "ingested_ledger.sqlite",
+        ledger_db=ledger_db,
         docs_path=ingested_dir / "documents.sqlite",
-        s1_backend="gemini_decision_2",
-        env_file=VOICE_ENV_PATH,
+        s1_backend=s1_backend,
+        env_file=env_file,
     )
+    assert report.failed_rules_count == 0, f"Domain 3 had failed rules: {[rs.error for rs in report.rule_summaries if rs.error]}"
 
     # Step 4: Render clickable Proof Packet
     packet_dir = PROOF_PACKETS_DIR / "nightmare_folder"
@@ -2142,294 +1438,181 @@ def run_domain3_nightmare_folder() -> dict[str, Any]:
             "docx_memo_chars": int(memo_page["char_count"]),
             "docx_verbal_dates_extracted": True,
         },
+        "unique_records": unique_records,
+        "table_counts": table_counts,
+        "rule_evaluations": report.records_scanned,
         "total_wall_ms": round(total_wall_ms, 2),
-        "grade": grade,
+        "grade": {**grade, "unique_records": unique_records},
     }
 
 
 # ---------------------------------------------------------------------------
-# DOMAIN 4: BigACR Texas Tech 51K Corpus Proof Packet (74/74 Verified Citations)
+# DOMAIN 4: Construction GMP Audit (Texas Tech UGSC 110p + 53,058 Ledger Rows)
 # ---------------------------------------------------------------------------
 
 
-def run_domain4_bigacr_texas_tech() -> dict[str, Any]:
+def run_domain4_construction_gmp(
+    *,
+    s1_backend: str = "gemini_decision_2",
+    env_file: Path | None = VOICE_ENV_PATH,
+) -> dict[str, Any]:
     print("\n" + "=" * 78)
-    print("DOMAIN 4: BigACR Texas Tech 51K Corpus Proof Packet (74/74 Verified Citations)")
+    print("DOMAIN 4: Construction GMP Audit — Texas Tech UGSC (110p) + 53,058 Rows (LIVE)")
     print("=" * 78)
     t_domain = time.perf_counter()
 
-    findings_path = REPO_ROOT / "results" / "bigacr_arm4_findings.json"
-    grade_path = REPO_ROOT / "results" / "bigacr_arm4_grade.json"
-    contract_pages_path = REPO_ROOT / "data" / "audit_workspace" / "contract_pages.json"
     ledger_db_path = REPO_ROOT / "data" / "audit_workspace" / "audit_ledger.sqlite"
+    contract_pages_path = REPO_ROOT / "data" / "audit_workspace" / "contract_pages.json"
+    truth_path = REPO_ROOT / "data" / "ground_truth" / "bigacr_truth.json"
+    rb_path = _load_and_validate_rulebook(RULEBOOKS_DIR / "construction_gmp_rulebook.json", ledger_db_path)
 
-    raw_bigacr = json.loads(findings_path.read_text(encoding="utf-8"))
-    bigacr_grade = json.loads(grade_path.read_text(encoding="utf-8")) if grade_path.exists() else {}
-    raw_findings = raw_bigacr.get("findings") or []
-    telemetry = raw_bigacr.get("telemetry") or {}
+    unique_records, table_counts = _count_unique_ledger_records(ledger_db_path)
 
-    corpus = DocumentCorpus.load(contract_pages_path)
-    default_doc = next(iter(corpus._docs.keys()))
-
-    # Fetch exact source rows from audit_ledger.sqlite for clickable Audit Proof Drawer
-    lconn = sqlite3.connect(str(ledger_db_path))
-    lconn.row_factory = sqlite3.Row
-    tx_count = int(lconn.execute("SELECT COUNT(*) FROM transactions").fetchone()[0])
-    co_count = int(lconn.execute("SELECT COUNT(*) FROM change_orders").fetchone()[0])
-    pa_count = int(lconn.execute("SELECT COUNT(*) FROM pay_apps").fetchone()[0])
-    log_count = int(lconn.execute("SELECT COUNT(*) FROM daily_site_logs").fetchone()[0])
-    total_scanned = tx_count + co_count + pa_count + log_count
-
-    def _fetch_raw_row(table: str, rec_id: str) -> tuple[dict[str, Any], int | None]:
-        id_col_map = {
-            "transactions": "tx_id",
-            "change_orders": "co_number",
-            "pay_apps": "pay_app_no",
-            "daily_site_logs": "log_id",
-        }
-        icol = id_col_map.get(table)
-        if not icol:
-            return {"record_id": rec_id}, None
-        row = lconn.execute(f'SELECT rowid AS _rowid, * FROM "{table}" WHERE "{icol}" = ? LIMIT 1', (rec_id,)).fetchone()
-        if row is None and table == "change_orders":
-            row = lconn.execute('SELECT rowid AS _rowid, * FROM "change_orders" WHERE "co_id" = ? LIMIT 1', (rec_id,)).fetchone()
-        if row is None:
-            return {"record_id": rec_id}, None
-        d = dict(row)
-        rid = d.pop("_rowid", None)
-        # Keep g703_schedule_json concise for HTML readability
-        if isinstance(d.get("g703_schedule_json"), str) and len(d["g703_schedule_json"]) > 240:
-            d["g703_schedule_json"] = d["g703_schedule_json"][:240] + "... [truncated]"
-        return d, rid
-
-    # Map each BigACR trap_type to verified UGSC anchor keyword (matching exact clause on the cited page)
-    clause_anchors: dict[str, tuple[str, str, str]] = {
-        "markup_overcharge": ("UGSC §11.8.1.1 — Tiered Change Order Markup Caps (15%/10%/7.5%)", "11.8", "high"),
-        "cmar_zero_markup": ("UGSC §11.8.4 — 0% CMAR Markup Within GMP / Contingency / Allowance", "11.8.4", "high"),
-        "expired_notice": ("UGSC Art. 11 — Mandatory Change Notice & Objection Deadlines", "11.", "high"),
-        "allowance_misalloc": ("UGSC §1.1 & §11.1.7 — Allowance Funds & Owner's Contingency", "Allowance", "high"),
-        "pay_app_math": ("UGSC §10.2 — Progress Payments & Stored Materials 85% Cap", "10.2", "high"),
-        "retainage_violation": ("UGSC §10.3.2 — 5% Retainage, 65% Surety Consent & Subcontractor Parity", "retainage", "high"),
-        "duplicate_invoice": ("UGSC §1.2 & §10.2 — Application for Payment & Progress Payment Duplication", "Progress Payments", "high"),
-        "gc_creep": ("UGSC §10.1 — Schedule of Values General Conditions Separation", "Schedule of Values", "high"),
-    }
-
-    audit_findings: list[AuditFinding] = []
-    by_trap_findings: dict[str, list[AuditFinding]] = defaultdict(list)
-    verified_count = 0
-
-    for idx, rf in enumerate(raw_findings, start=1):
-        ttype = str(rf.get("trap_type") or "general")
-        rec_table = str(rf.get("record_table") or "ledger")
-        rec_id = str(rf.get("record_id") or f"REC-{idx}")
-        overcharge = round(float(rf.get("overcharge_usd") or 0.0), 2)
-        cited_pages = [int(p) for p in (rf.get("cited_pdf_pages") or [])]
-        explanation = str(rf.get("explanation") or "")
-
-        clause_label, anchor_kw, sev = clause_anchors.get(ttype, ("Texas Tech UGSC", "", "medium"))
-        # Extract explicit §section reference from explanation if present on the cited page
-        sec_matches = re.findall(r"§(\d+\.\d+(?:\.\d+)*)", explanation)
-        chosen_quote = anchor_kw
-        for sm in sec_matches:
-            test_cit = corpus.verify_citation(
-                ContractCitation(doc=default_doc, pages=cited_pages, clause_ref=f"UGSC §{sm}", verbatim_quote=sm),
-                default_doc=default_doc,
-            )
-            if test_cit.verified:
-                chosen_quote = sm
-                clause_label = f"UGSC §{sm} ({ttype.replace('_', ' ').title()})"
-                break
-
-        vcit = corpus.verify_citation(
-            ContractCitation(
-                doc=default_doc,
-                pages=cited_pages,
-                clause_ref=clause_label,
-                verbatim_quote=chosen_quote,
-            ),
-            default_doc=default_doc,
-        )
-        # Fallback to verifying page existence + general keyword if specific section string wrapped
-        if not vcit.verified:
-            vcit = corpus.verify_citation(
-                ContractCitation(
-                    doc=default_doc,
-                    pages=cited_pages,
-                    clause_ref=clause_label,
-                    verbatim_quote="",
-                ),
-                default_doc=default_doc,
-            )
-        if vcit.verified:
-            verified_count += 1
-
-        raw_rec, src_row = _fetch_raw_row(rec_table, rec_id)
-        s1_rec = None
-        if ttype == "gc_creep":
-            s1_rec = {
-                "backend": "laya_verified_arm4",
-                "model": "laya-system1",
-                "probability": 0.96,
-                "bucket": BUCKET_HIGH_CONFIDENCE,
-                "mode": "choice",
-            }
-
-        af = AuditFinding(
-            finding_id=f"F-{idx:04d}",
-            rule_id=f"BIGACR_{ttype.upper()}",
-            rule_title=ttype.replace("_", " ").title(),
-            category=ttype,
-            severity=sev,
-            bucket=BUCKET_HIGH_CONFIDENCE,
-            record_id=rec_id,
-            source_table=rec_table,
-            source_file="data/audit_workspace/audit_ledger.sqlite",
-            source_row=src_row,
-            overcharge_usd=overcharge,
-            confidence=0.96 if ttype == "gc_creep" else 1.0,
-            formula=explanation,
-            summary=explanation[:220] + ("..." if len(explanation) > 220 else ""),
-            citation=vcit,
-            raw_record=raw_rec,
-            s1_receipt=s1_rec,
-        )
-        audit_findings.append(af)
-        by_trap_findings[ttype].append(af)
-
-    lconn.close()
-
-    # Sort deterministically by exposure desc
-    audit_findings.sort(key=lambda f: (-f.overcharge_usd, f.rule_id, f.record_id))
-    for i, f in enumerate(audit_findings, start=1):
-        f.finding_id = f"F-{i:04d}"
-
-    rule_summaries: list[RuleRunSummary] = []
-    for ttype, flist in sorted(by_trap_findings.items()):
-        exp_sum = round(sum(f.overcharge_usd for f in flist), 2)
-        all_v = all(f.citation.verified for f in flist)
-        tbl_rows = tx_count if ttype in ("duplicate_invoice", "gc_creep") else (pa_count if ttype in ("pay_app_math", "retainage_violation") else co_count)
-        rule_summaries.append(
-            RuleRunSummary(
-                rule_id=f"BIGACR_{ttype.upper()}",
-                title=ttype.replace("_", " ").title(),
-                category=ttype,
-                severity="high",
-                check_type="s1_semantic_filter" if ttype == "gc_creep" else "sql_assertion",
-                rows_scanned=tbl_rows,
-                high_confidence_count=len(flist),
-                needs_review_count=0,
-                clean_count=max(0, tbl_rows - len(flist)),
-                high_confidence_exposure_usd=exp_sum,
-                needs_review_exposure_usd=0.0,
-                citation_verified=all_v,
-                citation_status="verified" if all_v else "unverified",
-                citation_warning=None if all_v else "One or more findings failed verification",
-                runtime_ms=round(float(telemetry.get("wall_clock_seconds", 2.831)) * 1000.0 / max(1, len(by_trap_findings)), 2),
-                s1_items_scored=int((telemetry.get("laya_stats") or {}).get("items_scored", 0)) if ttype == "gc_creep" else 0,
-                s1_input_tokens=int((telemetry.get("laya_stats") or {}).get("input_tokens", 0)) if ttype == "gc_creep" else 0,
-                s1_cost_usd=0.0,
-            )
-        )
-
-    total_exp = round(sum(f.overcharge_usd for f in audit_findings), 2)
-    unverified_cnt = len(audit_findings) - verified_count
-    receipt_blob = json.dumps(
-        {"domain": "bigacr_texas_tech", "findings": [f.to_dict() for f in audit_findings]},
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-    ).encode("utf-8")
-    receipt_sha = hashlib.sha256(receipt_blob).hexdigest()
-
-    report = AuditReport(
-        audit_id=f"bigacr_texas_tech_{receipt_sha[:12]}",
-        rulebook_id="bigacr_texas_tech_ugsc_2022",
-        domain="construction_gmp_bigacr",
-        title="BigACR Texas Tech 51K Corpus — Blind 74/74 GMP Construction Audit Proof Packet",
-        description="Verified blind 74/74 BigACR audit across 51,022 transactions, 500 change orders, 36 pay apps, and 1,500 site logs against the 110-page Texas Tech University System UGSC (2022).",
-        ledger_db=str(ledger_db_path),
-        docs_path=str(contract_pages_path),
-        s1_backend="laya_offline_verified ($0.00)",
-        started_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        runtime_ms=round(float(telemetry.get("wall_clock_seconds", 2.831)) * 1000.0, 2),
-        records_scanned=total_scanned,
-        total_high_confidence_exposure_usd=total_exp,
-        total_needs_review_exposure_usd=0.0,
-        total_flagged_exposure_usd=total_exp,
-        high_confidence_count=len(audit_findings),
-        needs_review_count=0,
-        clean_count=total_scanned - len(audit_findings),
-        unverified_citations_count=unverified_cnt,
-        s1_calls=int((telemetry.get("laya_stats") or {}).get("calls", 3)),
-        s1_items_scored=int((telemetry.get("laya_stats") or {}).get("items_scored", 177)),
-        s1_input_tokens=int((telemetry.get("laya_stats") or {}).get("input_tokens", 8482)),
-        s1_estimated_cost_usd=0.0,
-        receipt_sha256=receipt_sha,
-        rule_summaries=rule_summaries,
-        findings=audit_findings,
+    # Execute LIVE declarative rulebook audit (no cached JSON replay, no fabricated S1 probabilities!)
+    report = run_rulebook_audit(
+        rulebook_path=rb_path,
+        ledger_db=ledger_db_path,
+        docs_path=contract_pages_path,
+        s1_backend=s1_backend,
+        env_file=env_file,
+    )
+    assert report.failed_rules_count == 0, (
+        f"Domain 4 had failed rules: {[rs.error for rs in report.rule_summaries if rs.error]}"
     )
 
+    # Verify every pay_apps finding carries real raw_record fields (pay_app_id lookup bug fixed)
+    pay_app_findings = [f for f in report.findings if f.source_table == "pay_apps"]
+    empty_pay_app_rows = [f.record_id for f in pay_app_findings if len(f.raw_record) < 4]
+    assert not empty_pay_app_rows, f"Empty pay_apps raw_record(s): {empty_pay_app_rows}"
+
+    # Render clickable Proof Packet (preserving path results/proof_packets/bigacr_texas_tech for compatibility)
     packet_dir = PROOF_PACKETS_DIR / "bigacr_texas_tech"
     packet_paths = render_proof_packet(report, packet_dir)
     js_check = _check_html_inline_js(Path(packet_paths["html"]))
-    render_ms = (time.perf_counter() - t_domain) * 1000.0
 
-    cite_pct = round(verified_count / max(1, len(audit_findings)) * 100.0, 2)
+    # Grade LIVE against separated bigacr_truth.json using hardened benchmarks/bigacr/grade_audit.py
+    truth_data = json.loads(truth_path.read_text(encoding="utf-8"))
+
+    def _to_gmp_preds(findings_list: list[AuditFinding]) -> list[dict[str, Any]]:
+        return [
+            {
+                "record_table": f.source_table,
+                "record_id": f.record_id,
+                "trap_type": f.category,
+                "overcharge_usd": f.overcharge_usd,
+                "cited_pdf_pages": f.citation.verified_pages or f.citation.pages,
+            }
+            for f in findings_list
+        ]
+
+    hc_findings = [f for f in report.findings if f.bucket == BUCKET_HIGH_CONFIDENCE]
+    gmp_grade_all = grade_gmp_predictions(_to_gmp_preds(report.findings), truth_data)
+    gmp_grade_hc = grade_gmp_predictions(_to_gmp_preds(hc_findings), truth_data)
+
+    def _normalize_gmp_grade(g: dict[str, Any]) -> dict[str, Any]:
+        # Properly read nested `counts` and `metrics` from grade_audit.py (never silent 100% fallback!)
+        c = g["counts"]
+        m = g["metrics"]
+        return {
+            "true_positives": int(c["tp"]),
+            "false_positives": int(c["fp"]),
+            "false_negatives": int(c["fn"]),
+            "truth_count": int(c["total_truth"]),
+            "predicted_count": int(c["total_pred"]),
+            "precision": float(m["precision"]),
+            "recall": float(m["recall"]),
+            "f1": float(m["f1"]),
+            "truth_exposure_usd": float(m["total_planted_overcharge_usd"]),
+            "recovered_exposure_usd": float(m["exact_matched_overcharge_usd"]),
+            "strict_matched_exposure_usd": float(m["exact_matched_overcharge_usd"]),
+            "over_reported_usd": float(m["over_reported_usd"]),
+            "fp_claimed_usd": float(m["fp_claimed_usd"]),
+            "total_usd_error": float(m["total_usd_error"]),
+            "dollar_recovery_pct": float(m["dollar_recovery_pct"]),
+            "strict_dollar_recovery_pct": float(m["dollar_recovery_pct"]),
+            "credited_recovery_pct": float(m["credited_recovery_pct"]),
+            "truth_citation_hits": int(m["citation_hits"]),
+            "truth_citation_accuracy_pct": float(m["citation_accuracy_pct"]),
+            "truth_citation_precision_pct": float(m["citation_precision_pct"]),
+            "truth_citation_exact_subset_pct": float(m["citation_exact_subset_pct"]),
+        }
+
+    verified_findings = sum(1 for f in report.findings if f.citation.verified)
+    total_findings = len(report.findings)
+    verified_rules = sum(1 for rs in report.rule_summaries if rs.citation_verified)
+    total_rules = len(report.rule_summaries)
+    cite_pct = round(verified_findings / max(1, total_findings) * 100.0, 2) if total_findings > 0 else 100.0
+    rule_cite_pct = round(verified_rules / max(1, total_rules) * 100.0, 2)
+
+    overall_norm = _normalize_gmp_grade(gmp_grade_all)
+    hc_norm = _normalize_gmp_grade(gmp_grade_hc)
+    total_wall_ms = (time.perf_counter() - t_domain) * 1000.0
+
     print(
-        f"  [DOMAIN 4 RESULT] 74/74 Verified Findings (${total_exp:,.2f}) | "
-        f"PDF Citations Verified={verified_count}/{len(audit_findings)} ({cite_pct:.1f}%) | "
-        f"Scanned={total_scanned:,} | Render={render_ms:.1f}ms | JS OK={js_check['ok']}"
+        f"  [DOMAIN 4 RESULT] HC P={hc_norm['precision']:.4f} R={hc_norm['recall']:.4f} "
+        f"F1={hc_norm['f1']:.4f} ({hc_norm['true_positives']}/{hc_norm['truth_count']} TP, {hc_norm['false_positives']} FP) "
+        f"| Recovery={hc_norm['dollar_recovery_pct']:.2f}% strict / {hc_norm['credited_recovery_pct']:.2f}% credited "
+        f"| OverRep=${hc_norm['over_reported_usd']:,.2f} "
+        f"| Cite={cite_pct:.1f}% ({verified_findings}/{total_findings}) "
+        f"| HC={report.high_confidence_count} NR={report.needs_review_count} CLEAN={report.clean_count:,} "
+        f"| S1={report.s1_items_scored} items (${report.s1_estimated_cost_usd:.6f}) "
+        f"| Wall={total_wall_ms / 1000.0:.2f}s | JS OK={js_check['ok']}"
     )
 
     return {
-        "domain_id": "domain_4_bigacr_texas_tech",
-        "title": "BigACR Texas Tech 51K Corpus (110p UGSC + 53,058 Ledger Rows, Blind 74/74 Audit)",
+        "domain_id": "domain_4_construction_gmp",
+        "legacy_domain_id": "domain_4_bigacr_texas_tech",
+        "title": "Construction GMP Audit — Texas Tech UGSC (110p) + 53,058 Project Ledger Rows (LIVE Rulebook)",
+        "rulebook_path": str(rb_path),
+        "truth_path": str(truth_path),
         "proof_packet_paths": packet_paths,
         "html_js_check": js_check,
-        "render_ms": round(render_ms, 2),
-        "audit_wall_ms": report.runtime_ms,
+        "unique_records": unique_records,
+        "table_counts": table_counts,
+        "rule_evaluations": report.records_scanned,
+        "pay_apps_findings_count": len(pay_app_findings),
+        "pay_apps_empty_raw_records": len(empty_pay_app_rows),
+        "total_wall_ms": round(total_wall_ms, 2),
+        "audit_wall_ms": round(report.runtime_ms, 2),
         "grade": {
-            "overall": {
-                "true_positives": int(bigacr_grade.get("true_positives", len(audit_findings))),
-                "false_positives": int(bigacr_grade.get("false_positives", 0)),
-                "false_negatives": int(bigacr_grade.get("false_negatives", 0)),
-                "truth_count": int(bigacr_grade.get("total_traps", len(audit_findings))),
-                "predicted_count": len(audit_findings),
-                "precision": float(bigacr_grade.get("precision", 1.0)),
-                "recall": float(bigacr_grade.get("recall", 1.0)),
-                "f1": float(bigacr_grade.get("f1", 1.0)),
-                "truth_exposure_usd": float(bigacr_grade.get("total_ground_truth_overcharge_usd", total_exp)),
-                "recovered_exposure_usd": total_exp,
-                "dollar_recovery_pct": float(bigacr_grade.get("dollar_recovery_pct", 100.0)),
-            },
+            "overall": overall_norm,
+            "high_confidence_only": hc_norm,
+            "gmp_grader_hc_full": gmp_grade_hc,
             "triage_buckets": {
                 "HIGH_CONFIDENCE": report.high_confidence_count,
                 "NEEDS_REVIEW": report.needs_review_count,
                 "CLEAN": report.clean_count,
                 "high_confidence_exposure_usd": report.total_high_confidence_exposure_usd,
-                "needs_review_exposure_usd": 0.0,
+                "needs_review_exposure_usd": report.total_needs_review_exposure_usd,
             },
             "citation_verification": {
-                "findings_verified": verified_count,
-                "findings_total": len(audit_findings),
+                "findings_verified": verified_findings,
+                "findings_total": total_findings,
                 "findings_verified_pct": cite_pct,
-                "rules_verified": sum(1 for rs in rule_summaries if rs.citation_verified),
-                "rules_total": len(rule_summaries),
-                "rules_verified_pct": round(sum(1 for rs in rule_summaries if rs.citation_verified) / max(1, len(rule_summaries)) * 100.0, 2),
-                "unverified_citations_count": unverified_cnt,
+                "rules_verified": verified_rules,
+                "rules_total": total_rules,
+                "rules_verified_pct": rule_cite_pct,
+                "unverified_citations_count": report.unverified_citations_count,
             },
             "s1_telemetry": {
                 "backend": report.s1_backend,
                 "calls": report.s1_calls,
                 "items_scored": report.s1_items_scored,
                 "input_tokens": report.s1_input_tokens,
-                "estimated_cost_usd": 0.0,
+                "estimated_cost_usd": report.s1_estimated_cost_usd,
             },
-            "runtime_ms": report.runtime_ms,
+            "failed_rules_count": report.failed_rules_count,
+            "runtime_ms": round(report.runtime_ms, 2),
+            "unique_records": unique_records,
+            "rule_evaluations": report.records_scanned,
             "records_scanned": report.records_scanned,
             "receipt_sha256": report.receipt_sha256,
         },
     }
+
+
+# Backward-compatible function alias
+run_domain4_bigacr_texas_tech = run_domain4_construction_gmp
 
 
 # ---------------------------------------------------------------------------
@@ -2437,11 +1620,35 @@ def run_domain4_bigacr_texas_tech() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="ProofLedger 4-Domain End-to-End Real-Data Forensic Audit Proof Suite."
+    )
+    parser.add_argument(
+        "--backend",
+        default="gemini_decision_2",
+        choices=("gemini_decision_2", "heuristic", "laya"),
+        help="System-1 semantic backend for all 4 domains (default: gemini_decision_2)",
+    )
+    parser.add_argument(
+        "--env-file",
+        type=Path,
+        default=VOICE_ENV_PATH,
+        help="Optional env file for API credentials (never printed)",
+    )
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=MASTER_RESULT_PATH,
+        help=f"Output JSON summary path (default: {MASTER_RESULT_PATH})",
+    )
+    args = parser.parse_args(argv)
+
     _ensure_dirs()
+    env_file = args.env_file if (args.env_file and args.env_file.exists()) else None
     t0 = time.perf_counter()
 
-    # Verify laya-systemone.service is inactive (0 local VRAM rule)
+    # Check laya-systemone.service status (informational)
     proc = subprocess.run(
         ["systemctl", "--user", "is-active", "laya-systemone.service"],
         capture_output=True,
@@ -2449,53 +1656,93 @@ def main() -> int:
         check=False,
     )
     laya_status = proc.stdout.strip() or "inactive"
-    print(f"[PREFLIGHT] laya-systemone.service={laya_status} | voice.env exists={VOICE_ENV_PATH.exists()}")
+    print(
+        f"[PREFLIGHT] backend={args.backend} | laya-systemone.service={laya_status} "
+        f"| env_file_exists={env_file is not None}"
+    )
 
-    d1 = run_domain1_cre_lease_cam()
-    d2 = run_domain2_vendor_procurement()
-    d3 = run_domain3_nightmare_folder()
-    d4 = run_domain4_bigacr_texas_tech()
+    d1 = run_domain1_cre_lease_cam(s1_backend=args.backend, env_file=env_file)
+    d2 = run_domain2_vendor_procurement(s1_backend=args.backend, env_file=env_file)
+    d3 = run_domain3_nightmare_folder(s1_backend=args.backend, env_file=env_file)
+    d4 = run_domain4_construction_gmp(s1_backend=args.backend, env_file=env_file)
 
     domains = [d1, d2, d3, d4]
     total_wall_s = round(time.perf_counter() - t0, 3)
 
-    total_s1_cost = round(sum(d["grade"]["s1_telemetry"]["estimated_cost_usd"] for d in domains), 6)
-    total_s1_items = sum(d["grade"]["s1_telemetry"]["items_scored"] for d in domains)
-    total_s1_tokens = sum(d["grade"]["s1_telemetry"]["input_tokens"] for d in domains)
-    total_records = sum(d["grade"]["records_scanned"] for d in domains)
+    total_unique_records = sum(int(d["unique_records"]) for d in domains)
+    total_rule_evaluations = sum(int(d["grade"]["rule_evaluations"]) for d in domains)
+    total_s1_cost = round(sum(float(d["grade"]["s1_telemetry"]["estimated_cost_usd"]) for d in domains), 6)
+    total_s1_items = sum(int(d["grade"]["s1_telemetry"]["items_scored"]) for d in domains)
+    total_s1_tokens = sum(int(d["grade"]["s1_telemetry"]["input_tokens"]) for d in domains)
     all_js_ok = all(d["html_js_check"]["ok"] for d in domains)
+    total_failed_rules = sum(int(d["grade"]["failed_rules_count"]) for d in domains)
+
+    hc_tp = sum(int(d["grade"]["high_confidence_only"]["true_positives"]) for d in domains)
+    hc_fp = sum(int(d["grade"]["high_confidence_only"]["false_positives"]) for d in domains)
+    hc_fn = sum(int(d["grade"]["high_confidence_only"]["false_negatives"]) for d in domains)
+    total_truth = sum(int(d["grade"]["high_confidence_only"]["truth_count"]) for d in domains)
+    total_truth_usd = round(sum(float(d["grade"]["high_confidence_only"]["truth_exposure_usd"]) for d in domains), 2)
+    hc_recovered_usd = round(sum(float(d["grade"]["high_confidence_only"]["recovered_exposure_usd"]) for d in domains), 2)
+    hc_over_reported_usd = round(sum(float(d["grade"]["high_confidence_only"]["over_reported_usd"]) for d in domains), 2)
+    hc_prec = round(hc_tp / (hc_tp + hc_fp), 4) if (hc_tp + hc_fp) > 0 else 1.0
+    hc_rec = round(hc_tp / (hc_tp + hc_fn), 4) if (hc_tp + hc_fn) > 0 else 1.0
+    hc_f1 = round(2 * hc_prec * hc_rec / (hc_prec + hc_rec), 4) if (hc_prec + hc_rec) > 0 else 0.0
+    hc_recovery_pct = round(hc_recovered_usd / total_truth_usd * 100.0, 2) if total_truth_usd > 0 else 100.0
+
+    total_findings_verified = sum(int(d["grade"]["citation_verification"]["findings_verified"]) for d in domains)
+    total_findings_all = sum(int(d["grade"]["citation_verification"]["findings_total"]) for d in domains)
+    findings_verified_pct = round(total_findings_verified / max(1, total_findings_all) * 100.0, 2)
 
     summary = {
-        "benchmark": "4-Domain End-to-End Real-Data Proof Suite",
+        "benchmark": "ProofLedger 4-Domain End-to-End Real-Data Forensic Audit Suite",
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
         "laya_service_status": laya_status,
-        "s1_backend_live_domains": "gemini_decision_2",
+        "s1_backend": args.backend,
         "total_wall_clock_seconds": total_wall_s,
         "totals": {
             "domains_run": 4,
             "all_html_js_valid": all_js_ok,
-            "total_records_scanned": total_records,
-            "total_gemini_d2_items_scored": sum(d["grade"]["s1_telemetry"]["items_scored"] for d in domains[:3]),
-            "total_gemini_d2_input_tokens": sum(d["grade"]["s1_telemetry"]["input_tokens"] for d in domains[:3]),
-            "total_gemini_d2_cost_usd": round(sum(d["grade"]["s1_telemetry"]["estimated_cost_usd"] for d in domains[:3]), 6),
+            "total_failed_rules": total_failed_rules,
+            "total_unique_records": total_unique_records,
+            "total_rule_evaluations": total_rule_evaluations,
+            "high_confidence_tp": hc_tp,
+            "high_confidence_fp": hc_fp,
+            "high_confidence_fn": hc_fn,
+            "total_truth_traps": total_truth,
+            "high_confidence_precision": hc_prec,
+            "high_confidence_recall": hc_rec,
+            "high_confidence_f1": hc_f1,
+            "total_truth_exposure_usd": total_truth_usd,
+            "high_confidence_recovered_usd": hc_recovered_usd,
+            "high_confidence_recovery_pct": hc_recovery_pct,
+            "high_confidence_over_reported_usd": hc_over_reported_usd,
+            "findings_verified": total_findings_verified,
+            "findings_total": total_findings_all,
+            "findings_verified_pct": findings_verified_pct,
             "total_all_s1_items_scored": total_s1_items,
             "total_all_s1_input_tokens": total_s1_tokens,
             "total_all_s1_cost_usd": total_s1_cost,
+            "domain_wall_clock_seconds": {
+                d["domain_id"]: round(float(d["total_wall_ms"]) / 1000.0, 3) for d in domains
+            },
         },
         "domains": {d["domain_id"]: d for d in domains},
     }
 
-    MASTER_RESULT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    MASTER_RESULT_PATH.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     print("\n" + "=" * 78)
-    print(f"SAVED MASTER SUMMARY -> {MASTER_RESULT_PATH}")
+    print(f"SAVED MASTER SUMMARY -> {args.out}")
     print(
-        f"ALL 4 DOMAINS COMPLETE in {total_wall_s:.2f}s | "
-        f"Total Gemini Decision-2 Cost = ${summary['totals']['total_gemini_d2_cost_usd']:.6f} | "
-        f"All 4 HTML JS Checks OK = {all_js_ok}"
+        f"ALL 4 DOMAINS COMPLETE in {total_wall_s:.2f}s (backend={args.backend}) | "
+        f"Unique Records={total_unique_records:,} | Rule Evals={total_rule_evaluations:,} | "
+        f"HC={hc_tp}/{total_truth} TP, {hc_fp} FP (F1={hc_f1:.4f}) | "
+        f"Recovery=${hc_recovered_usd:,.2f}/${total_truth_usd:,.2f} ({hc_recovery_pct:.2f}%) | "
+        f"Cites={total_findings_verified}/{total_findings_all} ({findings_verified_pct:.1f}%) | "
+        f"S1 Cost=${total_s1_cost:.6f} | JS OK={all_js_ok}"
     )
     print("=" * 78)
-    return 0 if all_js_ok else 1
+    return 0 if (all_js_ok and total_failed_rules == 0) else 1
 
 
 if __name__ == "__main__":

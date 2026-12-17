@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -18,6 +20,13 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from harness.ingest import (
+    MAX_SQLITE_COLS,
+    UnsafeInputError,
+    _col_letters_to_index,
+    _open_nofollow_bytes,
+    _resolve_ooxml_target,
+    _safe_zip_read,
+    _subprocess_env,
     cluster_entities,
     entity_similarity,
     excel_serial_to_iso,
@@ -904,6 +913,573 @@ class TestUniversalMessyFolderIngest(unittest.TestCase):
             self.assertEqual(idx_res["articles"], 2)
         finally:
             tm.close()
+
+
+# ---------------------------------------------------------------------------
+# Regression Tests: Security Hardening & Functional Bug Fixes
+# ---------------------------------------------------------------------------
+
+_XLSX_CT = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+</Types>"""
+
+_XLSX_STYLES_DATE = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs>
+</styleSheet>"""
+
+
+def _build_min_xlsx(
+    path: Path,
+    sheet_xml: str,
+    *,
+    rel_target: str = "worksheets/sheet1.xml",
+    member_name: str = "xl/worksheets/sheet1.xml",
+    date1904: bool = False,
+    workbook_xml: str | None = None,
+) -> None:
+    wb_pr = '<workbookPr date1904="1"/>' if date1904 else ""
+    workbook = workbook_xml or (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        f'{wb_pr}<sheets><sheet name="Ledger" sheetId="1" r:id="rId1"/></sheets></workbook>'
+    )
+    rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" '
+        f'Target="{rel_target}"/></Relationships>'
+    )
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("[Content_Types].xml", _XLSX_CT)
+        zf.writestr("xl/workbook.xml", workbook)
+        zf.writestr("xl/_rels/workbook.xml.rels", rels)
+        zf.writestr("xl/styles.xml", _XLSX_STYLES_DATE)
+        zf.writestr(member_name, sheet_xml)
+
+
+def _sheet(rows_xml: str) -> str:
+    return (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        f"<sheetData>{rows_xml}</sheetData></worksheet>"
+    )
+
+
+def _build_docx_from_body(path: Path, body_xml: str) -> None:
+    doc = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        f"<w:body>{body_xml}</w:body></w:document>"
+    )
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("[Content_Types].xml", _XLSX_CT)
+        zf.writestr("word/document.xml", doc)
+
+
+class TestIngestHardeningRegressions(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmpdir = tempfile.TemporaryDirectory(prefix="test_ingest_hardening_")
+        self.root = Path(self.tmpdir.name)
+        self.in_dir = self.root / "in"
+        self.out_dir = self.root / "out"
+        self.in_dir.mkdir()
+
+    def tearDown(self) -> None:
+        self.tmpdir.cleanup()
+
+    def _status_of(self, report, rel: str) -> str | None:
+        for f in report.files_ingested:
+            if f["source_file"] == rel:
+                return f["status"]
+        return None
+
+    # --- B-H6: accounting negatives never double-negate -------------------------------
+    def test_money_sign_markers_never_double_negate(self) -> None:
+        self.assertEqual(parse_money_or_number("(-$100.00)")[0], -100.0)
+        self.assertEqual(parse_money_or_number("($100.00-)")[0], -100.0)
+        self.assertEqual(parse_money_or_number("-$100.00-")[0], -100.0)
+        self.assertEqual(parse_money_or_number("$-100.00")[0], -100.0)
+        self.assertEqual(parse_money_or_number("(1,250.00)")[0], -1250.0)
+        # Bare trailing-hyphen ID-like tokens are NOT flipped to negatives
+        self.assertEqual(parse_money_or_number("1008-")[2], "invalid")
+        self.assertEqual(parse_money_or_number("$1008-")[0], -1008.0)
+
+    # --- S-H5: symlinks & special files are never followed/read ------------------------
+    def test_file_symlink_to_external_secret_is_skipped(self) -> None:
+        secret_dir = self.root / "secret_home"
+        secret_dir.mkdir()
+        secret = secret_dir / "id_rsa.txt"
+        secret.write_text("-----BEGIN OPENSSH PRIVATE KEY----- TOPSECRETKEYMATERIAL", encoding="utf-8")
+        (self.in_dir / "notes.txt").write_text("Ordinary memo about retainage.", encoding="utf-8")
+        try:
+            os.symlink(secret, self.in_dir / "innocent.txt")
+            os.symlink(secret_dir, self.in_dir / "linked_dir")
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks not supported")
+        fifo_ok = hasattr(os, "mkfifo")
+        if fifo_ok:
+            os.mkfifo(self.in_dir / "pipe.csv")
+
+        report = ingest_folder(self.in_dir, self.out_dir, ocr_scanned_pdfs=False)
+        sources = {f["source_file"] for f in report.files_ingested}
+        self.assertIn("notes.txt", sources)
+        self.assertNotIn("innocent.txt", sources)
+        self.assertFalse(any(s.startswith("linked_dir") for s in sources))
+        self.assertNotIn("pipe.csv", sources)
+        self.assertTrue(any("innocent.txt" in w and "symlink" in w for w in report.warnings))
+        if fifo_ok:
+            self.assertTrue(any("pipe.csv" in w and "non-regular" in w for w in report.warnings))
+        # The secret must not leak into any output artifact
+        for artifact in (report.documents_pages_path, report.manifest_path):
+            self.assertNotIn("TOPSECRETKEYMATERIAL", Path(artifact).read_text(encoding="utf-8"))
+        self.assertEqual(search_documents(report.documents_db_path, "TOPSECRETKEYMATERIAL"), [])
+
+        # Direct helper rejects symlinks via O_NOFOLLOW and caps size
+        with self.assertRaises((UnsafeInputError, OSError)):
+            _open_nofollow_bytes(self.in_dir / "innocent.txt")
+        with self.assertRaises(UnsafeInputError):
+            _open_nofollow_bytes(self.in_dir / "notes.txt", max_bytes=5)
+
+    # --- S-H6: XLSX column-index OOM bomb ----------------------------------------------
+    def test_xlsx_column_bomb_is_rejected_quickly(self) -> None:
+        self.assertEqual(_col_letters_to_index("A"), 0)
+        self.assertEqual(_col_letters_to_index("XFD"), 16383)
+        self.assertEqual(_col_letters_to_index("XFE"), -1)
+        self.assertEqual(_col_letters_to_index("AAAAAAAA"), -1)
+
+        sheet = _sheet(
+            '<row r="1"><c r="A1" t="inlineStr"><is><t>vendor</t></is></c>'
+            '<c r="B1" t="inlineStr"><is><t>amount</t></is></c>'
+            '<c r="AAAAAAAA1" t="inlineStr"><is><t>bomb</t></is></c></row>'
+            '<row r="2"><c r="A2" t="inlineStr"><is><t>Acme</t></is></c><c r="B2"><v>10.5</v></c>'
+            '<c r="ZZZZ2"><v>1</v></c><c r="C99999999"><v>1</v></c></row>'
+        )
+        _build_min_xlsx(self.in_dir / "bomb.xlsx", sheet)
+        report = ingest_folder(self.in_dir, self.out_dir, ocr_scanned_pdfs=False)
+        self.assertEqual(self._status_of(report, "bomb.xlsx"), "ingested")
+        conn = sqlite3.connect(report.ledger_db_path)
+        try:
+            tname = report.tables[0].table_name
+            cols = [r[1] for r in conn.execute(f'PRAGMA table_info("{tname}")').fetchall()]
+            self.assertLessEqual(len(cols), 2 * MAX_SQLITE_COLS + 2)
+            self.assertIn("vendor", cols)
+            row = conn.execute(f'SELECT vendor, amount FROM "{tname}"').fetchone()
+            self.assertEqual(row, ("Acme", 10.5))
+        finally:
+            conn.close()
+        self.assertTrue(any("beyond Excel limits" in w for w in report.warnings))
+
+    # --- S-M7: zip bombs ---------------------------------------------------------------
+    def test_zip_bomb_ratio_and_size_rejected(self) -> None:
+        bomb_path = self.root / "bomb.zip"
+        with zipfile.ZipFile(bomb_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("xl/worksheets/sheet1.xml", b"\x00" * (4 * 1024 * 1024))  # ~1000:1 ratio
+            zf.writestr("small.xml", b"<a>" + b"x" * 5000 + b"</a>")
+        with zipfile.ZipFile(bomb_path) as zf:
+            with self.assertRaises(UnsafeInputError):
+                _safe_zip_read(zf, "xl/worksheets/sheet1.xml")  # ratio check
+            with self.assertRaises(UnsafeInputError):
+                _safe_zip_read(zf, "small.xml", max_bytes=1000)  # size cap
+            self.assertTrue(_safe_zip_read(zf, "small.xml").startswith(b"<a>"))
+
+        # An xlsx whose worksheet is a bomb records an error but never aborts the folder
+        sheet_bomb = _sheet("") + " " * (8 * 1024 * 1024)
+        _build_min_xlsx(self.in_dir / "zipbomb.xlsx", sheet_bomb)
+        (self.in_dir / "ok.csv").write_text("vendor,amount\nAcme,$5.00\n", encoding="utf-8")
+        report = ingest_folder(self.in_dir, self.out_dir, ocr_scanned_pdfs=False)
+        self.assertEqual(self._status_of(report, "zipbomb.xlsx"), "error")
+        self.assertEqual(self._status_of(report, "ok.csv"), "ingested")
+        self.assertTrue(any("compression ratio" in w for w in report.warnings))
+
+    # --- B-H10: relative OOXML targets + date1904 --------------------------------------
+    def test_xlsx_dot_slash_target_and_date1904(self) -> None:
+        self.assertEqual(_resolve_ooxml_target("xl", "./worksheets/sheet1.xml"), "xl/worksheets/sheet1.xml")
+        self.assertEqual(_resolve_ooxml_target("xl", "/xl/worksheets/s.xml"), "xl/worksheets/s.xml")
+        self.assertEqual(_resolve_ooxml_target("xl", "../xl/worksheets/s.xml"), "xl/worksheets/s.xml")
+        self.assertIsNone(_resolve_ooxml_target("xl", "../../etc/passwd"))
+
+        sheet = _sheet(
+            '<row r="1"><c r="A1" t="inlineStr"><is><t>invoice_date</t></is></c>'
+            '<c r="B1" t="inlineStr"><is><t>amount</t></is></c></row>'
+            '<row r="2"><c r="A2" s="1"><v>44196</v></c><c r="B2"><v>12.5</v></c></row>'
+        )
+        _build_min_xlsx(self.in_dir / "mac_book.xlsx", sheet, rel_target="./worksheets/sheet1.xml", date1904=True)
+        report = ingest_folder(self.in_dir, self.out_dir, ocr_scanned_pdfs=False)
+        self.assertEqual(self._status_of(report, "mac_book.xlsx"), "ingested")
+        conn = sqlite3.connect(report.ledger_db_path)
+        try:
+            tname = report.tables[0].table_name
+            row = conn.execute(f'SELECT invoice_date, amount FROM "{tname}"').fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(row[0], "2025-01-01")  # 1904 system: serial 44196 -> 2025-01-01
+        self.assertAlmostEqual(row[1], 12.5)
+
+    # --- DOCX mid-paragraph page breaks -------------------------------------------------
+    def test_docx_mid_paragraph_page_break_splits_pages(self) -> None:
+        body = (
+            "<w:p><w:r><w:t>Alpha clause before break.</w:t></w:r>"
+            '<w:r><w:br w:type="page"/></w:r>'
+            "<w:r><w:t>Bravo clause after break.</w:t></w:r></w:p>"
+            "<w:p><w:r><w:t>Charlie paragraph.</w:t></w:r></w:p>"
+        )
+        _build_docx_from_body(self.in_dir / "memo.docx", body)
+        long_para = "<w:p><w:r><w:t>" + ("lorem ipsum " * 400) + "</w:t></w:r></w:p>"
+        _build_docx_from_body(
+            self.in_dir / "long.docx",
+            long_para * 3 + '<w:p><w:r><w:br w:type="page"/></w:r></w:p>' + "<w:p><w:r><w:t>Tail.</w:t></w:r></w:p>",
+        )
+        report = ingest_folder(self.in_dir, self.out_dir, ocr_scanned_pdfs=False)
+        p1 = read_document_page(report.documents_db_path, "memo", 1)
+        p2 = read_document_page(report.documents_db_path, "memo", 2)
+        assert p1 is not None and p2 is not None
+        self.assertIn("Alpha clause", p1["text"])
+        self.assertNotIn("Bravo", p1["text"])
+        self.assertIn("Bravo clause", p2["text"])
+        self.assertIn("Charlie", p2["text"])
+        # max_chars_per_page still enforced even when explicit breaks exist
+        long_doc = next(d for d in report.documents if d.doc_id == "long")
+        self.assertGreaterEqual(long_doc.page_count, 4)
+
+    # --- S-M7: per-file error isolation -------------------------------------------------
+    def test_corrupt_files_do_not_abort_folder(self) -> None:
+        _build_min_xlsx(
+            self.in_dir / "bad_workbook.xlsx",
+            _sheet(""),
+            workbook_xml="<workbook><sheets><sheet name='x'",  # malformed XML -> ParseError
+        )
+        (self.in_dir / "huge_field.csv").write_text(
+            'a,b\n"' + "x" * 200_000 + '",1\n', encoding="utf-8"
+        )  # csv.Error: field larger than field limit
+        (self.in_dir / "zz_good.csv").write_text("vendor,amount\nAcme,$5.00\n", encoding="utf-8")
+        report = ingest_folder(self.in_dir, self.out_dir, ocr_scanned_pdfs=False)
+        self.assertEqual(self._status_of(report, "bad_workbook.xlsx"), "error")
+        self.assertEqual(self._status_of(report, "huge_field.csv"), "error")
+        self.assertEqual(self._status_of(report, "zz_good.csv"), "ingested")
+        self.assertEqual(report.stats["error_files"], 2)
+        manifest = json.loads(Path(report.manifest_path).read_text(encoding="utf-8"))
+        errs = [f for f in manifest["files_ingested"] if f["status"] == "error"]
+        self.assertEqual(len(errs), 2)
+        self.assertTrue(all(f.get("error") for f in errs))
+
+    # --- B-C2: alphanumeric identifiers never NULLed ------------------------------------
+    def test_alphanumeric_ids_preserved_and_raw_companions_emitted(self) -> None:
+        lines = ["invoice_number,contract_ref,vendor,amount,qty"]
+        for i in range(20):
+            lines.append(f"{10045 + i},{177378 + i},Acme,$100.00,{i + 1}")
+        lines.append("PCE-2026-4410,DV,Pacific Coast Elevator,$18450.00,TBD")
+        (self.in_dir / "cam_invoices.csv").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        report = ingest_folder(self.in_dir, self.out_dir, ocr_scanned_pdfs=False)
+        conn = sqlite3.connect(report.ledger_db_path)
+        try:
+            info = {r[1]: r[2] for r in conn.execute('PRAGMA table_info("cam_invoices")').fetchall()}
+            self.assertEqual(info["invoice_number"], "TEXT")
+            self.assertEqual(info["contract_ref"], "TEXT")
+            # Legacy *_raw companions still emitted for existing rulebooks
+            self.assertIn("invoice_number_raw", info)
+            self.assertIn("contract_ref_raw", info)
+            # Non-ID column below the 98% numeric threshold stays TEXT
+            self.assertEqual(info["qty"], "TEXT")
+            row = conn.execute(
+                "SELECT invoice_number, invoice_number_raw, contract_ref, contract_ref_raw, qty, amount "
+                "FROM cam_invoices WHERE vendor = 'Pacific Coast Elevator'"
+            ).fetchone()
+            self.assertEqual(row[0], "PCE-2026-4410")
+            self.assertEqual(row[1], "PCE-2026-4410")
+            self.assertEqual(row[2], "DV")
+            self.assertEqual(row[3], "DV")
+            self.assertEqual(row[4], "TBD")
+            self.assertAlmostEqual(row[5], 18450.0)
+            nulls = conn.execute(
+                "SELECT COUNT(*) FROM cam_invoices WHERE invoice_number IS NULL OR contract_ref IS NULL"
+            ).fetchone()[0]
+            self.assertEqual(nulls, 0)
+            self.assertEqual(
+                conn.execute("SELECT invoice_number FROM cam_invoices WHERE _source_row = 2").fetchone()[0],
+                "10045",
+            )
+        finally:
+            conn.close()
+
+    # --- B-C3 / S6: documents mirrored into the ledger ---------------------------------
+    def test_documents_mirrored_into_ledger_tables(self) -> None:
+        (self.in_dir / "walsh_invoice.txt").write_text(
+            "WALSH CONSTRUCTION\nINVOICE NO: INV-90482\nMobilization lump sum $12,800.00\n"
+            "Ref PA-027\nRetainage withheld: 0%\nTOTAL AMOUNT DUE $113,250.00\n",
+            encoding="utf-8",
+        )
+        _build_docx_from_body(
+            self.in_dir / "memo.docx",
+            "<w:p><w:r><w:t>INTERNAL MEMO</w:t></w:r></w:p>"
+            "<w:p><w:r><w:t>1. Notice of Completion recorded January 2, 2025 and claim filed March 15, 2025.</w:t></w:r></w:p>"
+            "<w:p><w:r><w:t>2. Retention dispute pending.</w:t></w:r></w:p>",
+        )
+        report = ingest_folder(self.in_dir, self.out_dir, ocr_scanned_pdfs=False)
+        self.assertGreaterEqual(report.stats["document_pages_mirrored"], 2)
+        conn = sqlite3.connect(report.ledger_db_path)
+        conn.row_factory = sqlite3.Row
+        try:
+            page_cols = [r[1] for r in conn.execute("PRAGMA table_info(_document_pages)").fetchall()]
+            self.assertEqual(
+                page_cols,
+                [
+                    "page_key", "doc_id", "source_file", "file_type", "page_number", "ocr_used", "text",
+                    "parsed_invoice_no", "parsed_total_usd", "parsed_mobilization_usd", "parsed_pay_app_ref",
+                    "parsed_retainage_pct", "_source_file", "_source_row",
+                ],
+            )
+            sec_cols = [r[1] for r in conn.execute("PRAGMA table_info(_document_sections)").fetchall()]
+            self.assertEqual(
+                sec_cols,
+                [
+                    "section_id", "doc_id", "source_file", "file_type", "page_number", "section_num",
+                    "section_title", "section_text", "extracted_dates_json", "date_span_days",
+                    "_source_file", "_source_row",
+                ],
+            )
+            inv = conn.execute("SELECT * FROM _document_pages WHERE doc_id = 'walsh_invoice'").fetchone()
+            self.assertEqual(inv["page_key"], "walsh_invoice:p1")
+            self.assertEqual(inv["parsed_invoice_no"], "INV-90482")
+            self.assertAlmostEqual(inv["parsed_total_usd"], 113250.0)
+            self.assertAlmostEqual(inv["parsed_mobilization_usd"], 12800.0)
+            self.assertEqual(inv["parsed_pay_app_ref"], "PA-027")
+            self.assertAlmostEqual(inv["parsed_retainage_pct"], 0.0)
+            secs = conn.execute(
+                "SELECT * FROM _document_sections WHERE file_type = 'docx' ORDER BY section_num"
+            ).fetchall()
+            self.assertEqual(len(secs), 3)
+            self.assertEqual(secs[1]["section_id"], "memo_sec_2")
+            self.assertEqual(secs[1]["date_span_days"], 72)
+            # Mirror tables are NOT reported as ingested data tables
+            self.assertNotIn("_document_pages", [t.table_name for t in report.tables])
+        finally:
+            conn.close()
+
+        # Opt-out flag still creates no mirror tables
+        report2 = ingest_folder(self.in_dir, self.root / "out2", ocr_scanned_pdfs=False, mirror_docs_to_ledger=False)
+        conn = sqlite3.connect(report2.ledger_db_path)
+        try:
+            names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        finally:
+            conn.close()
+        self.assertNotIn("_document_pages", names)
+
+    def test_mirror_tables_exist_even_without_documents(self) -> None:
+        (self.in_dir / "only.csv").write_text("vendor,amount\nAcme,$1.00\n", encoding="utf-8")
+        report = ingest_folder(self.in_dir, self.out_dir, ocr_scanned_pdfs=False)
+        conn = sqlite3.connect(report.ledger_db_path)
+        try:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM _document_pages").fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM _document_sections").fetchone()[0], 0)
+        finally:
+            conn.close()
+
+    # --- FTS5 hostile queries -----------------------------------------------------------
+    def test_fts_quoted_boolean_queries_never_crash(self) -> None:
+        (self.in_dir / "contract.txt").write_text("Retainage cap shall not exceed five percent.", encoding="utf-8")
+        report = ingest_folder(self.in_dir, self.out_dir, ocr_scanned_pdfs=False)
+        db = report.documents_db_path
+        for q in ('"retainage" AND "cap', '"a" OR', "NEAR(", "cap*)(", '"""', "AND OR NOT", "-", "", '"retainage" OR "cap"'):
+            res = search_documents(db, q)
+            self.assertIsInstance(res, list)
+        self.assertEqual(len(search_documents(db, '"retainage cap"')), 1)
+        self.assertEqual(len(search_documents(db, 'cap "shall', exact_phrase=False)), 1)
+        self.assertEqual(len(search_documents(db, 'cap "shall', exact_phrase=True)), 1)
+        self.assertEqual(len(search_documents(db, 'shall "cap', exact_phrase=True)), 0)
+
+    # --- B-M5 / S-M7: stale WAL sidecars + clean subprocess env --------------------------
+    def test_stale_wal_shm_removed_and_subprocess_env_is_clean(self) -> None:
+        self.out_dir.mkdir()
+        for name in ("ingested_ledger.sqlite-wal", "ingested_ledger.sqlite-shm", "documents.sqlite-wal"):
+            (self.out_dir / name).write_bytes(b"\x00garbage-stale-sidecar" * 64)
+        (self.in_dir / "a.csv").write_text("vendor,amount\nAcme,$1.00\n", encoding="utf-8")
+        report = ingest_folder(self.in_dir, self.out_dir, ocr_scanned_pdfs=False)
+        conn = sqlite3.connect(report.ledger_db_path)
+        try:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM a").fetchone()[0], 1)
+        finally:
+            conn.close()
+
+        old = dict(os.environ)
+        try:
+            os.environ["GEMINI_API_KEY"] = "sk-should-not-leak"
+            os.environ["LAYA_API_KEY"] = "laya-should-not-leak"
+            env = _subprocess_env()
+        finally:
+            os.environ.clear()
+            os.environ.update(old)
+        self.assertNotIn("GEMINI_API_KEY", env)
+        self.assertNotIn("LAYA_API_KEY", env)
+        self.assertIn("PATH", env)
+        self.assertTrue(set(env) <= {"PATH", "LANG", "LC_ALL", "HOME", "TMPDIR", "TESSDATA_PREFIX"})
+
+    def test_pdf_single_pdftotext_run_and_page_cap(self) -> None:
+        if not shutil.which("pdftotext"):
+            self.skipTest("pdftotext not installed")
+        from unittest import mock
+
+        import harness.ingest as ingest_mod
+
+        pdf = self.in_dir / "-tricky name.pdf"
+        _build_text_pdf(pdf, [f"Page {i} retainage clause text number {i}" for i in range(1, 6)])
+        calls: list[list[str]] = []
+        real_run = subprocess.run
+
+        def _spy(cmd, *a, **kw):
+            calls.append(list(cmd))
+            self.assertIn("env", kw)
+            self.assertNotIn("GEMINI_API_KEY", kw["env"])
+            return real_run(cmd, *a, **kw)
+
+        warnings: list[str] = []
+        with mock.patch.object(ingest_mod.subprocess, "run", side_effect=_spy):
+            pages = ingest_mod.parse_pdf_document(
+                pdf, "d", pdf.name, ocr_scanned_pdfs=False, warnings=warnings, max_pages=3
+            )
+        self.assertEqual(len(pages), 3)
+        self.assertIn("Page 2 retainage", pages[1].text)
+        pdftotext_calls = [c for c in calls if Path(c[0]).name == "pdftotext"]
+        self.assertEqual(len(pdftotext_calls), 1)  # one run for all pages (not O(P))
+        self.assertTrue(all(not arg.startswith("-tricky") for c in calls for arg in c))
+        self.assertTrue(any("MAX_PDF_PAGES" in w for w in warnings))
+
+
+class TestProofPacketHardening(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmpdir = tempfile.TemporaryDirectory(prefix="test_proof_packet_hardening_")
+        self.root = Path(self.tmpdir.name)
+
+    def tearDown(self) -> None:
+        self.tmpdir.cleanup()
+
+    def _report(self, **overrides):
+        rep = {
+            "audit_id": "aud-1",
+            "rulebook_id": "rb_test",
+            "title": "Hardening Audit",
+            "domain": "test",
+            "receipt_sha256": "ab" * 32,
+            "runtime_ms": None,
+            "records_scanned": None,
+            "total_high_confidence_exposure_usd": None,
+            "rule_summaries": [
+                {"rule_id": "R-OK", "title": "ok", "error": None},
+                {"rule_id": "R-BROKEN", "title": "broken", "error": "no such table: ghost"},
+            ],
+            "findings": [
+                {
+                    "finding_id": "F-0001",
+                    "rule_id": "R-OK",
+                    "record_id": '=HYPERLINK("http://evil","x")',
+                    "summary": "@SUM(A1:A9) <!--<script>alert(1)</script>",
+                    "formula": "+cmd|' /C calc'!A0",
+                    "source_file": "\uff1dfullwidth.csv",
+                    "overcharge_usd": -250.0,
+                    "confidence": None,
+                    "bucket": "NEEDS_REVIEW",
+                    "citation": {"pages": [3], "clause_ref": "-1.2", "verified": True},
+                    "s1_receipt": {"probability": None, "high_threshold": 0.9, "review_threshold": 0.5},
+                    "raw_record": {"description": "</script><script>alert(2)</script>"},
+                }
+            ],
+        }
+        rep.update(overrides)
+        return rep
+
+    def _render(self, rep):
+        from harness.proof_packet import render_proof_packet
+
+        paths = render_proof_packet(rep, self.root / "pkt")
+        return paths, Path(paths["html"]).read_text(encoding="utf-8")
+
+    def test_csv_formula_injection_neutralized(self) -> None:
+        import csv as _csv
+
+        paths, html_text = self._render(self._report())
+        with open(paths["csv"], encoding="utf-8", newline="") as fh:
+            rows = list(_csv.DictReader(fh))
+        self.assertEqual(len(rows), 1)
+        r = rows[0]
+        self.assertTrue(r["record_id"].startswith("'="))
+        self.assertTrue(r["summary"].startswith("'@"))
+        self.assertTrue(r["formula"].startswith("'+"))
+        self.assertTrue(r["source_file"].startswith("'\uff1d"))
+        self.assertTrue(r["clause_ref"].startswith("'-"))
+        # Numeric columns keep real (possibly negative) numbers
+        self.assertEqual(r["exposure_usd"], "-250.00")
+        self.assertEqual(r["confidence"], "0.0000")
+        # Inline JS export helper neutralizes formulas too
+        self.assertIn("function csvSafe(", html_text)
+        self.assertIn("csvSafe(f.record_id)", html_text)
+        self.assertIn("\\uFF1D", html_text)
+
+    def test_embedded_json_escapes_comment_script_swallow(self) -> None:
+        import re as _re
+
+        _, html_text = self._render(self._report())
+        m = _re.search(r'<script type="application/json" id="audit-data">(.*?)</script>', html_text, _re.S)
+        self.assertIsNotNone(m)
+        raw = m.group(1)
+        for bad in ("<!--", "<script", "</script", "<", ">"):
+            self.assertNotIn(bad, raw)
+        self.assertIn("\\u003c!--\\u003cscript\\u003e", raw)
+        data = json.loads(raw)
+        self.assertIn("<!--<script>", data["findings"][0]["summary"])
+        self.assertEqual(data["findings"][0]["raw_record"]["description"], "</script><script>alert(2)</script>")
+        self.assertNotIn("<!--<script>", html_text)
+
+    def test_csp_meta_hash_matches_inline_script(self) -> None:
+        import base64
+        import hashlib
+        import re as _re
+
+        _, html_text = self._render(self._report())
+        m = _re.search(r'<meta http-equiv="Content-Security-Policy" content="([^"]+)">', html_text)
+        self.assertIsNotNone(m)
+        csp = m.group(1)
+        self.assertIn("default-src 'none'", csp)
+        self.assertIn("base-uri 'none'", csp)
+        self.assertIn("form-action 'none'", csp)
+        script_src = csp.split("script-src", 1)[1].split(";", 1)[0]
+        self.assertNotIn("unsafe-inline", script_src)
+        scripts = _re.findall(r"<script>(.*?)</script>", html_text, _re.S)
+        self.assertEqual(len(scripts), 1)
+        digest = base64.b64encode(hashlib.sha256(scripts[0].encode("utf-8")).digest()).decode("ascii")
+        self.assertIn(f"script-src 'sha256-{digest}'", csp)
+        # localStorage key bound to the receipt hash + visible local-state note
+        meta = _re.search(r'<script type="application/json" id="packet-meta">(.*?)</script>', html_text, _re.S)
+        self.assertEqual(json.loads(meta.group(1))["storage_key"], "ab" * 32)
+        self.assertIn("local storage", html_text)
+        self.assertIn("document.execCommand(\"copy\")", html_text)
+
+    def test_red_error_banner_and_dynamic_thresholds(self) -> None:
+        import re as _re
+
+        _, html_text = self._render(self._report())
+        self.assertIn("1 RULE(S) ERRORED", html_text)
+        self.assertIn('id="rules-error-banner"', html_text)
+        self.assertIn("R-BROKEN", html_text)
+        meta = json.loads(
+            _re.search(r'<script type="application/json" id="packet-meta">(.*?)</script>', html_text, _re.S).group(1)
+        )
+        self.assertEqual(meta["hc_label"], "High Confidence (>=0.90)")
+        self.assertEqual(meta["nr_label"], "Needs Review (0.50\u20130.90)")
+        self.assertNotIn(">=0.85", html_text)
+
+        # Explicit failed_rules_count is honoured; no banner when zero
+        _, html_text2 = self._render(self._report(failed_rules_count=3))
+        self.assertIn("3 RULE(S) ERRORED", html_text2)
+        clean = self._report(rule_summaries=[{"rule_id": "R-OK", "error": None}], receipt_sha256="")
+        _, html_text3 = self._render(clean)
+        self.assertNotIn("RULE(S) ERRORED", html_text3)
+        meta3 = json.loads(
+            _re.search(r'<script type="application/json" id="packet-meta">(.*?)</script>', html_text3, _re.S).group(1)
+        )
+        self.assertEqual(len(meta3["storage_key"]), 64)  # content hash when no receipt
 
 
 if __name__ == "__main__":

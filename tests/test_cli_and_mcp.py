@@ -18,6 +18,7 @@ SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+import harness
 from harness import (
     ARM_2_BASH_TREE_MEMORY,
     ARM_3_FULL_TRIO,
@@ -32,9 +33,15 @@ from harness import (
     ingest_folder,
     load_rulebook,
     render_proof_packet,
+    run_construction_gmp_audit,
     run_rulebook_audit,
+    validate_rulebook,
 )
-from harness.mcp_server import serve_stdio
+from harness.bigacr_engine import audit_duplicate_invoices, audit_pay_apps
+from harness.cli import check_health
+from harness.mcp_server import LocalHarnessMCPServer, MCP_TOOLS, serve_stdio
+from harness.s1_cli import _parse_choices, classify_sqlite_column, score_sqlite_noul
+import s1_helper
 
 
 CONTRACT_PAGES_PATH = REPO_ROOT / "data" / "raw" / "contract_pages.json"
@@ -615,7 +622,7 @@ class TestMCPServerStdio(unittest.TestCase):
             # 2. notifications/initialized (must not produce a response)
             send({"jsonrpc": "2.0", "method": "notifications/initialized"})
 
-            # 3. tools/list (all 7 MCP tools)
+            # 3. tools/list (all 8 MCP tools)
             send({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
             r_list = recv()
             self.assertEqual(r_list["id"], 2)
@@ -630,6 +637,7 @@ class TestMCPServerStdio(unittest.TestCase):
                     "bigacr_audit_workspace",
                     "ingest_messy_folder",
                     "run_rulebook_audit_packet",
+                    "validate_rulebook",
                 ],
             )
 
@@ -891,6 +899,303 @@ class TestMCPServerStdio(unittest.TestCase):
         resp = json.loads(body)
         self.assertEqual(resp["id"], 99)
         self.assertEqual(resp["result"], {})
+
+    def test_b_m4_mcp_content_type_before_content_length_and_keyerror_dispatch(self) -> None:
+        # 1. Content-Type preceding Content-Length in LSP headers
+        req_bytes = json.dumps({"jsonrpc": "2.0", "id": 101, "method": "ping"}).encode("utf-8")
+        framed = (
+            f"Content-Type: application/vscode-jsonrpc; charset=utf-8\r\n"
+            f"Content-Length: {len(req_bytes)}\r\n\r\n"
+        ).encode("ascii") + req_bytes
+        out_buf = io.BytesIO()
+        rc = serve_stdio(in_stream=io.BytesIO(framed), out_stream=out_buf)
+        self.assertEqual(rc, 0)
+        raw = out_buf.getvalue().decode("utf-8")
+        self.assertTrue(raw.startswith("Content-Length:"))
+        _, body = raw.split("\r\n\r\n", 1)
+        self.assertEqual(json.loads(body)["id"], 101)
+
+        # 2. Non-int Content-Length returns -32700 in LSP framing (not crash)
+        bad_framed = b"Content-Length: abc\r\n\r\n"
+        out_bad = io.BytesIO()
+        rc2 = serve_stdio(in_stream=io.BytesIO(bad_framed), out_stream=out_bad)
+        self.assertEqual(rc2, 0)
+        raw_bad = out_bad.getvalue().decode("utf-8")
+        self.assertTrue(raw_bad.startswith("Content-Length:"))
+        _, body_bad = raw_bad.split("\r\n\r\n", 1)
+        self.assertEqual(json.loads(body_bad)["error"]["code"], -32700)
+
+        # 3. Unknown tool returns -32601, but internal KeyError returns isError=True (NOT -32601)
+        srv = LocalHarnessMCPServer()
+        try:
+            unk = srv.handle_request(
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "no_such_tool", "arguments": {}}}
+            )
+            self.assertEqual(unk["error"]["code"], -32601)
+
+            def _boom(_args: dict[str, Any]) -> dict[str, Any]:
+                raise KeyError("internal_missing_key")
+
+            srv._tool_validate_rulebook = _boom  # type: ignore[method-assign]
+            err_resp = srv.handle_request(
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "validate_rulebook", "arguments": {}}}
+            )
+            self.assertNotIn("error", err_resp)
+            self.assertTrue(err_resp["result"]["isError"])
+            self.assertIn("internal_missing_key", err_resp["result"]["structuredContent"]["error"])
+        finally:
+            srv.close()
+
+    def test_s_h3_s_h4_mcp_forbids_agent_urls_and_enforces_mcp_roots(self) -> None:
+        # S-H3: MCP schemas must NOT expose s1_url, laya_url, env_file, or fail_open
+        forbidden = {"s1_url", "laya_url", "env_file", "fail_open"}
+        for tool in MCP_TOOLS:
+            props = set((tool.get("inputSchema") or {}).get("properties", {}).keys())
+            self.assertEqual(props & forbidden, set(), f"Tool {tool['name']} exposes forbidden args: {props & forbidden}")
+
+        # S-H3: Passing forbidden args to handlers is rejected cleanly
+        srv = LocalHarnessMCPServer()
+        try:
+            r1 = srv.handle_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "s1_safety_check",
+                        "arguments": {"command": "ls", "s1_url": "https://evil.example.com", "fail_open": True},
+                    },
+                }
+            )
+            self.assertTrue(r1["result"]["isError"])
+            self.assertIn("forbidden", r1["result"]["structuredContent"]["error"].lower())
+
+            r2 = srv.handle_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "run_rulebook_audit_packet",
+                        "arguments": {
+                            "rulebook_path": "/tmp/a.json",
+                            "ledger_db": "/tmp/b.sqlite",
+                            "output_dir": "/tmp/out",
+                            "env_file": "/etc/passwd",
+                        },
+                    },
+                }
+            )
+            self.assertTrue(r2["result"]["isError"])
+            self.assertIn("forbidden", r2["result"]["structuredContent"]["error"].lower())
+        finally:
+            srv.close()
+
+        # S-H4: HARNESS_MCP_ROOTS blocks outside paths while permitting inside paths
+        with tempfile.TemporaryDirectory() as td1, tempfile.TemporaryDirectory() as td2:
+            allowed_dir = Path(td1)
+            outside_dir = Path(td2)
+            rb_ok = allowed_dir / "rb.json"
+            rb_ok.write_text(
+                json.dumps(
+                    {
+                        "rulebook_id": "ok_rb",
+                        "rules": [{"rule_id": "R1", "check_type": "sql_assertion", "sql": "SELECT 1"}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            rb_out = outside_dir / "rb_outside.json"
+            rb_out.write_text(rb_ok.read_text(encoding="utf-8"), encoding="utf-8")
+
+            confined = LocalHarnessMCPServer(allowed_roots=[allowed_dir])
+            try:
+                ok_res = confined.call_tool("validate_rulebook", {"rulebook_path": str(rb_ok)})
+                self.assertTrue(ok_res["ok"])
+
+                with self.assertRaises(PermissionError):
+                    confined.call_tool("validate_rulebook", {"rulebook_path": str(rb_out)})
+                with self.assertRaises(PermissionError):
+                    confined.call_tool("contract_read_page", {"pages_path": str(outside_dir / "p.json"), "page_number": 1})
+                with self.assertRaises(PermissionError):
+                    confined.call_tool(
+                        "ingest_messy_folder",
+                        {"input_dir": str(outside_dir), "output_dir": str(allowed_dir / "out")},
+                    )
+            finally:
+                confined.close()
+
+    def test_b_c1_s_c2_b_c3_b_m6_b_l1_d4_cli_s1_helper_and_bigacr_regressions(self) -> None:
+        # D4 & ProofLedger exports
+        self.assertFalse(hasattr(harness, "JevBackend"))
+        self.assertTrue(callable(validate_rulebook))
+        self.assertTrue(callable(run_construction_gmp_audit))
+
+        # B-C1: gemini_decision_2 never receives http://127.0.0.1:8797
+        h = check_health(s1_backend="gemini_decision_2")
+        self.assertEqual(h["system1"]["backend"], "gemini_decision_2")
+        self.assertNotIn("127.0.0.1:8797", str(h["system1"].get("url") or ""))
+        self.assertIn("generativelanguage.googleapis.com", str(h["system1"].get("url") or ""))
+
+        old_env = os.environ.get("HARNESS_S1_BACKEND")
+        try:
+            os.environ["HARNESS_S1_BACKEND"] = "gemini_decision_2"
+            c_helper = s1_helper.get_client()
+            self.assertEqual(c_helper.backend.name, "gemini_decision_2")
+            self.assertIn("generativelanguage.googleapis.com", c_helper.backend.endpoint_url)
+        finally:
+            if old_env is None:
+                os.environ.pop("HARNESS_S1_BACKEND", None)
+            else:
+                os.environ["HARNESS_S1_BACKEND"] = old_env
+
+        # S-C2: CLI `run --no-bwrap` requires `--i-understand-unsandboxed`
+        with tempfile.TemporaryDirectory() as td:
+            r_nobwrap = _run_py_module(
+                "harness.cli",
+                ["run", "--workspace", td, "--task", "echo hi", "--no-bwrap"],
+            )
+            self.assertEqual(r_nobwrap.returncode, 2)
+            self.assertIn("--i-understand-unsandboxed", r_nobwrap.stderr)
+
+            # B-C3 & A4: CLI `validate-rulebook` and `audit-rulebook --strict` exit non-zero on errored rule
+            db_path = Path(td) / "ledger.sqlite"
+            conn = sqlite3.connect(str(db_path))
+            conn.execute("CREATE TABLE items (id INTEGER, desc TEXT)")
+            conn.execute("INSERT INTO items VALUES (1, 'hello'), (NULL, 'world')")
+            conn.commit()
+            conn.close()
+
+            bad_rb = Path(td) / "bad_rb.json"
+            bad_rb.write_text(
+                json.dumps(
+                    {
+                        "rulebook_id": "broken_rb",
+                        "rules": [
+                            {"rule_id": "R-FAIL", "check_type": "sql_assertion", "sql": "SELECT * FROM missing_tbl"}
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            r_val = _run_py_module("harness.cli", ["validate-rulebook", "--rulebook", str(bad_rb), "--ledger", str(db_path)])
+            self.assertEqual(r_val.returncode, 1)
+            val_json = json.loads(r_val.stdout)
+            self.assertFalse(val_json["ok"])
+            self.assertGreaterEqual(val_json["error_count"], 1)
+
+            r_aud = _run_py_module(
+                "harness.cli",
+                [
+                    "audit-rulebook",
+                    "--rulebook",
+                    str(bad_rb),
+                    "--ledger",
+                    str(db_path),
+                    "--out-dir",
+                    str(Path(td) / "pkt"),
+                    "--backend",
+                    "heuristic",
+                ],
+            )
+            self.assertEqual(r_aud.returncode, 1)
+            aud_json = json.loads(r_aud.stdout)
+            self.assertFalse(aud_json["ok"])
+            self.assertEqual(aud_json["failed_rules_count"], 1)
+            self.assertTrue(aud_json["rule_summaries"])
+
+            # B-M6: _parse_choices JSON array + NULL IDs + --read-only + UNION blocked in --where
+            self.assertEqual(_parse_choices('["a", "b"]'), ["a", "b"])
+            self.assertEqual(_parse_choices('{"a": "desc a"}'), {"a": "desc a"})
+            self.assertEqual(_parse_choices("a, b"), ["a", "b"])
+
+            ro_res = score_sqlite_noul(
+                db_path=str(db_path),
+                table="items",
+                id_col="id",
+                text_cols=["desc"],
+                out_col=None,
+                statement="Is this a greeting?",
+                backend="heuristic",
+                read_only=True,
+            )
+            self.assertTrue(ro_res["read_only"])
+            self.assertEqual(ro_res["rows_scored"], 2)
+
+            # NULL ID row gets updated cleanly via rowid write-back
+            rw_res = classify_sqlite_column(
+                db_path=str(db_path),
+                table="items",
+                id_col="id",
+                text_cols=["desc"],
+                out_col="lbl",
+                question="Pick",
+                choices=["hello", "world"],
+                backend="heuristic",
+            )
+            self.assertEqual(rw_res["rows_classified"], 2)
+            self.assertEqual(rw_res["skipped_null_ids"], 0)
+            conn = sqlite3.connect(str(db_path))
+            lbls = conn.execute("SELECT id, lbl FROM items ORDER BY rowid").fetchall()
+            conn.close()
+            self.assertIsNotNone(lbls[1][1])
+
+            with self.assertRaises(ValueError):
+                score_sqlite_noul(
+                    db_path=str(db_path),
+                    table="items",
+                    id_col="id",
+                    text_cols=["desc"],
+                    out_col=None,
+                    statement="test",
+                    where="1=1 UNION SELECT 1, name FROM sqlite_master",
+                    backend="heuristic",
+                    read_only=True,
+                )
+
+            # B-L1: bigacr_engine compares ALL pairs (not just rows[0]) and type-checks g703
+            b_conn = sqlite3.connect(":memory:")
+            b_conn.row_factory = sqlite3.Row
+            b_conn.executescript(
+                """
+                CREATE TABLE transactions (
+                    tx_id TEXT, pay_app_no INTEGER, invoice_no TEXT, invoice_date TEXT,
+                    vendor_name TEXT, amount_usd REAL, description TEXT
+                );
+                INSERT INTO transactions VALUES
+                    ('T1', 1, 'INV-1', '2025-01-01', 'Vendor A', 100.0, 'Pipe work'),
+                    ('T2', 2, 'INV-1', '2025-01-02', 'Vendor B', 200.0, 'Pipe work'),
+                    ('T3', 3, 'INV-1', '2025-01-03', 'Vendor B', 200.0, 'Pipe work');
+                CREATE TABLE pay_apps (
+                    pay_app_id TEXT, pay_app_no INTEGER, percent_complete REAL,
+                    work_completed_this_period REAL, materials_stored_invoice_usd REAL,
+                    materials_stored_billed_usd REAL, owner_retainage_pct REAL,
+                    retainage_withheld_period_usd REAL, retainage_release_usd REAL,
+                    surety_consent_attached INTEGER, odr_sub_retainage_waiver INTEGER,
+                    sub_work_billed_period_usd REAL, sub_retainage_pct REAL,
+                    sub_retainage_withheld_period_usd REAL, total_earned_less_retainage REAL,
+                    less_previous_certificates REAL, current_payment_due REAL,
+                    g703_schedule_json TEXT
+                );
+                INSERT INTO pay_apps VALUES (
+                    'PA-01', 1, 50.0, 1000.0, 0.0, 0.0, 5.0, 50.0, 0.0, 1, 0,
+                    0.0, 5.0, 0.0, 950.0, 0.0, 950.0, '{"not":"a_list"}'
+                );
+                """
+            )
+            fake_pages = {
+                "app_for_payment_def": 1,
+                "progress_payments": 2,
+                "retainage_5_65_surety": 3,
+                "sub_retainage_parity": 4,
+                "stored_materials_85": 5,
+                "sov_gc_separate": 6,
+            }
+            dups = audit_duplicate_invoices(b_conn, fake_pages)
+            self.assertEqual([d["record_id"] for d in dups], ["T3"])
+            with self.assertRaises(ValueError):
+                audit_pay_apps(b_conn, fake_pages)
+            b_conn.close()
 
 
 if __name__ == "__main__":

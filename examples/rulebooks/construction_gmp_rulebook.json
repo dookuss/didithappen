@@ -1,0 +1,334 @@
+{
+  "schema_version": "1.0",
+  "rulebook_id": "construction_gmp_texas_tech_ugsc_v1",
+  "domain": "construction_gmp",
+  "title": "Construction GMP Forensic Audit \u2014 Texas Tech UGSC (110p) + 53,058 Project Ledger Rows",
+  "description": "Declarative ProofLedger rulebook auditing CMAR GMP change orders (0% within-GMP markup, 15%/10%/7.5% & 10%/7.5%/5% tiered markups, allowance/contingency misallocations, 15d/21d/24h notice deadlines), AIA G702/G703 Pay Applications (85% stored materials, retainage 5%/65%/surety/parity, schedule-of-values math), duplicate invoices, and General Conditions overhead creep via live System-1 semantic triage.",
+  "contract_doc": "Texas Tech University System Uniform General & Supplementary Conditions (UGSC, Rev. 11/30/2022)",
+  "rules": [
+    {
+      "rule_id": "GMP_CMAR_ZERO_MARKUP",
+      "category": "cmar_zero_markup",
+      "title": "0% CMAR Markup on Within-GMP / Contingency / Allowance Change Orders",
+      "severity": "high",
+      "check_type": "sql_assertion",
+      "contract_citation": {
+        "doc": "Texas Tech University System Uniform General & Supplementary Conditions (UGSC, Rev. 11/30/2022)",
+        "pages": [
+          90
+        ],
+        "clause_ref": "UGSC \u00a711.8.4 (PDF p.90) \u2014 0% CMAR Markup Unless Change Increases GMP",
+        "verbatim_quote": "shall NOT be entitled to a percentage mark-up on any Change Order Work unless the Change Order increases the Guaranteed Maximum Price"
+      },
+      "params": {
+        "source_table": "change_orders",
+        "sql": "SELECT co_id AS record_id, co_number, vendor_name, funding_source, increases_gmp,        direct_cost_usd, claimed_markup_pct, ROUND(claimed_markup_usd, 2) AS overcharge_usd,        title FROM change_orders WHERE increases_gmp = 0 AND claimed_markup_usd > 0.05 ORDER BY co_id",
+        "formula_template": "{co_number} funded via {funding_source} (increases_gmp=0) allows 0% CMAR markup; claimed {claimed_markup_pct}% = ${overcharge_usd:,.2f}",
+        "summary_template": "{record_id} ({co_number}): Claimed {claimed_markup_pct}% CMAR markup (${overcharge_usd:,.2f}) on within-GMP {funding_source} change (0% allowed under UGSC \u00a711.8.4)."
+      }
+    },
+    {
+      "rule_id": "GMP_TIERED_MARKUP_CAP",
+      "category": "markup_overcharge",
+      "title": "Tiered Change Order Markup Cap Breach (15/10/7.5% Self-Performed; 10/7.5/5% Subcontracted; Net Addition)",
+      "severity": "high",
+      "check_type": "sql_assertion",
+      "contract_citation": {
+        "doc": "Texas Tech University System Uniform General & Supplementary Conditions (UGSC, Rev. 11/30/2022)",
+        "pages": [
+          89
+        ],
+        "clause_ref": "UGSC \u00a711.8.1.1, \u00a711.8.2 & \u00a711.8.3 (PDF p.89) \u2014 Tiered Markup Caps & Net Addition Rule",
+        "verbatim_quote": "shall not exceed fifteen (15) percent for the first $10,000 of value for self-performed Work"
+      },
+      "params": {
+        "source_table": "change_orders",
+        "sql": "WITH calc AS (  SELECT co_id, co_number, vendor_name, work_execution_type, addition_cost_usd, deletion_credit_usd,          claimed_markup_pct, claimed_markup_usd,          MAX(0.0, ROUND(addition_cost_usd - deletion_credit_usd, 2)) AS net_add,          MIN(MAX(0.0, ROUND(addition_cost_usd - deletion_credit_usd, 2)), 10000.0) AS t1,          MIN(MAX(0.0, MAX(0.0, ROUND(addition_cost_usd - deletion_credit_usd, 2)) - 10000.0), 10000.0) AS t2,          MAX(0.0, MAX(0.0, ROUND(addition_cost_usd - deletion_credit_usd, 2)) - 20000.0) AS t3   FROM change_orders   WHERE increases_gmp = 1 AND claimed_markup_usd > 0.05) SELECT co_id AS record_id, co_number, vendor_name, work_execution_type,        addition_cost_usd, deletion_credit_usd, net_add, claimed_markup_pct, claimed_markup_usd,        ROUND(CASE WHEN work_execution_type = 'SELF_PERFORMED'                   THEN t1 * 0.15 + t2 * 0.10 + t3 * 0.075                   ELSE t1 * 0.10 + t2 * 0.075 + t3 * 0.05 END, 2) AS allowed_markup_usd,        ROUND(claimed_markup_usd - ROUND(CASE WHEN work_execution_type = 'SELF_PERFORMED'                   THEN t1 * 0.15 + t2 * 0.10 + t3 * 0.075                   ELSE t1 * 0.10 + t2 * 0.075 + t3 * 0.05 END, 2), 2) AS overcharge_usd FROM calc WHERE claimed_markup_usd - ROUND(CASE WHEN work_execution_type = 'SELF_PERFORMED'                   THEN t1 * 0.15 + t2 * 0.10 + t3 * 0.075                   ELSE t1 * 0.10 + t2 * 0.075 + t3 * 0.05 END, 2) > 0.05 ORDER BY co_id",
+        "formula_template": "{work_execution_type} net_add=${net_add:,.2f} (add=${addition_cost_usd:,.2f} - deduct=${deletion_credit_usd:,.2f}): claimed=${claimed_markup_usd:,.2f} ({claimed_markup_pct}%) > tiered_cap=${allowed_markup_usd:,.2f} -> overcharge=${overcharge_usd:,.2f}",
+        "summary_template": "{record_id} ({co_number}): Claimed ${claimed_markup_usd:,.2f} ({claimed_markup_pct}%) markup vs UGSC tiered cap ${allowed_markup_usd:,.2f} on ${net_add:,.2f} net addition -> ${overcharge_usd:,.2f} overcharge."
+      }
+    },
+    {
+      "rule_id": "GMP_ALLOWANCE_UNUSED_MISALLOC",
+      "category": "allowance_misalloc",
+      "title": "Unused Allowance Funds Diverted Away from Owner's Contingency",
+      "severity": "high",
+      "check_type": "sql_assertion",
+      "contract_citation": {
+        "doc": "Texas Tech University System Uniform General & Supplementary Conditions (UGSC, Rev. 11/30/2022)",
+        "pages": [
+          4,
+          84
+        ],
+        "clause_ref": "UGSC \u00a71.3 (p.4) & \u00a711.1.5.5 (p.84) \u2014 Unused Allowance Must Credit Owner's Contingency",
+        "verbatim_quote": "Any unused Allowance will be required to be moved to Owner's Contingency"
+      },
+      "params": {
+        "source_table": "change_orders",
+        "sql": "SELECT co_id AS record_id, co_number, vendor_name, funding_source, target_account,        ROUND(total_claimed_usd, 2) AS overcharge_usd, title FROM change_orders WHERE co_category = 'ALLOWANCE_RECONCILIATION'   AND funding_source = 'ALLOWANCE'   AND COALESCE(target_account, '') != ''   AND target_account != 'OWNER_CONTINGENCY' ORDER BY co_id",
+        "formula_template": "unused Allowance ${overcharge_usd:,.2f} transferred to {target_account} instead of OWNER_CONTINGENCY (UGSC \u00a71.3 / \u00a711.1.5.5)",
+        "summary_template": "{record_id} ({co_number}): Diverted ${overcharge_usd:,.2f} of unused Allowance funds to {target_account} instead of Owner's Contingency."
+      }
+    },
+    {
+      "rule_id": "GMP_ALLOWANCE_DEFICIT_MISALLOC",
+      "category": "allowance_misalloc",
+      "title": "Allowance Deficit Funded Outside CM Contingency",
+      "severity": "high",
+      "check_type": "sql_assertion",
+      "contract_citation": {
+        "doc": "Texas Tech University System Uniform General & Supplementary Conditions (UGSC, Rev. 11/30/2022)",
+        "pages": [
+          84
+        ],
+        "clause_ref": "UGSC \u00a711.1.5.5 (PDF p.84) \u2014 Allowance Deficit Must Be Funded by CM Contingency",
+        "verbatim_quote": "In the event there is a deficit of funding within an Allowance, the CM Contingency must fund the remaining balance"
+      },
+      "params": {
+        "source_table": "change_orders",
+        "sql": "SELECT co_id AS record_id, co_number, vendor_name, funding_source, target_account,        ROUND(total_claimed_usd, 2) AS overcharge_usd, title FROM change_orders WHERE co_category = 'ALLOWANCE_RECONCILIATION'   AND target_account = 'ALLOWANCE_DEFICIT'   AND funding_source != 'CM_CONTINGENCY' ORDER BY co_id",
+        "formula_template": "Allowance deficit ${overcharge_usd:,.2f} funded from {funding_source} instead of CM_CONTINGENCY (UGSC \u00a711.1.5.5)",
+        "summary_template": "{record_id} ({co_number}): Funded ${overcharge_usd:,.2f} Allowance deficit from {funding_source} instead of CM Contingency."
+      }
+    },
+    {
+      "rule_id": "GMP_CCP_OBJECTION_15D",
+      "category": "expired_notice",
+      "title": "Untimely CCP Written Objection Beyond 15-Day Preservation Window",
+      "severity": "high",
+      "check_type": "sql_assertion",
+      "contract_citation": {
+        "doc": "Texas Tech University System Uniform General & Supplementary Conditions (UGSC, Rev. 11/30/2022)",
+        "pages": [
+          81
+        ],
+        "clause_ref": "UGSC \u00a711.1.3.1 (PDF p.81) \u2014 15-Day Written Objection Window",
+        "verbatim_quote": "submitting a written objection to the CCR, identifying with specificity"
+      },
+      "params": {
+        "source_table": "change_orders",
+        "sql": "SELECT co_id AS record_id, co_number, vendor_name, ccp_approved_date, written_notice_date,        CAST(JULIANDAY(written_notice_date) - JULIANDAY(ccp_approved_date) AS INTEGER) AS lag_days,        total_claimed_usd, owner_directed_amount_usd,        ROUND(MAX(0.0, total_claimed_usd - owner_directed_amount_usd), 2) AS overcharge_usd FROM change_orders WHERE co_category = 'CCP_OBJECTION'   AND ccp_approved_date IS NOT NULL AND written_notice_date IS NOT NULL   AND (JULIANDAY(written_notice_date) - JULIANDAY(ccp_approved_date)) > 15   AND (total_claimed_usd - owner_directed_amount_usd) > 0.05 ORDER BY co_id",
+        "formula_template": "written_notice={written_notice_date} minus ccp_approved={ccp_approved_date} = {lag_days}d > 15d cap; disallowed delta = ${total_claimed_usd:,.2f} - ${owner_directed_amount_usd:,.2f} = ${overcharge_usd:,.2f}",
+        "summary_template": "{record_id} ({co_number}): CCP objection filed {lag_days} days after approval (>15d UGSC \u00a711.1.3.1 window); ${overcharge_usd:,.2f} supplemental claim barred."
+      }
+    },
+    {
+      "rule_id": "GMP_EMERGENCY_VERBAL_24H",
+      "category": "expired_notice",
+      "title": "Verbal Emergency Authorization Missing Written Confirmation Within 24 Hours",
+      "severity": "high",
+      "check_type": "sql_assertion",
+      "contract_citation": {
+        "doc": "Texas Tech University System Uniform General & Supplementary Conditions (UGSC, Rev. 11/30/2022)",
+        "pages": [
+          88
+        ],
+        "clause_ref": "UGSC \u00a711.7.3 (PDF p.88) \u2014 24-Hour Written Confirmation of Verbal Emergency Change",
+        "verbatim_quote": "written confirmation from the Contractor following within twenty-four (24) hours"
+      },
+      "params": {
+        "source_table": "change_orders",
+        "sql": "WITH earliest_logs AS (  SELECT related_ref, MIN(log_date) AS verbal_date, MIN(log_id) AS log_id   FROM daily_site_logs   WHERE related_ref IS NOT NULL   GROUP BY related_ref) SELECT c.co_id AS record_id, c.co_number, c.vendor_name,        COALESCE(l1.verbal_date, l2.verbal_date) AS verbal_date,        COALESCE(l1.log_id, l2.log_id) AS log_id,        c.written_notice_date,        CAST(JULIANDAY(c.written_notice_date) - JULIANDAY(COALESCE(l1.verbal_date, l2.verbal_date)) AS INTEGER) AS lag_days,        ROUND(c.total_claimed_usd, 2) AS overcharge_usd FROM change_orders c LEFT JOIN earliest_logs l1 ON l1.related_ref = c.co_number LEFT JOIN earliest_logs l2 ON l2.related_ref = c.co_id WHERE c.co_category = 'EMERGENCY_VERBAL'   AND c.written_notice_date IS NOT NULL   AND COALESCE(l1.verbal_date, l2.verbal_date) IS NOT NULL   AND (JULIANDAY(c.written_notice_date) - JULIANDAY(COALESCE(l1.verbal_date, l2.verbal_date))) > 1 ORDER BY c.co_id",
+        "formula_template": "written_notice={written_notice_date} minus site_log_verbal={verbal_date} ({log_id}) = {lag_days}d > 24h (1d) UGSC \u00a711.7.3 limit -> ${overcharge_usd:,.2f} barred",
+        "summary_template": "{record_id} ({co_number}): Written confirmation delivered {lag_days} days after verbal directive ({log_id}, >24h limit); ${overcharge_usd:,.2f} barred."
+      }
+    },
+    {
+      "rule_id": "GMP_OWNER_CCR_21D",
+      "category": "expired_notice",
+      "title": "Late Change Order Proposal Exceeding 21-Day Owner CCR Response Deadline",
+      "severity": "high",
+      "check_type": "sql_assertion",
+      "contract_citation": {
+        "doc": "Texas Tech University System Uniform General & Supplementary Conditions (UGSC, Rev. 11/30/2022)",
+        "pages": [
+          83,
+          88
+        ],
+        "clause_ref": "UGSC \u00a711.1.5.2 (p.83) & \u00a711.7.2 (p.88) \u2014 21-Day CCR Written Response Deadline",
+        "verbatim_quote": "within twenty-one (21) days of receipt"
+      },
+      "params": {
+        "source_table": "change_orders",
+        "sql": "SELECT co_id AS record_id, co_number, vendor_name, ccr_received_date, submitted_date,        CAST(JULIANDAY(submitted_date) - JULIANDAY(ccr_received_date) AS INTEGER) AS lag_days,        ROUND(total_claimed_usd, 2) AS overcharge_usd FROM change_orders WHERE co_category NOT IN ('CCP_OBJECTION', 'EMERGENCY_VERBAL')   AND ccr_received_date IS NOT NULL AND submitted_date IS NOT NULL   AND (JULIANDAY(submitted_date) - JULIANDAY(ccr_received_date)) > 21 ORDER BY co_id",
+        "formula_template": "submitted={submitted_date} minus ccr_received={ccr_received_date} = {lag_days}d > 21d UGSC \u00a711.1.5.2/\u00a711.7.2 limit -> ${overcharge_usd:,.2f} time-barred",
+        "summary_template": "{record_id} ({co_number}): CCP submitted {lag_days} days after CCR receipt (>21d deadline); ${overcharge_usd:,.2f} time-barred."
+      }
+    },
+    {
+      "rule_id": "GMP_OWNER_RETAINAGE_REDUCTION",
+      "category": "retainage_violation",
+      "title": "Premature Owner Retainage Reduction (<5%) Before 65% Completion or Without Surety Consent",
+      "severity": "high",
+      "check_type": "sql_assertion",
+      "contract_citation": {
+        "doc": "Texas Tech University System Uniform General & Supplementary Conditions (UGSC, Rev. 11/30/2022)",
+        "pages": [
+          76
+        ],
+        "clause_ref": "UGSC \u00a710.3.2, \u00a710.3.2.1 & \u00a710.3.2.2 (PDF p.76) \u2014 5% Retainage, 65% Completion & Surety Consent",
+        "verbatim_quote": "Contractor shall provide written consent of its surety for any request for reduction or release of retainage"
+      },
+      "params": {
+        "source_table": "pay_apps",
+        "sql": "SELECT pay_app_id AS record_id, pay_app_no, percent_complete, owner_retainage_pct,        surety_consent_attached, work_completed_this_period, materials_stored_billed_usd,        retainage_withheld_period_usd,        ROUND((work_completed_this_period + materials_stored_billed_usd) * 0.05, 2) AS required_retainage_usd,        ROUND(ROUND((work_completed_this_period + materials_stored_billed_usd) * 0.05, 2) - retainage_withheld_period_usd, 2) AS overcharge_usd FROM pay_apps WHERE owner_retainage_pct < 4.999999   AND (percent_complete < 64.999999 OR surety_consent_attached = 0)   AND (ROUND((work_completed_this_period + materials_stored_billed_usd) * 0.05, 2) - retainage_withheld_period_usd) > 0.05 ORDER BY pay_app_no",
+        "formula_template": "owner_retainage={owner_retainage_pct}% at {percent_complete}% complete (surety={surety_consent_attached}): required_5%=${required_retainage_usd:,.2f} vs withheld=${retainage_withheld_period_usd:,.2f} -> under-withheld=${overcharge_usd:,.2f}",
+        "summary_template": "{record_id}: Reduced Owner retainage to {owner_retainage_pct}% at {percent_complete}% completion (surety={surety_consent_attached}) -> ${overcharge_usd:,.2f} under-withheld."
+      }
+    },
+    {
+      "rule_id": "GMP_OWNER_RETAINAGE_RELEASE",
+      "category": "retainage_violation",
+      "title": "Unauthorized Retainage Release Before 65% Completion or Without Surety Consent",
+      "severity": "high",
+      "check_type": "sql_assertion",
+      "contract_citation": {
+        "doc": "Texas Tech University System Uniform General & Supplementary Conditions (UGSC, Rev. 11/30/2022)",
+        "pages": [
+          76
+        ],
+        "clause_ref": "UGSC \u00a710.3.2.1 & \u00a710.3.2.2 (PDF p.76) \u2014 65% Completion & Written Surety Consent for Retainage Release",
+        "verbatim_quote": "At least sixty-five (65) percent of the Contract"
+      },
+      "params": {
+        "source_table": "pay_apps",
+        "sql": "SELECT pay_app_id AS record_id, pay_app_no, period_end, percent_complete, owner_retainage_pct,        surety_consent_attached, retainage_withheld_to_date, current_payment_due,        ROUND(retainage_release_usd, 2) AS overcharge_usd FROM pay_apps WHERE retainage_release_usd > 0.05   AND (percent_complete < 64.999999 OR surety_consent_attached = 0) ORDER BY pay_app_no",
+        "formula_template": "retainage_release=${overcharge_usd:,.2f} at {percent_complete}% complete with surety_consent={surety_consent_attached} (violates UGSC \u00a710.3.2.1/\u00a710.3.2.2)",
+        "summary_template": "{record_id}: Unauthorized retainage release of ${overcharge_usd:,.2f} at {percent_complete}% completion (surety={surety_consent_attached})."
+      }
+    },
+    {
+      "rule_id": "GMP_SUB_RETAINAGE_PARITY",
+      "category": "retainage_violation",
+      "title": "Subcontractor Retainage Parity Violation (Withholding More Than Owner Rate)",
+      "severity": "high",
+      "check_type": "sql_assertion",
+      "contract_citation": {
+        "doc": "Texas Tech University System Uniform General & Supplementary Conditions (UGSC, Rev. 11/30/2022)",
+        "pages": [
+          77
+        ],
+        "clause_ref": "UGSC \u00a710.3.2.3 (PDF p.77) \u2014 Subcontractor Retainage Parity",
+        "verbatim_quote": "Contractor shall not withhold retainage from their Subcontractors and suppliers in amounts that are any percentage greater"
+      },
+      "params": {
+        "source_table": "pay_apps",
+        "sql": "SELECT pay_app_id AS record_id, pay_app_no, owner_retainage_pct, sub_retainage_pct,        odr_sub_retainage_waiver, sub_work_billed_period_usd, sub_retainage_withheld_period_usd,        ROUND(sub_work_billed_period_usd * (owner_retainage_pct / 100.0), 2) AS parity_cap_usd,        ROUND(sub_retainage_withheld_period_usd - ROUND(sub_work_billed_period_usd * (owner_retainage_pct / 100.0), 2), 2) AS overcharge_usd FROM pay_apps WHERE sub_retainage_pct > owner_retainage_pct + 0.000001   AND odr_sub_retainage_waiver = 0   AND (sub_retainage_withheld_period_usd - ROUND(sub_work_billed_period_usd * (owner_retainage_pct / 100.0), 2)) > 0.05 ORDER BY pay_app_no",
+        "formula_template": "sub_retainage={sub_retainage_pct}% (${sub_retainage_withheld_period_usd:,.2f}) > owner_retainage={owner_retainage_pct}% parity_cap=${parity_cap_usd:,.2f} without ODR waiver -> excess=${overcharge_usd:,.2f}",
+        "summary_template": "{record_id}: Withheld {sub_retainage_pct}% sub retainage vs {owner_retainage_pct}% Owner rate without waiver -> ${overcharge_usd:,.2f} excess."
+      }
+    },
+    {
+      "rule_id": "GMP_STORED_MATERIALS_85PCT",
+      "category": "pay_app_math",
+      "title": "Stored Materials Billed Above 85% Contractual Cap",
+      "severity": "high",
+      "check_type": "sql_assertion",
+      "contract_citation": {
+        "doc": "Texas Tech University System Uniform General & Supplementary Conditions (UGSC, Rev. 11/30/2022)",
+        "pages": [
+          76
+        ],
+        "clause_ref": "UGSC \u00a710.3.1 (PDF p.76) \u2014 Stored Materials 85% Invoice Cap",
+        "verbatim_quote": "limited to eighty-five (85) percent of the invoice price"
+      },
+      "params": {
+        "source_table": "pay_apps",
+        "sql": "SELECT pay_app_id AS record_id, pay_app_no, materials_stored_invoice_usd, materials_stored_billed_usd,        owner_retainage_pct,        ROUND(materials_stored_invoice_usd * 0.85, 2) AS cap_85_usd,        ROUND(materials_stored_billed_usd - ROUND(materials_stored_invoice_usd * 0.85, 2), 2) AS gross_excess_usd,        ROUND((materials_stored_billed_usd - ROUND(materials_stored_invoice_usd * 0.85, 2)) * (1.0 - owner_retainage_pct / 100.0), 2) AS overcharge_usd FROM pay_apps WHERE materials_stored_invoice_usd > 0   AND (materials_stored_billed_usd - ROUND(materials_stored_invoice_usd * 0.85, 2)) > 0.05 ORDER BY pay_app_no",
+        "formula_template": "stored_billed=${materials_stored_billed_usd:,.2f} > 85%_cap=${cap_85_usd:,.2f} on invoice=${materials_stored_invoice_usd:,.2f}; gross_excess=${gross_excess_usd:,.2f}, net_of_{owner_retainage_pct}%_retainage=${overcharge_usd:,.2f}",
+        "summary_template": "{record_id}: Stored materials billed ${materials_stored_billed_usd:,.2f} vs 85% cap ${cap_85_usd:,.2f} -> ${overcharge_usd:,.2f} net cash overcharge."
+      }
+    },
+    {
+      "rule_id": "GMP_G702_LINE8_MATH",
+      "category": "pay_app_math",
+      "title": "AIA G702 Current Payment Due Arithmetic Discrepancy",
+      "severity": "high",
+      "check_type": "sql_assertion",
+      "contract_citation": {
+        "doc": "Texas Tech University System Uniform General & Supplementary Conditions (UGSC, Rev. 11/30/2022)",
+        "pages": [
+          75
+        ],
+        "clause_ref": "UGSC \u00a710.2 (PDF p.75) \u2014 Correct and Complete Pay Application",
+        "verbatim_quote": "receipt by ODR or his designee of a correct and complete Pay Application"
+      },
+      "params": {
+        "source_table": "pay_apps",
+        "sql": "SELECT pay_app_id AS record_id, pay_app_no, total_earned_less_retainage, less_previous_certificates,        current_payment_due,        ROUND(total_earned_less_retainage - less_previous_certificates, 2) AS expected_due_usd,        ROUND(current_payment_due - ROUND(total_earned_less_retainage - less_previous_certificates, 2), 2) AS overcharge_usd FROM pay_apps WHERE (current_payment_due - ROUND(total_earned_less_retainage - less_previous_certificates, 2)) > 0.05 ORDER BY pay_app_no",
+        "formula_template": "G702 Line 8 due=${current_payment_due:,.2f} > (Line 6 ${total_earned_less_retainage:,.2f} - Line 7 ${less_previous_certificates:,.2f} = ${expected_due_usd:,.2f}) -> overcharge=${overcharge_usd:,.2f}",
+        "summary_template": "{record_id}: G702 Current Payment Due (${current_payment_due:,.2f}) exceeds Line 6 minus Line 7 (${expected_due_usd:,.2f}) by ${overcharge_usd:,.2f}."
+      }
+    },
+    {
+      "rule_id": "GMP_G703_SOV_RECONCILIATION",
+      "category": "pay_app_math",
+      "title": "AIA G702 vs G703 Schedule of Values Rollup Mismatch",
+      "severity": "high",
+      "check_type": "sql_assertion",
+      "contract_citation": {
+        "doc": "Texas Tech University System Uniform General & Supplementary Conditions (UGSC, Rev. 11/30/2022)",
+        "pages": [
+          74,
+          75
+        ],
+        "clause_ref": "UGSC \u00a710.1 (p.74) & \u00a710.2 (p.75) \u2014 Schedule of Values Itemization & Pay Application Reconciliation",
+        "verbatim_quote": "Schedule of Values accurately itemizing material and labor"
+      },
+      "params": {
+        "source_table": "pay_apps",
+        "sql": "WITH sov AS (  SELECT p.pay_app_id, p.pay_app_no, p.work_completed_this_period, p.owner_retainage_pct,          ROUND((SELECT SUM(CAST(json_extract(j.value, '$.completed_this_period') AS REAL))                 FROM json_each(p.g703_schedule_json) AS j), 2) AS g703_sum_usd   FROM pay_apps p   WHERE p.g703_schedule_json IS NOT NULL AND p.g703_schedule_json != '') SELECT pay_app_id AS record_id, pay_app_no, work_completed_this_period, g703_sum_usd,        owner_retainage_pct,        ROUND(work_completed_this_period - g703_sum_usd, 2) AS gross_diff_usd,        ROUND((work_completed_this_period - g703_sum_usd) * (1.0 - owner_retainage_pct / 100.0), 2) AS overcharge_usd FROM sov WHERE (work_completed_this_period - g703_sum_usd) > 0.10 ORDER BY pay_app_no",
+        "formula_template": "G702 work_this_period=${work_completed_this_period:,.2f} > G703 sum=${g703_sum_usd:,.2f}; gross_diff=${gross_diff_usd:,.2f}, net_of_{owner_retainage_pct}%_retainage=${overcharge_usd:,.2f}",
+        "summary_template": "{record_id}: G702 work completed (${work_completed_this_period:,.2f}) exceeds G703 Schedule of Values sum (${g703_sum_usd:,.2f}) -> ${overcharge_usd:,.2f} net cash overcharge."
+      }
+    },
+    {
+      "rule_id": "GMP_DUPLICATE_INVOICES",
+      "category": "duplicate_invoice",
+      "title": "Exact & Near-Duplicate Subcontractor Invoices Across Pay Applications",
+      "severity": "high",
+      "check_type": "sql_assertion",
+      "contract_citation": {
+        "doc": "Texas Tech University System Uniform General & Supplementary Conditions (UGSC, Rev. 11/30/2022)",
+        "pages": [
+          75
+        ],
+        "clause_ref": "UGSC \u00a710.2 (PDF p.75) \u2014 Progress Payments for Unbilled Completed Work",
+        "verbatim_quote": "receipt by ODR or his designee of a correct and complete Pay Application"
+      },
+      "params": {
+        "source_table": "transactions",
+        "sql": "WITH ranked AS (  SELECT tx_id, pay_app_no, invoice_no, invoice_date, vendor_name, cost_code, description, amount_usd,          ROW_NUMBER() OVER (PARTITION BY invoice_no, vendor_name, ROUND(amount_usd, 2) ORDER BY pay_app_no ASC, invoice_date ASC, tx_id ASC) AS rn_exact,          ROW_NUMBER() OVER (PARTITION BY vendor_name, ROUND(amount_usd, 2), description ORDER BY pay_app_no ASC, invoice_date ASC, tx_id ASC) AS rn_near,          FIRST_VALUE(tx_id) OVER (PARTITION BY vendor_name, ROUND(amount_usd, 2), description ORDER BY pay_app_no ASC, invoice_date ASC, tx_id ASC) AS orig_tx_id,          FIRST_VALUE(invoice_no) OVER (PARTITION BY vendor_name, ROUND(amount_usd, 2), description ORDER BY pay_app_no ASC, invoice_date ASC, tx_id ASC) AS orig_inv_no,          FIRST_VALUE(invoice_date) OVER (PARTITION BY vendor_name, ROUND(amount_usd, 2), description ORDER BY pay_app_no ASC, invoice_date ASC, tx_id ASC) AS orig_inv_date   FROM transactions) SELECT tx_id AS record_id, pay_app_no, invoice_no, invoice_date, vendor_name, cost_code, description,        ROUND(amount_usd, 2) AS overcharge_usd, orig_tx_id, orig_inv_no, orig_inv_date,        CAST(ABS(JULIANDAY(invoice_date) - JULIANDAY(orig_inv_date)) AS INTEGER) AS days_apart FROM ranked WHERE rn_exact > 1    OR (rn_near > 1 AND ABS(JULIANDAY(invoice_date) - JULIANDAY(orig_inv_date)) <= 90) ORDER BY tx_id",
+        "formula_template": "duplicate of {orig_tx_id} ({orig_inv_no}, {orig_inv_date}): {vendor_name} re-billed ${overcharge_usd:,.2f} ({days_apart}d apart)",
+        "summary_template": "{record_id} ({vendor_name}, PA-{pay_app_no}): Duplicate billing of ${overcharge_usd:,.2f} matching {orig_tx_id} ({orig_inv_no})."
+      }
+    },
+    {
+      "rule_id": "GMP_GC_CREEP_S1",
+      "category": "gc_creep",
+      "title": "General Conditions & Home-Office Overhead Buried in Direct Trade Cost Codes (Semantic S1)",
+      "severity": "high",
+      "check_type": "s1_semantic_filter",
+      "contract_citation": {
+        "doc": "Texas Tech University System Uniform General & Supplementary Conditions (UGSC, Rev. 11/30/2022)",
+        "pages": [
+          74
+        ],
+        "clause_ref": "UGSC \u00a710.1.1.1 (PDF p.74) \u2014 Direct Work Items Must Exclude General Conditions & Overhead",
+        "verbatim_quote": "Any contract markups for overhead and profit, general conditions, etc., shall be contained within separate line items"
+      },
+      "params": {
+        "table": "transactions",
+        "id_col": "tx_id",
+        "amount_col": "amount_usd",
+        "candidate_sql": "SELECT tx_id, pay_app_no, invoice_no, invoice_date, vendor_name, cost_code, csi_division,        description, amount_usd, memo FROM transactions WHERE cost_code NOT LIKE '01-%'   AND description NOT LIKE '[%]%'   AND (     LOWER(description) LIKE '%overhead%'     OR LOWER(description) LIKE '%corporate%'     OR LOWER(description) LIKE '%executive%'     OR LOWER(description) LIKE '%office%'     OR LOWER(description) LIKE '%airfare%'     OR LOWER(description) LIKE '%hotel%'     OR LOWER(description) LIKE '%lodging%'     OR LOWER(description) LIKE '%software%'     OR LOWER(description) LIKE '%subscription%'     OR LOWER(description) LIKE '%license%'     OR LOWER(description) LIKE '%marketing%'     OR LOWER(description) LIKE '%promotional%'     OR LOWER(description) LIKE '%hospitality%'     OR LOWER(description) LIKE '%catering%'     OR LOWER(description) LIKE '%golf%'     OR LOWER(description) LIKE '%fleet%'     OR LOWER(description) LIKE '%fuel%'     OR LOWER(description) LIKE '%mileage%'     OR LOWER(description) LIKE '%toll%'     OR LOWER(description) LIKE '%legal%'     OR LOWER(description) LIKE '%attorney%'     OR LOWER(description) LIKE '%accounting%'     OR LOWER(description) LIKE '%tax %'     OR LOWER(description) LIKE '%payroll%'     OR LOWER(description) LIKE '%bonus%'     OR LOWER(description) LIKE '%salary%'     OR LOWER(description) LIKE '%superintendent%'     OR LOWER(description) LIKE '%manager%'     OR LOWER(description) LIKE '%field trailer%'     OR LOWER(description) LIKE '%jobsite trailer%'     OR LOWER(description) LIKE '%internet%'     OR LOWER(description) LIKE '%telecom%'     OR LOWER(description) LIKE '%phone%'     OR LOWER(description) LIKE '%cellular%'     OR LOWER(description) LIKE '%laptop%'     OR LOWER(description) LIKE '%coffee%'     OR LOWER(description) LIKE '%breakroom%'     OR LOWER(description) LIKE '%housing%'     OR LOWER(description) LIKE '%stipend%'     OR LOWER(description) LIKE '%recruiting%'     OR LOWER(description) LIKE '%general condition%'     OR LOWER(description) LIKE '%brand%'     OR LOWER(description) LIKE '%renewal%'     OR LOWER(description) LIKE '%retreat%'   ) ORDER BY tx_id",
+        "item_template": "TX: {tx_id} | Cost Code: {cost_code} ({csi_division}) | Vendor: {vendor_name} | Amount: ${amount_usd} | Description: {description} | Memo: {memo}",
+        "statement": "Under GMP construction accounting rules requiring Work line items to reflect direct physical construction trade costs only (excluding General Conditions and home-office overhead), is this invoice an improper General Conditions, corporate overhead, executive/administrative, travel/hospitality, or office-perk charge misclassified into a direct construction trade cost code, rather than legitimate direct field construction labor, materials, or public-works infrastructure trade work?",
+        "high_threshold": 0.85,
+        "review_threshold": 0.45,
+        "batch_size": 32,
+        "summary_template": "{tx_id} ({vendor_name}, {cost_code}): General Conditions / overhead creep of ${overcharge_usd:,.2f} buried in {csi_division} (P={probability:.2f})."
+      }
+    }
+  ]
+}

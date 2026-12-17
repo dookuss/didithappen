@@ -8,12 +8,29 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
+import threading
 import time
-from typing import Any
+from typing import IO, Any
 
 from .system1 import SafetyVerdict, System1Client, check_hard_safety_rules
 from .tree_memory import TreeMemory
+
+
+DEFAULT_MAX_OUTPUT_BYTES = 4 * 1024 * 1024  # 4 MiB per stream (stdout / stderr)
+DEFAULT_TMPFS_SIZE_BYTES = 256 * 1024 * 1024  # 256 MiB bounded /tmp inside bwrap
+
+# Flags that MUST be supported for bwrap to count as usable (fail closed otherwise).
+_BWRAP_REQUIRED_FLAGS: tuple[str, ...] = ("--unshare-pid", "--unshare-net", "--die-with-parent", "--new-session")
+# Optional hardening flags, individually probed so unsupported kernels degrade safely.
+_BWRAP_OPTIONAL_FLAGS: tuple[tuple[str, ...], ...] = (
+    ("--unshare-ipc",),
+    ("--unshare-uts",),
+    ("--cap-drop", "ALL"),
+)
+_BWRAP_PROBE_CACHE: dict[str, tuple[str | None, frozenset[str], str]] = {}
+_BWRAP_PROBE_LOCK = threading.Lock()
 
 
 @dataclass
@@ -49,20 +66,107 @@ class ExecResult:
         }
 
 
-def _check_bwrap_usable() -> str | None:
-    bwrap_bin = shutil.which("bwrap")
-    if not bwrap_bin:
-        return None
+def _probe_base_argv(bwrap_bin: str) -> list[str]:
+    cmd = [bwrap_bin]
+    for sys_dir in ("/usr", "/bin", "/lib", "/lib64"):
+        if os.path.exists(sys_dir):
+            cmd.extend(["--ro-bind", sys_dir, sys_dir])
+    cmd.extend(["--proc", "/proc", "--dev", "/dev"])
+    return cmd
+
+
+def _run_probe(argv: list[str]) -> bool:
     try:
-        cmd = [bwrap_bin]
-        for sys_dir in ("/usr", "/bin", "/lib", "/lib64"):
-            if os.path.exists(sys_dir):
-                cmd.extend(["--ro-bind", sys_dir, sys_dir])
-        cmd.extend(["--tmpfs", "/tmp", "--proc", "/proc", "--dev", "/dev", "--unshare-pid", "/bin/true"])
-        proc = subprocess.run(cmd, capture_output=True, timeout=5)
-        return bwrap_bin if proc.returncode == 0 else None
+        proc = subprocess.run(argv, capture_output=True, timeout=5, stdin=subprocess.DEVNULL)
+        return proc.returncode == 0
     except Exception:
-        return None
+        return False
+
+
+def _probe_bwrap(bwrap_bin: str | None = None) -> tuple[str | None, frozenset[str], str]:
+    """Probe `bwrap` usability and which hardening flags this kernel/bwrap supports.
+
+    Returns `(bwrap_path_or_None, supported_optional_flags, reason)`. The required isolation set
+    (`--unshare-pid --unshare-net --die-with-parent --new-session`) must work or bwrap is reported
+    unusable. Optional flags (`--unshare-ipc`, `--unshare-uts`, `--cap-drop ALL`, tmpfs `--size`)
+    are probed one by one and silently omitted when unsupported. Results are cached per binary.
+    """
+    bin_path = bwrap_bin or shutil.which("bwrap")
+    if not bin_path:
+        return None, frozenset(), "bwrap binary not found on PATH"
+    with _BWRAP_PROBE_LOCK:
+        cached = _BWRAP_PROBE_CACHE.get(bin_path)
+        if cached is not None:
+            return cached
+        base = _probe_base_argv(bin_path)
+        required = list(_BWRAP_REQUIRED_FLAGS)
+        if not _run_probe(base + ["--tmpfs", "/tmp"] + required + ["/bin/true"]):
+            result: tuple[str | None, frozenset[str], str] = (
+                None,
+                frozenset(),
+                f"bwrap probe failed with required flags {required} (user namespaces disabled?)",
+            )
+            _BWRAP_PROBE_CACHE[bin_path] = result
+            return result
+        supported: set[str] = set()
+        for flag_group in _BWRAP_OPTIONAL_FLAGS:
+            if _run_probe(base + ["--tmpfs", "/tmp"] + required + list(flag_group) + ["/bin/true"]):
+                supported.add(flag_group[0])
+        if _run_probe(base + ["--size", str(DEFAULT_TMPFS_SIZE_BYTES), "--tmpfs", "/tmp"] + required + ["/bin/true"]):
+            supported.add("--size")
+        result = (bin_path, frozenset(supported), "ok")
+        _BWRAP_PROBE_CACHE[bin_path] = result
+        return result
+
+
+def _check_bwrap_usable() -> str | None:
+    """Backward-compatible helper: return the usable bwrap path or None."""
+    return _probe_bwrap()[0]
+
+
+class _BoundedReader(threading.Thread):
+    """Drain a pipe fully while retaining at most `limit` bytes (prevents `yes` OOMing the host)."""
+
+    def __init__(self, stream: IO[bytes], limit: int) -> None:
+        super().__init__(daemon=True)
+        self.stream = stream
+        self.limit = max(0, int(limit))
+        self.chunks: list[bytes] = []
+        self.kept = 0
+        self.dropped = 0
+
+    def run(self) -> None:
+        try:
+            while True:
+                chunk = self.stream.read(65536)
+                if not chunk:
+                    break
+                room = self.limit - self.kept
+                if room > 0:
+                    keep = chunk[:room]
+                    self.chunks.append(keep)
+                    self.kept += len(keep)
+                    self.dropped += len(chunk) - len(keep)
+                else:
+                    self.dropped += len(chunk)
+        except (OSError, ValueError):
+            pass
+
+    def text(self) -> str:
+        out = b"".join(self.chunks).decode("utf-8", errors="replace")
+        if self.dropped:
+            out += f"\n[OUTPUT TRUNCATED: {self.dropped} bytes dropped beyond {self.limit}-byte capture cap]"
+        return out
+
+
+def _kill_process_group(proc: subprocess.Popen[bytes]) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        try:
+            proc.kill()
+        except OSError:
+            pass
 
 
 class BashSandbox:
@@ -77,7 +181,7 @@ class BashSandbox:
         max_inline_chars: int = 8000,
         use_bwrap: bool = True,
         allow_loopback_s1: bool = False,
-        s1_url: str = "http://127.0.0.1:8797",
+        s1_url: str | None = "http://127.0.0.1:8797",
         system1: System1Client | None = None,
         memory: TreeMemory | None = None,
         offload_blobs: bool = True,
@@ -85,6 +189,11 @@ class BashSandbox:
         extra_ro_binds: list[str | Path] | None = None,
         single_tool_memory_cli: bool = False,
         contract_pages_json: str | Path | None = None,
+        allow_unsandboxed_fallback: bool = False,
+        allow_host_network: bool = False,
+        s1_unix_socket: str | Path | None = None,
+        max_output_bytes: int = DEFAULT_MAX_OUTPUT_BYTES,
+        tmpfs_size_bytes: int = DEFAULT_TMPFS_SIZE_BYTES,
     ) -> None:
         self.workspace_dir = Path(workspace_dir).resolve()
         self.workspace_rw = workspace_rw
@@ -95,7 +204,7 @@ class BashSandbox:
         self.max_inline_chars = max(200, int(max_inline_chars))
         self.use_bwrap = use_bwrap
         self.allow_loopback_s1 = allow_loopback_s1
-        self.s1_url = s1_url
+        self.s1_url = s1_url or "http://127.0.0.1:8797"
         self.system1 = system1
         self.memory = memory
         self.offload_blobs = offload_blobs
@@ -105,8 +214,31 @@ class BashSandbox:
         self.contract_pages_json = (
             Path(contract_pages_json).resolve() if contract_pages_json else None
         )
+        self.allow_unsandboxed_fallback = bool(allow_unsandboxed_fallback)
+        # Host networking is NEVER implied by allow_loopback_s1: `--unshare-net` stays on unless
+        # the caller explicitly opts in. Local S1 can be reached via a bind-mounted Unix socket.
+        self.allow_host_network = bool(allow_host_network)
+        self.s1_unix_socket = Path(s1_unix_socket).resolve() if s1_unix_socket else None
+        self.max_output_bytes = max(1024, int(max_output_bytes))
+        self.tmpfs_size_bytes = max(1024 * 1024, int(tmpfs_size_bytes))
 
-        self._bwrap_bin = _check_bwrap_usable() if use_bwrap else None
+        self._bwrap_bin: str | None = None
+        self._bwrap_flags: frozenset[str] = frozenset()
+        self.bwrap_unavailable_reason: str | None = None
+        if use_bwrap:
+            bin_path, flags, reason = _probe_bwrap()
+            if bin_path is None:
+                self.bwrap_unavailable_reason = reason
+                if not self.allow_unsandboxed_fallback:
+                    raise RuntimeError(
+                        f"bwrap sandbox requested (use_bwrap=True) but unavailable: {reason}. "
+                        "Refusing to fall back to unsandboxed host execution. Install bubblewrap / enable "
+                        "user namespaces, or explicitly pass use_bwrap=False or "
+                        "allow_unsandboxed_fallback=True to accept host execution."
+                    )
+            else:
+                self._bwrap_bin = bin_path
+                self._bwrap_flags = flags
         self.safety_log: list[dict[str, Any]] = []
 
         # Package `src` directory so `python3 -m harness.s1_cli` / `harness.memory_cli` work inside bwrap
@@ -184,6 +316,8 @@ class BashSandbox:
         if self.allow_loopback_s1:
             env["HARNESS_S1_URL"] = self.s1_url
             env["LAYA_BASE_URL"] = self.s1_url
+            if self.s1_unix_socket is not None:
+                env["HARNESS_S1_UNIX_SOCKET"] = str(self.s1_unix_socket)
             # Allow direct loopback to Laya while steering any accidental external HTTP to a dead local port
             env["NO_PROXY"] = "127.0.0.1,localhost"
             env["no_proxy"] = "127.0.0.1,localhost"
@@ -199,7 +333,10 @@ class BashSandbox:
             if os.path.exists(sys_dir):
                 argv.extend(["--ro-bind", sys_dir, sys_dir])
 
-        argv.extend(["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"])
+        argv.extend(["--proc", "/proc", "--dev", "/dev"])
+        if "--size" in self._bwrap_flags:
+            argv.extend(["--size", str(self.tmpfs_size_bytes)])
+        argv.extend(["--tmpfs", "/tmp"])
 
         # Workspace mount (ro or rw)
         ws_str = str(self.workspace_dir)
@@ -221,23 +358,39 @@ class BashSandbox:
             if src_str != ws_str:
                 argv.extend(["--ro-bind", src_str, src_str])
 
-        # Expose TreeMemory SQLite DB read-only for `python3 -m harness.memory_cli`
+        # Expose TreeMemory SQLite DB read-only for `python3 -m harness.memory_cli`. WAL sidecar files
+        # (left 0-byte after the TRUNCATE checkpoint) are bound read-only too so a strict `mode=ro`
+        # reader works without any `immutable=1` fallback.
         if self._memory_db_path is not None and self._memory_db_path.exists():
             mem_str = str(self._memory_db_path)
             argv.extend(["--ro-bind", mem_str, mem_str])
+            for suffix in ("-wal", "-shm"):
+                side = Path(mem_str + suffix)
+                if side.exists() and not side.is_symlink():
+                    argv.extend(["--ro-bind", str(side), str(side)])
 
         # Expose contract_pages.json read-only if outside workspace
         if self.contract_pages_json is not None and self.contract_pages_json.exists():
             cp_str = str(self.contract_pages_json)
-            if not cp_str.startswith(ws_str + os.sep) and cp_str != ws_str:
+            if not self.contract_pages_json.is_relative_to(self.workspace_dir):
                 argv.extend(["--ro-bind", cp_str, cp_str])
 
         for extra in self.extra_ro_binds:
             if extra.exists():
                 argv.extend(["--ro-bind", str(extra), str(extra)])
 
-        argv.extend(["--unshare-pid", "--die-with-parent"])
-        if not self.allow_loopback_s1:
+        # Local System 1 over a bind-mounted Unix domain socket: no host networking required
+        if self.s1_unix_socket is not None and self.s1_unix_socket.exists():
+            sock_str = str(self.s1_unix_socket)
+            argv.extend(["--ro-bind", sock_str, sock_str])
+
+        argv.extend(["--unshare-pid", "--die-with-parent", "--new-session"])
+        for flag in ("--unshare-ipc", "--unshare-uts"):
+            if flag in self._bwrap_flags:
+                argv.append(flag)
+        if "--cap-drop" in self._bwrap_flags:
+            argv.extend(["--cap-drop", "ALL"])
+        if not self.allow_host_network:
             argv.append("--unshare-net")
 
         # Non-login, non-interactive shell avoids /etc/profile `tty: ttyname error: No such device` stderr noise
@@ -303,6 +456,61 @@ class BashSandbox:
         )
         return inline, True, None, total_bytes, total_lines
 
+    def _execute(self, argv: list[str], cwd: str | None, env: dict[str, str]) -> tuple[int, str, str]:
+        """Run `argv` with stdin=/dev/null, bounded output capture, and process-group timeout reaping."""
+        proc = subprocess.Popen(
+            argv,
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        )
+        assert proc.stdout is not None and proc.stderr is not None
+        out_reader = _BoundedReader(proc.stdout, self.max_output_bytes)
+        err_reader = _BoundedReader(proc.stderr, self.max_output_bytes)
+        out_reader.start()
+        err_reader.start()
+        timed_out = False
+        try:
+            exit_code = proc.wait(timeout=self.timeout_s)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            # Kill the whole session/process group so backgrounded grandchildren are reaped too
+            # (inside bwrap, killing bwrap tears down the PID namespace via --die-with-parent).
+            _kill_process_group(proc)
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+            exit_code = 124
+        finally:
+            if proc.poll() is None:
+                _kill_process_group(proc)
+        # If backgrounded stragglers still hold the pipes open (e.g. `sleep 999 &` on the unsandboxed
+        # path), they are still members of the session's process group (so its pgid cannot have been
+        # recycled): sweep the group, then finish draining.
+        out_reader.join(timeout=0.5)
+        err_reader.join(timeout=0.5)
+        if out_reader.is_alive() or err_reader.is_alive():
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
+        out_reader.join(timeout=5)
+        err_reader.join(timeout=5)
+        for stream in (proc.stdout, proc.stderr):
+            try:
+                stream.close()
+            except OSError:
+                pass
+        stdout = out_reader.text()
+        stderr = err_reader.text()
+        if timed_out:
+            stderr = f"{stderr}\n[TIMEOUT after {self.timeout_s:.1f}s]".strip()
+        return int(exit_code), stdout, stderr
+
     def run(self, command: str, turn_id: int | None = None) -> ExecResult:
         """Gate and execute `command` inside the sandbox."""
         t0 = time.perf_counter()
@@ -331,6 +539,9 @@ class BashSandbox:
 
         env = self._build_env()
         used_bwrap = self._bwrap_bin is not None
+        if self.use_bwrap and not used_bwrap and not self.allow_unsandboxed_fallback:
+            # Defence in depth: never silently execute on the host when a sandbox was requested
+            raise RuntimeError("bwrap sandbox requested but unavailable; refusing unsandboxed execution")
         if used_bwrap:
             argv = self._build_bwrap_argv(command)
             cwd = None
@@ -338,23 +549,7 @@ class BashSandbox:
             argv = ["/bin/bash", "--noprofile", "--norc", "-c", command]
             cwd = str(self.workspace_dir)
 
-        try:
-            proc = subprocess.run(
-                argv,
-                cwd=cwd,
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=self.timeout_s,
-            )
-            exit_code = proc.returncode
-            stdout = proc.stdout
-            stderr = proc.stderr
-        except subprocess.TimeoutExpired as exc:
-            exit_code = 124
-            stdout = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-            stderr_raw = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
-            stderr = f"{stderr_raw}\n[TIMEOUT after {self.timeout_s:.1f}s]".strip()
+        exit_code, stdout, stderr = self._execute(argv, cwd=cwd, env=env)
 
         inline, truncated, blob_id, total_bytes, total_lines = self._format_and_offload(
             command=command,

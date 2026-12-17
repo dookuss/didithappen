@@ -4,12 +4,16 @@ Example inside bash:
     python3 -c 'import s1_helper; print(s1_helper.noul(["mobilization fee"], "Is this overhead?"))'
 """
 
+import os
+
 from harness.s1_cli import classify_sqlite_column, score_sqlite_noul
 from harness.system1 import System1Client
 
 
-def get_client(base_url: str | None = None, backend: str = "laya") -> System1Client:
-    return System1Client(backend=backend, base_url=base_url)
+def get_client(base_url: str | None = None, backend: str | None = None) -> System1Client:
+    resolved_backend = (backend or os.environ.get("HARNESS_S1_BACKEND") or "laya").strip().lower()
+    resolved_url = base_url if (base_url is not None or resolved_backend == "laya") else None
+    return System1Client(backend=resolved_backend, base_url=resolved_url)
 
 
 def noul(items: list[str], statement: str, batch_size: int = 32) -> list[float]:

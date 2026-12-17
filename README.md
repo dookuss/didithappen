@@ -1,13 +1,109 @@
-# Local System-1 Harness & BigACR Benchmark
+# ProofLedger — Universal Zero-Dependency Forensic Document & Ledger Audit Engine
 
-Standalone minimal harness testing whether **1-tool sandboxed `bash` (Code Mode) + `O(log N)` Lossless Tree Memory + Local System 1 (`Laya` / `Jev` / `Decision 2`)** lets small local LLMs (3B–8B) accurately audit massive real-world datasets (50K+ messy construction transactions + 100+ page GMP contract) for `\$0`.
+**ProofLedger** turns chaotic folders of financial ledgers and governing contracts into deterministic, citation-verified, offline CPA review packets — with **zero third-party Python dependencies** in `src/harness/`.
 
-## End-to-End Steps
-1. Create project and roadmap
-2. Install local small LLM runtime
-3. Download public construction datasets
-4. Generate ground-truth audit traps
-5. Build 3-pillar local harness
-6. Run 4-arm ablation benchmarks
-7. Test fine-tuned Laya vs zero-shot
-8. Package CLI, MCP, and scorecard
+```text
+Messy Folder (.pdf / OCR scans / .xlsx / BOM .csv / .docx)
+        │
+        ▼  1. ingest_folder()  [stdlib + pdftotext/tesseract]
+Normalized SQLite Ledger (_entity_clusters + _document_pages/_sections) + FTS5 Doc Store
+        │
+        ▼  2. run_rulebook_audit()  [schema-validated JSON/YAML rulebooks]
+Deterministic SQL Math + Calibrated System-1 3-Bucket Triage (gemini-decision-2 or offline Laya 421M)
+   + Dynamic Verbatim PDF Citation Verification (≥12-char word-bounded quotes, zero hallucinated pages)
+        │
+        ▼  3. render_proof_packet()  [zero-CDN, CSP-hardened HTML + formula-safe CSV + SHA-256 JSON]
+Offline Clickable proof_packet.html + audit_export.csv + audit_report.json
+```
+
+> **Naming Note:** Earlier experimental commits referred to the construction audit test domain as "BigACR." To avoid colliding with the commercial platform `bigacr.com`, the project is branded **ProofLedger**, and the Texas Tech Construction GMP corpus (`benchmarks/bigacr/`) is framed accurately as **one of four benchmark test domains** (*Construction GMP Audit*). Existing directory paths (`benchmarks/bigacr/`), package name (`local-system1-harness`), CLI aliases (`audit-bigacr`), and MCP tool names (`bigacr_audit_workspace`) are preserved for backward compatibility.
+
+---
+
+## Core Artifacts & Differentiators
+
+1. **Universal Zero-Dependency Forensic Audit Engine (`src/harness/`):**
+   - **`ingest.py`**: Ingests chaotic folders of `.pdf` (text + `tesseract` OCR fallback), multi-tab merged-header `.xlsx`, UTF-8 BOM / ragged `.csv`, `.docx`, and `.json` into normalized SQLite tables, automatic `_entity_clusters` vendor deduplication, mirrored `_document_pages`/`_document_sections` tables, and a 1-indexed FTS5 document store.
+   - **`rulebook.py`**: Executes schema-validated (`schema_version: "1.0"`) declarative JSON/YAML rulebooks (`sql_assertion`, `duplicate_detector`, `cross_table_deadline`, `s1_semantic_filter`) under strict read-only SQLite authorizer + CPU/memory bounds, calibrated 3-bucket triage (`HIGH_CONFIDENCE`, `NEEDS_REVIEW`, `CLEAN`), S1 spend/item caps & caching, and verbatim PDF citation verification.
+   - **`proof_packet.py`**: Generates a self-contained, zero-CDN, CSP-hardened offline clickable **`proof_packet.html`** (exact math formula, verified verbatim PDF page quote, raw source row, local Stage/Dismiss review state, formula-safe CSV export) plus `audit_export.csv` and SHA-256 `audit_report.json`.
+   - **`cli.py` & `mcp_server.py`**: Standalone `local-harness` CLI (`ingest`, `validate-rulebook`, `audit-rulebook`, `audit-bigacr`, `classify`, `contract-search`, `contract-page`, `health`, `run`) and zero-dependency 8-tool stdio MCP server.
+2. **Open Fine-Tuned System-1 Checkpoint (`laya-system1-harness-421m`, Apache-2.0):**
+   - Local 421M-parameter non-autoregressive classifier fine-tuned in 13.1 minutes on a single RTX 2060 (811 MiB peak VRAM, `hf_export/laya-system1-harness-421m/`), swappable seamlessly with Google's zero-VRAM `gemini-decision-2` (`/v1beta/decisions`) or offline `heuristic` backend via `src/harness/system1.py`.
+3. **Optional / Secondary Module — Sandboxed 1-Tool Bash Agent (`HarnessAgent`):**
+   - `src/harness/agent.py`, `sandbox.py`, `tree_memory.py`, and `checkpoints.py` provide an optional `mini-swe-agent`-style 1-tool `bwrap` coding/analysis agent with pre-exec System-1 safety gating, budget-gated `O(log N)` lossless Tree Memory, and symlink-safe workspace checkpointing.
+
+---
+
+## Verified 4-Domain Live Proof Summary (`gemini-decision-2`, Zero Cached Replay)
+
+All 4 domains run end-to-end from disk-loaded, schema-validated, domain-general rulebooks (`benchmarks/multidomain/rulebooks/*.json`) with live `gemini-decision-2` (`0` local VRAM), zero rule errors, and hardened verbatim PDF citation checks (`results/multidomain_4domain_proof.json`):
+
+| Domain | Unique Records (`Rule Evals`) | Planted Traps Caught (`HC TP / FP / FN`) | Planted Dollar Recovery | Verbatim PDF Citations | Wall Clock | Live S1 Cost |
+|---|---:|---:|---:|---:|---:|---:|
+| **1. CRE Lease / CAM** (ZipRecruiter 159p + L.A. Facilities) | `20,579` (`20,615`) | **20 / 0 / 0** (`1.0000` HC F1, `1` NR*) | **100.00%** (`$963,390.11`) | **100.0%** (`21/21`) | `5.99s` | `$0.00147` |
+| **2. Vendor Procurement** (SCAG 77p + Chicago Payments†) | `40,710` (`121,110`) | **20 / 0 / 0** (`1.0000` HC F1) | **100.00%** (`$2,818,840.00`) | **100.0%** (`20/20`) | `16.69s` | `$0.00040` |
+| **3. Multi-Format Nightmare Folder** (5 formats + 300-DPI OCR) | `116` (`138`) | **7 / 0 / 0** (`1.0000` HC F1) | **100.00%** (`$72,412.50`) | **100.0%** (`7/7`) | `2.64s` | `$0.00046` |
+| **4. Construction GMP** (Texas Tech 110p + 53K Ledger‡) | `53,058` (`105,760`) | **74 / 37‡ / 0** (`1.0000` Recall, `0.8000` F1) | **100.00%** (`$3,545,296.42`) | **100.0%** (`124/124`) | `5.67s` | `$0.00603` |
+| **TOTAL (4 Domains Live)** | **`114,463`** (`247,623`) | **`121 / 37‡ / 0`** (`1.0000` R / `0.8674` F1) | **`100.00%`** (`$7,399,939.03`) | **`100.0%`** (`172/172`) | **`31.04s`** | **`$0.00836`** |
+
+*\*Domain 1 routes 1 genuinely vague real L.A. row (`LA-01795`, `"MATERIALS"`) to `NEEDS_REVIEW` with `0` HC false positives. †Domain 2 provenance note: all `40,149` real Chicago rows carry `procurement_method='COMPETITIVE_BID'` and are filtered out of the 3 `MICRO_PURCHASE`/`SOLE_SOURCE`/`CONSULTING` rules (which evaluate the `51` synthetic procurement rows), while `SCAG_DUP_VENDOR_PAYMENTS` evaluates all `500` real Chicago vouchers in `vendor_ap_invoices` + `10` synthetic rows. ‡Domain 4 runs `construction_gmp_rulebook.json` live with zero memo-shortcut cheating: all `62/62` deterministic traps achieve `1.0000` P/R/F1 (`$0.00` error), and un-cheated `gemini-decision-2` catches `12/12` planted `gc_creep` traps plus `37` unlabeled real Chicago non-trade background rows (e.g. `MOBILE OFFICE AND TRAILER RENTAL`, `Project Coordination Office`, `Telephone Equipment`, `Fleet Washing`) that genuinely represent non-trade overhead.*
+
+See [SCORECARD.md](SCORECARD.md) for full unfiltered benchmark tables, limitations, and Laya 421M ablations.
+
+---
+
+## Quickstart
+
+```bash
+cd /home/dookus/.gemini/antigravity/scratch/local-system1-harness
+
+# 1. Run full test suites (95 core/security/ingest/rulebook/CLI/MCP + 9 general = 104 tests)
+PYTHONPATH=src python3 -m unittest discover -s tests -v
+PYTHONPATH=src python3 -m unittest benchmarks/general/test_general_suites.py -v
+
+# 2. Ingest a chaotic multi-format folder (.pdf/OCR, .xlsx, BOM .csv, .docx) -> SQLite + FTS5
+PYTHONPATH=src python3 -m harness.cli ingest data/multidomain_raw/nightmare_folder \
+  --out /tmp/pl_ingested --json
+
+# 3. Validate a declarative rulebook against schema + ingested ledger tables/columns
+PYTHONPATH=src python3 -m harness.cli validate-rulebook \
+  --rulebook benchmarks/multidomain/rulebooks/csu_nightmare_rulebook.json \
+  --ledger /tmp/pl_ingested/ingested_ledger.sqlite
+
+# 4. Run strict rulebook audit -> offline clickable proof_packet.html + CSV + JSON
+#    (offline heuristic mode; swap --backend gemini_decision_2 --env-file ... for live calibrated S1)
+PYTHONPATH=src python3 -m harness.cli audit-rulebook \
+  --rulebook benchmarks/multidomain/rulebooks/csu_nightmare_rulebook.json \
+  --ledger /tmp/pl_ingested/ingested_ledger.sqlite \
+  --docs /tmp/pl_ingested/documents.sqlite \
+  --out-dir /tmp/pl_proof_out \
+  --strict --backend heuristic
+
+# 5. Optional: generate an un-scrubbed hard-negative Construction GMP split
+python3 benchmarks/bigacr/build_audit_dataset.py --unscrubbed
+```
+
+---
+
+## Security & Reliability Hardening
+
+- **Read-Only Sandboxed SQL:** `Path.as_uri() + "?mode=ro"`, `PRAGMA query_only=ON`, custom `sqlite3` authorizer (single-table `allowed_tables` enforcement on `where_sql`), `SQLITE_LIMIT_LENGTH`, per-rule `set_progress_handler` deadline, and bounded `fetchmany(max_rows + 1)`.
+- **Untrusted Document Defense:** `O_NOFOLLOW` + regular-file containment checks on ingest (rejecting symlinks, FIFOs, and external paths), XLSX `XFD`/row/column caps (`MAX_SQLITE_COLS=900`), zip-bomb ratio/byte limits, PDF page/OCR caps with clean subprocess env, per-file error recovery, and preserved alphanumeric IDs.
+- **Proof Packet & Credential Safety:** CSV formula neutralization (`=`, `+`, `-`, `@`, `\t`, `\r`, fullwidth variants) in both Python and inline JS, `\u003c`/`\u003e`/`\u0026` script-safe JSON escaping, SHA-256 hash-pinned CSP meta tag, atomic file writes, prominent error banner on failed rules, HTTPS host pinning for `GEMINI_API_KEY`, and `HARNESS_MCP_ROOTS` path confinement in MCP.
+- **Optional Agent Sandbox:** Fail-closed `bwrap` (`--unshare-all`, `--new-session`, `--i-understand-unsandboxed` required for host fallback), external `state_dir` outside workspace, and symlink-safe atomic checkpoint restore.
+
+---
+
+## Prior Art & Acknowledgments
+
+ProofLedger synthesizes and builds directly on published ideas and open-source work from the broader ecosystem:
+
+- **[`convaiinnovations/laya`](https://huggingface.co/convaiinnovations)** — Open Apache-2.0 non-autoregressive 421M System-1 base model used to fine-tune `laya-system1-harness-421m`.
+- **Princeton [`mini-swe-agent`](https://github.com/SWE-agent/mini-swe-agent)** — Direct inspiration for the optional 1-tool text-bash agent loop, format reprompting, and explicit submission sentinel (`COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`).
+- **Cloudflare [Code Mode](https://blog.cloudflare.com/code-mode-the-better-way-to-use-mcp/)** — Collapsing sprawling tool schemas into a programmable execution interface.
+- **Voltropy LCM (`arXiv:2605.04050`) & CMV (`arXiv:2602.22402`)** — Prior art on lossless hierarchical context compaction and contextual memory virtualization that informs `tree_memory.py`.
+- **LOTUS (`arXiv:2407.11418`) & DocETL (`arXiv:2410.12185`)** — Declarative semantic operators over structured tables and LLM-powered document ETL pipelines.
+- **Google [LangExtract](https://github.com/google/langextract)** — Structured extraction grounded in verbatim source spans.
+- **[Great Expectations](https://greatexpectations.io/)** — Declarative expectation suites and data-quality validation reports.
+
+See [HANDOFF.md](HANDOFF.md) for operational state, MCP wiring, and architecture map.

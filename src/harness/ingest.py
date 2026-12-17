@@ -28,17 +28,52 @@ from datetime import date, datetime, timedelta, timezone
 from difflib import SequenceMatcher
 import io
 import json
+import logging
 import math
 import os
 from pathlib import Path
+import posixpath
 import re
 import shutil
 import sqlite3
+import stat
 import subprocess
 import tempfile
 from typing import Any
 import xml.etree.ElementTree as ET
 import zipfile
+
+from ._util import atomic_write_text, sanitize_fts_query
+
+logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Hardening Limits (DoS / OOM / traversal guards)
+# ---------------------------------------------------------------------------
+
+MAX_FILE_BYTES = 128 * 1024 * 1024          # max raw bytes read into memory per input file
+MAX_PDF_FILE_BYTES = 512 * 1024 * 1024      # max PDF size handed to poppler tools
+MAX_ZIP_MEMBER_BYTES = 64 * 1024 * 1024     # max decompressed bytes per OOXML zip member
+MAX_ZIP_TOTAL_BYTES = 256 * 1024 * 1024     # max decompressed bytes per OOXML archive
+MAX_ZIP_RATIO = 100.0                       # max compression ratio for large members
+ZIP_RATIO_GRACE_BYTES = 1 * 1024 * 1024     # ratio check only applies above this size
+MAX_ZIP_ENTRIES = 10_000
+EXCEL_MAX_COL_INDEX = 16_383                # XFD (0-based)
+EXCEL_MAX_ROW = 1_048_576
+MAX_SQLITE_COLS = 900                       # x2 for *_raw companions + provenance < SQLite 2000 cap
+MAX_PDF_PAGES = 2000
+MAX_OCR_PAGES = 200
+PDFTOPPM_SCALE_TO = 3000
+
+# Only these environment variables are forwarded to external binaries (pdftotext,
+# pdfinfo, pdftoppm, tesseract) so API keys loaded from HARNESS_ENV_FILE never leak.
+# TESSDATA_PREFIX is a non-secret path that tesseract needs on some installs.
+_SUBPROCESS_ENV_KEYS = ("PATH", "LANG", "LC_ALL", "HOME", "TMPDIR", "TESSDATA_PREFIX")
+
+
+class UnsafeInputError(ValueError):
+    """Raised when an input file or archive member violates a safety limit."""
 
 
 # ---------------------------------------------------------------------------
@@ -228,7 +263,7 @@ _ISO_DATETIME_RE = re.compile(
 )
 _YMD_SLASH_RE = re.compile(r"^(\d{4})/(\d{1,2})/(\d{1,2})$")
 _MDY_RE = re.compile(r"^(\d{1,2})[/-](\d{1,2})[/-](\d{2}|\d{4})$")
-_CELL_REF_RE = re.compile(r"^([A-Za-z]+)(\d+)$")
+_CELL_REF_RE = re.compile(r"^\$?([A-Za-z]+)\$?(\d+)$")
 
 _MONTH_NAMES = {
     "jan": 1, "january": 1,
@@ -637,6 +672,10 @@ def parse_money_or_number(val: Any) -> tuple[float | int | None, bool, str]:
     is_currency = False
     negative = False
 
+    # NOTE: sign markers are idempotent -- any combination of accounting parentheses,
+    # leading minus, minus after the currency symbol, or trailing minus marks the value
+    # negative exactly ONCE (never toggles), so `(-$100.00)` / `-$100.00-` stay -100.0.
+
     # Accounting parentheses: ($1,200.50) or (1,200.50)
     if s.startswith("(") and s.endswith(")"):
         negative = True
@@ -646,9 +685,11 @@ def parse_money_or_number(val: Any) -> tuple[float | int | None, bool, str]:
 
     # Leading sign before currency symbol: -$1,200.50 or +$1,200.50
     if s.startswith("-"):
-        negative = not negative
+        negative = True
         s = s[1:].strip()
     elif s.startswith("+"):
+        if negative:
+            return None, False, "invalid"  # contradictory: (+$5)
         was_dirty = True
         s = s[1:].strip()
 
@@ -661,10 +702,12 @@ def parse_money_or_number(val: Any) -> tuple[float | int | None, bool, str]:
 
     # Sign after currency symbol: $-1,200.50
     if s.startswith("-"):
-        negative = not negative
+        negative = True
         was_dirty = True
         s = s[1:].strip()
     elif s.startswith("+"):
+        if negative:
+            return None, False, "invalid"
         was_dirty = True
         s = s[1:].strip()
 
@@ -675,12 +718,17 @@ def parse_money_or_number(val: Any) -> tuple[float | int | None, bool, str]:
         was_dirty = True
         s = s[:m_suf.start()].strip()
 
-    # Trailing accounting minus: 1,200.50-
+    # Trailing accounting minus: 1,200.50- / $1,200.50-
+    # Only honoured for currency- or decimal/thousands-formatted values so bare
+    # identifier-like tokens such as "1008-" are never flipped to -1008.
     if s.endswith("-"):
-        negative = not negative
+        body = s[:-1].strip()
+        if not (is_currency or "." in body or "," in body):
+            return None, False, "invalid"
+        negative = True
         was_dirty = True
         is_currency = True
-        s = s[:-1].strip()
+        s = body
 
     if not _PURE_NUM_RE.match(s):
         return None, False, "invalid"
@@ -1001,12 +1049,148 @@ def cluster_entities(
 
 
 # ---------------------------------------------------------------------------
+# Hardened File / Archive / Subprocess Helpers
+# ---------------------------------------------------------------------------
+
+
+def _open_nofollow_bytes(path: Path, max_bytes: int = MAX_FILE_BYTES) -> bytes:
+    """Read a regular file's bytes WITHOUT following symlinks, capped at `max_bytes`.
+
+    Rejects symlinks (`O_NOFOLLOW`), FIFOs/devices/sockets (non-`S_ISREG`; opened with
+    `O_NONBLOCK` so a FIFO can never hang the ingest), and files over the size cap
+    (checked both via `fstat` and while streaming, so `/dev/zero`-style sources and
+    growing files are bounded).
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(str(path), flags)
+    except OSError as exc:
+        if os.path.islink(str(path)):
+            raise UnsafeInputError(f"refusing to follow symlink: {path}") from exc
+        raise
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise UnsafeInputError(f"not a regular file: {path}")
+        if st.st_size > max_bytes:
+            raise UnsafeInputError(f"file too large ({st.st_size} bytes > {max_bytes}): {path}")
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(fd, min(1024 * 1024, max_bytes + 1 - total))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise UnsafeInputError(f"file exceeded {max_bytes} bytes while reading: {path}")
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+class _ZipBudget:
+    """Running per-archive decompressed-byte budget."""
+
+    def __init__(self, total_bytes: int = MAX_ZIP_TOTAL_BYTES) -> None:
+        self.remaining = int(total_bytes)
+
+
+def _safe_zip_read(
+    zf: zipfile.ZipFile,
+    name: str,
+    max_bytes: int = MAX_ZIP_MEMBER_BYTES,
+    max_ratio: float = MAX_ZIP_RATIO,
+    budget: _ZipBudget | None = None,
+) -> bytes:
+    """Read a zip member with zip-bomb guards (declared size, ratio, streamed byte cap)."""
+    info = zf.getinfo(name)
+    if info.file_size > max_bytes:
+        raise UnsafeInputError(f"zip member '{name}' too large ({info.file_size} bytes > {max_bytes})")
+    if info.file_size > ZIP_RATIO_GRACE_BYTES:
+        comp = max(1, int(info.compress_size))
+        ratio = info.file_size / comp
+        if ratio > max_ratio:
+            raise UnsafeInputError(
+                f"zip member '{name}' compression ratio {ratio:.0f}:1 exceeds {max_ratio:.0f}:1 (zip bomb?)"
+            )
+    cap = max_bytes
+    if budget is not None:
+        cap = min(cap, budget.remaining)
+    out = bytearray()
+    with zf.open(info, "r") as fh:
+        while True:
+            chunk = fh.read(min(1024 * 1024, cap + 1 - len(out)) or 1)
+            if not chunk:
+                break
+            out.extend(chunk)
+            if len(out) > cap:
+                raise UnsafeInputError(
+                    f"zip member '{name}' exceeded decompression cap ({cap} bytes; declared {info.file_size})"
+                )
+    if budget is not None:
+        budget.remaining -= len(out)
+    return bytes(out)
+
+
+def _open_zip_nofollow(path: Path) -> zipfile.ZipFile:
+    """Open an OOXML archive from a symlink-safe, size-capped in-memory read."""
+    data = _open_nofollow_bytes(path, MAX_FILE_BYTES)
+    zf = zipfile.ZipFile(io.BytesIO(data), "r")
+    if len(zf.infolist()) > MAX_ZIP_ENTRIES:
+        zf.close()
+        raise UnsafeInputError(f"archive has too many entries (> {MAX_ZIP_ENTRIES})")
+    return zf
+
+
+def _resolve_ooxml_target(base_dir: str, target: str, names: set[str] | None = None) -> str | None:
+    """Resolve an OOXML relationship Target (relative to `base_dir`) into a zip member path.
+
+    Handles `./worksheets/sheet1.xml`, `../xl/worksheets/sheet1.xml`, absolute `/xl/...`
+    targets, and backslashes; rejects targets escaping the package root.
+    """
+    t = str(target or "").replace("\\", "/").strip()
+    if not t:
+        return None
+    if t.startswith("/"):
+        candidate = posixpath.normpath(t.lstrip("/"))
+    else:
+        candidate = posixpath.normpath(posixpath.join(base_dir, t))
+    if candidate.startswith("../") or candidate in ("..", "."):
+        return None
+    if names is not None and candidate not in names:
+        # Some non-conformant writers emit package-root-relative targets (e.g. "xl/worksheets/...")
+        alt = posixpath.normpath(t.lstrip("/"))
+        if alt in names:
+            return alt
+    return candidate
+
+
+def _subprocess_env() -> dict[str, str]:
+    """Minimal clean environment for external binaries (never forwards API keys)."""
+    env = {k: os.environ[k] for k in _SUBPROCESS_ENV_KEYS if os.environ.get(k)}
+    env.setdefault("PATH", os.defpath)
+    return env
+
+
+def _remove_sqlite_files(db_path: Path) -> None:
+    """Remove a SQLite DB plus any stale `-wal` / `-shm` / `-journal` sidecars before rebuild."""
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        p = Path(str(db_path) + suffix)
+        try:
+            if p.is_symlink() or p.exists():
+                p.unlink()
+        except FileNotFoundError:
+            pass
+
+
+# ---------------------------------------------------------------------------
 # Tabular File Parsers (CSV/TSV, XLSX stdlib XML, JSON)
 # ---------------------------------------------------------------------------
 
 
 def _read_text_with_fallback(path: Path, warnings: list[str], rel_path: str) -> str:
-    raw_bytes = path.read_bytes()
+    raw_bytes = _open_nofollow_bytes(path, MAX_FILE_BYTES)
     try:
         return raw_bytes.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -1147,8 +1331,15 @@ def parse_delimited_file(
     headers = [str(c).lstrip("\ufeff").strip() for c in non_empty_rows[header_idx][1]]
     rows: list[tuple[int, list[Any]]] = []
     ragged_count = 0
+    truncated_wide = 0
+    if len(headers) > MAX_SQLITE_COLS:
+        truncated_wide += 1
+        headers = headers[:MAX_SQLITE_COLS]
 
     for row_idx, row in non_empty_rows[header_idx + 1 :]:
+        if len(row) > MAX_SQLITE_COLS:
+            truncated_wide += 1
+            row = row[:MAX_SQLITE_COLS]
         if len(row) < len(headers):
             ragged_count += 1
             row = list(row) + [""] * (len(headers) - len(row))
@@ -1165,15 +1356,26 @@ def parse_delimited_file(
 
     if ragged_count > 0:
         warnings.append(f"{rel_path}: normalized {ragged_count} ragged row(s)")
+    if truncated_wide > 0:
+        warnings.append(
+            f"{rel_path}: truncated {truncated_wide} row(s) wider than the {MAX_SQLITE_COLS}-column cap"
+        )
 
     return [(None, headers, rows)]
 
 
 def _col_letters_to_index(letters: str) -> int:
+    """Convert Excel column letters to a 0-based index; returns -1 when beyond Excel's XFD limit."""
+    letters = letters.upper()
+    if not letters or len(letters) > 3 or not letters.isalpha() or not letters.isascii():
+        return -1
     idx = 0
-    for ch in letters.upper():
+    for ch in letters:
         idx = idx * 26 + (ord(ch) - ord("A") + 1)
-    return idx - 1
+    idx -= 1
+    if idx > EXCEL_MAX_COL_INDEX:
+        return -1
+    return idx
 
 
 def _is_excel_date_format_code(fmt_code: str) -> bool:
@@ -1189,12 +1391,12 @@ def _is_excel_date_format_code(fmt_code: str) -> bool:
     return bool(re.search(r"(?:yy|dd|mm|yyyy|mmm)", cleaned))
 
 
-def _load_xlsx_date_styles(zf: zipfile.ZipFile) -> set[int]:
+def _load_xlsx_date_styles(zf: zipfile.ZipFile, budget: _ZipBudget | None = None) -> set[int]:
     """Return set of `cellXfs` style indices (`s` attribute) that format as dates."""
     if "xl/styles.xml" not in zf.namelist():
         return set()
     try:
-        root = ET.fromstring(zf.read("xl/styles.xml"))
+        root = ET.fromstring(_safe_zip_read(zf, "xl/styles.xml", budget=budget))
     except ET.ParseError:
         return set()
 
@@ -1220,11 +1422,11 @@ def _load_xlsx_date_styles(zf: zipfile.ZipFile) -> set[int]:
     return date_xf_indices
 
 
-def _load_xlsx_shared_strings(zf: zipfile.ZipFile) -> list[str]:
+def _load_xlsx_shared_strings(zf: zipfile.ZipFile, budget: _ZipBudget | None = None) -> list[str]:
     if "xl/sharedStrings.xml" not in zf.namelist():
         return []
     try:
-        root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+        root = ET.fromstring(_safe_zip_read(zf, "xl/sharedStrings.xml", budget=budget))
     except ET.ParseError:
         return []
     out: list[str] = []
@@ -1245,36 +1447,41 @@ def parse_xlsx_file(
     """Parse ALL sheets of an `.xlsx` workbook using stdlib `zipfile` + `xml.etree`."""
     results: list[tuple[str | None, list[str], list[tuple[int, list[Any]]]]] = []
     try:
-        zf = zipfile.ZipFile(path, "r")
+        zf = _open_zip_nofollow(path)
     except (zipfile.BadZipFile, OSError) as exc:
         warnings.append(f"{rel_path}: failed to open xlsx zip ({exc})")
         return []
 
+    budget = _ZipBudget()
     with zf:
         names = set(zf.namelist())
         if "xl/workbook.xml" not in names:
             warnings.append(f"{rel_path}: missing xl/workbook.xml")
             return []
 
-        wb_root = ET.fromstring(zf.read("xl/workbook.xml"))
+        wb_root = ET.fromstring(_safe_zip_read(zf, "xl/workbook.xml", budget=budget))
         wb_pr = wb_root.find(f"{{{_XLSX_NS_MAIN}}}workbookPr")
-        date_1904 = bool(wb_pr is not None and wb_pr.attrib.get("date1904") in ("1", "true", "True"))
+        date_1904 = bool(
+            wb_pr is not None
+            and str(wb_pr.attrib.get("date1904", "")).strip().lower() in ("1", "true", "on")
+        )
 
-        # Map relationship ID -> worksheet target path
+        # Map relationship ID -> worksheet target path (normalized relative to xl/)
         rel_map: dict[str, str] = {}
         if "xl/_rels/workbook.xml.rels" in names:
-            rels_root = ET.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
+            rels_root = ET.fromstring(_safe_zip_read(zf, "xl/_rels/workbook.xml.rels", budget=budget))
             for rel in rels_root.findall(f"{{{_XLSX_NS_PKG_REL}}}Relationship"):
                 rid = rel.attrib.get("Id", "")
                 target = rel.attrib.get("Target", "")
+                if rel.attrib.get("TargetMode", "").lower() == "external":
+                    continue
                 if rid and target:
-                    target_norm = target.lstrip("/")
-                    if not target_norm.startswith("xl/"):
-                        target_norm = f"xl/{target_norm}"
-                    rel_map[rid] = target_norm
+                    target_norm = _resolve_ooxml_target("xl", target, names)
+                    if target_norm:
+                        rel_map[rid] = target_norm
 
-        shared_strings = _load_xlsx_shared_strings(zf)
-        date_xf_indices = _load_xlsx_date_styles(zf)
+        shared_strings = _load_xlsx_shared_strings(zf, budget)
+        date_xf_indices = _load_xlsx_date_styles(zf, budget)
 
         sheets_el = wb_root.find(f"{{{_XLSX_NS_MAIN}}}sheets")
         if sheets_el is None:
@@ -1290,7 +1497,7 @@ def parse_xlsx_file(
                 continue
 
             try:
-                ws_root = ET.fromstring(zf.read(target_path))
+                ws_root = ET.fromstring(_safe_zip_read(zf, target_path, budget=budget))
             except ET.ParseError as exc:
                 warnings.append(f"{rel_path}: failed parsing worksheet '{sheet_name}' ({exc})")
                 continue
@@ -1302,11 +1509,16 @@ def parse_xlsx_file(
             parsed_rows: list[tuple[int, dict[int, Any]]] = []
             max_col_idx = -1
             row_counter = 0
+            out_of_range_cells = 0
+            over_width_cells = 0
 
             for row_el in sheet_data.findall(f"{{{_XLSX_NS_MAIN}}}row"):
                 row_counter += 1
                 r_attr = row_el.attrib.get("r")
-                row_num = int(r_attr) if (r_attr and r_attr.isdigit()) else row_counter
+                row_num = int(r_attr) if (r_attr and r_attr.isdigit() and len(r_attr) <= 8) else row_counter
+                if row_num > EXCEL_MAX_ROW or row_num < 1:
+                    out_of_range_cells += 1
+                    continue
 
                 row_cells: dict[int, Any] = {}
                 fallback_col = 0
@@ -1315,10 +1527,23 @@ def parse_xlsx_file(
                     m_ref = _CELL_REF_RE.match(ref)
                     if m_ref:
                         col_idx = _col_letters_to_index(m_ref.group(1))
+                        ref_row = m_ref.group(2)
+                        if col_idx < 0 or len(ref_row) > 8 or int(ref_row) > EXCEL_MAX_ROW:
+                            out_of_range_cells += 1
+                            continue
                         fallback_col = col_idx + 1
+                    elif ref:
+                        out_of_range_cells += 1
+                        continue
                     else:
                         col_idx = fallback_col
                         fallback_col += 1
+                    if col_idx > EXCEL_MAX_COL_INDEX:
+                        out_of_range_cells += 1
+                        continue
+                    if col_idx >= MAX_SQLITE_COLS:
+                        over_width_cells += 1
+                        continue
 
                     c_type = c_el.attrib.get("t", "")
                     s_attr = c_el.attrib.get("s", "")
@@ -1365,6 +1590,17 @@ def parse_xlsx_file(
 
                 if row_cells:
                     parsed_rows.append((row_num, row_cells))
+
+            if out_of_range_cells:
+                warnings.append(
+                    f"{rel_path} [{sheet_name}]: skipped {out_of_range_cells} cell(s)/row(s) with references "
+                    f"beyond Excel limits (max column XFD / row {EXCEL_MAX_ROW})"
+                )
+            if over_width_cells:
+                warnings.append(
+                    f"{rel_path} [{sheet_name}]: truncated {over_width_cells} cell(s) beyond the "
+                    f"{MAX_SQLITE_COLS}-column width cap"
+                )
 
             if not parsed_rows or max_col_idx < 0:
                 continue
@@ -1490,6 +1726,41 @@ def _col_name_looks_like_amount(col_name: str) -> bool:
     return any(h in low for h in _AMOUNT_COL_HINTS)
 
 
+_ID_SUFFIXES = ("_id", "_no", "_num", "_number", "_nbr", "_ref", "_code", "_key")
+_ID_EXACT = {
+    "id", "no", "no_val", "num", "number", "nbr", "ref", "code", "key",
+    "invoice", "voucher", "account", "po", "check_val", "reference", "ref_no",
+}
+_ID_PREFIXES = ("invoice", "po_", "check_", "account", "voucher")
+_ID_PREFIX_NON_ID_SUFFIXES = (
+    "_name", "_desc", "_description", "_memo", "_note", "_notes", "_status",
+    "_type", "_category", "_address", "_email", "_text", "_comment", "_comments",
+)
+
+
+def _col_name_looks_like_identifier(col_name: str) -> bool:
+    """True for identifier-like columns (`*_id`, `*_no`, `invoice*`, `po_*`, ...) that must stay TEXT.
+
+    Identifier columns are never coerced to INTEGER/REAL: mixed alphanumeric IDs such as
+    `177378` vs `DV` or `10045` vs `PCE-2026-4410` would otherwise be silently NULLed.
+    """
+    low = col_name.lower()
+    if low in _ID_EXACT or low.endswith(_ID_SUFFIXES):
+        return True
+    if low.startswith(_ID_PREFIXES):
+        if _col_name_looks_like_date(low) or _col_name_looks_like_amount(low):
+            return False
+        if low.endswith(_ID_PREFIX_NON_ID_SUFFIXES):
+            return False
+        return True
+    return False
+
+
+# Minimum share of non-null values that must parse as numbers before a (non-identifier)
+# column is cast away from TEXT. Anything lower keeps TEXT so mixed values never vanish.
+NUMERIC_COLUMN_MIN_RATIO = 0.98
+
+
 def _prepare_normalized_table(
     table_name: str,
     source_file: str,
@@ -1524,6 +1795,7 @@ def _prepare_normalized_table(
         null_rate = round((null_count / n_rows), 4) if n_rows > 0 else 0.0
 
         allow_excel_serial = _col_name_looks_like_date(col_name)
+        is_identifier = _col_name_looks_like_identifier(col_name)
 
         # Evaluate Date candidacy
         date_hits = 0
@@ -1555,13 +1827,16 @@ def _prepare_normalized_table(
         # Decide column semantic & SQLite type
         semantic_type = "text"
         sql_type = "TEXT"
-        if non_null_n > 0:
+        if non_null_n > 0 and is_identifier:
+            semantic_type = "identifier"
+            sql_type = "TEXT"
+        elif non_null_n > 0:
             date_ratio = date_hits / non_null_n
             num_ratio = num_hits / non_null_n
             if (has_excel_date_cell or date_ratio >= 0.6) and currency_hits == 0 and date_hits >= 1:
                 semantic_type = "date"
                 sql_type = "TEXT"
-            elif num_ratio >= 0.6 and num_hits >= 1:
+            elif num_ratio >= NUMERIC_COLUMN_MIN_RATIO and num_hits >= 1:
                 if currency_hits > 0:
                     semantic_type = "currency"
                     sql_type = "REAL"
@@ -1624,6 +1899,12 @@ def _prepare_normalized_table(
             else:
                 norm_col.append(raw_str.strip() if raw_str is not None else None)
                 raw_col.append(raw_str)
+
+        if is_identifier:
+            # Always emit `<id>_raw` for identifier columns so rulebooks querying either the
+            # primary column OR the legacy `*_raw` companion (e.g. `invoice_number_raw`,
+            # `contract_ref_raw`) keep working now that IDs are never coerced to numbers.
+            needs_raw = True
 
         if semantic_type == "text" and _col_name_looks_like_entity(col_name):
             # Confirm column actually holds non-numeric entity-like strings
@@ -1803,11 +2084,14 @@ def _get_pdf_page_count(pdf_path: Path) -> int | None:
         return None
     try:
         proc = subprocess.run(
-            [pdfinfo, str(pdf_path)],
+            [pdfinfo, str(Path(pdf_path).resolve())],
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=30,
             check=False,
+            env=_subprocess_env(),
+            stdin=subprocess.DEVNULL,
         )
         if proc.returncode == 0:
             m = re.search(r"(?mi)^Pages:\s*(\d+)\s*$", proc.stdout)
@@ -1827,16 +2111,24 @@ def _ocr_pdf_page(pdf_path: Path, page_num: int) -> tuple[str | None, str | None
 
     with tempfile.TemporaryDirectory(prefix="harness_ocr_") as tmpdir:
         prefix = Path(tmpdir) / "page"
+        env = _subprocess_env()
         try:
             proc_ppm = subprocess.run(
-                [pdftoppm, "-png", "-r", "200", "-f", str(page_num), "-l", str(page_num), str(pdf_path), str(prefix)],
+                [
+                    pdftoppm, "-png", "-r", "200", "-scale-to", str(PDFTOPPM_SCALE_TO),
+                    "-f", str(page_num), "-l", str(page_num),
+                    str(Path(pdf_path).resolve()), str(prefix),
+                ],
                 capture_output=True,
                 text=True,
+                errors="replace",
                 timeout=60,
                 check=False,
+                env=env,
+                stdin=subprocess.DEVNULL,
             )
             if proc_ppm.returncode != 0:
-                return None, f"pdftoppm failed (rc={proc_ppm.returncode}): {proc_ppm.stderr.strip()}"
+                return None, f"pdftoppm failed (rc={proc_ppm.returncode}): {proc_ppm.stderr.strip()[:300]}"
 
             pngs = sorted(Path(tmpdir).glob("page*.png"))
             if not pngs:
@@ -1846,15 +2138,43 @@ def _ocr_pdf_page(pdf_path: Path, page_num: int) -> tuple[str | None, str | None
                 [tesseract, str(pngs[0]), "stdout", "-l", "eng", "--psm", "3"],
                 capture_output=True,
                 text=True,
+                errors="replace",
                 timeout=90,
                 check=False,
+                env=env,
+                stdin=subprocess.DEVNULL,
             )
             if proc_ocr.returncode != 0:
-                return None, f"tesseract failed (rc={proc_ocr.returncode}): {proc_ocr.stderr.strip()}"
+                return None, f"tesseract failed (rc={proc_ocr.returncode}): {proc_ocr.stderr.strip()[:300]}"
 
             return proc_ocr.stdout.strip(), None
         except (OSError, subprocess.SubprocessError) as exc:
             return None, str(exc)
+
+
+def _run_pdftotext(
+    pdftotext: str,
+    pdf_abs: str,
+    first: int | None,
+    last: int | None,
+    timeout: int,
+) -> subprocess.CompletedProcess[str]:
+    cmd = [pdftotext]
+    if first is not None:
+        cmd += ["-f", str(first)]
+    if last is not None:
+        cmd += ["-l", str(last)]
+    cmd += [pdf_abs, "-"]
+    return subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        errors="replace",
+        timeout=timeout,
+        check=False,
+        env=_subprocess_env(),
+        stdin=subprocess.DEVNULL,
+    )
 
 
 def parse_pdf_document(
@@ -1865,64 +2185,94 @@ def parse_pdf_document(
     ocr_scanned_pdfs: bool,
     warnings: list[str],
     min_chars_for_ocr: int = 40,
+    max_pages: int = MAX_PDF_PAGES,
+    max_ocr_pages: int = MAX_OCR_PAGES,
 ) -> list[PageRecord]:
-    """Extract 1-indexed pages from a PDF via `pdftotext`, with per-page OCR fallback."""
+    """Extract 1-indexed pages from a PDF via ONE `pdftotext` run (split on form feeds),
+    with bounded per-page OCR fallback (`pdftoppm -scale-to` + `tesseract`).
+
+    DoS guards: at most `max_pages` pages are extracted and at most `max_ocr_pages` pages are
+    OCR'd per document; external tools run with a minimal clean environment and an absolute
+    resolved path (so a filename beginning with `-` can never be parsed as an option).
+    """
     pdftotext = shutil.which("pdftotext")
     if not pdftotext:
         warnings.append(f"{rel_path}: pdftotext not found; skipping PDF extraction")
         return []
 
+    pdf_abs = str(Path(path).resolve())
     page_count = _get_pdf_page_count(path)
-    pages: list[PageRecord] = []
+    if page_count is not None and page_count > max_pages:
+        warnings.append(
+            f"{rel_path}: PDF has {page_count} pages; extracting only the first {max_pages} (MAX_PDF_PAGES)"
+        )
+        page_count = max_pages
+
+    last_page = page_count if page_count is not None else max_pages
+    raw_pages: list[str] | None = None
+    try:
+        proc = _run_pdftotext(pdftotext, pdf_abs, 1, last_page, timeout=max(60, min(900, 2 * last_page)))
+        if proc.returncode == 0:
+            raw_pages = proc.stdout.split("\f")
+            # pdftotext terminates every page with \f -> drop the trailing empty remainder
+            if len(raw_pages) > 1 and raw_pages[-1].strip() == "":
+                raw_pages = raw_pages[:-1]
+        else:
+            warnings.append(f"{rel_path}: pdftotext failed rc={proc.returncode} ({proc.stderr.strip()[:300]})")
+    except (OSError, subprocess.SubprocessError) as exc:
+        warnings.append(f"{rel_path}: pdftotext error ({exc})")
 
     if page_count is None:
-        # Fallback: extract entire PDF and split on form feed
-        try:
-            proc = subprocess.run(
-                [pdftotext, str(path), "-"],
-                capture_output=True,
-                text=True,
-                timeout=60,
-                check=False,
-            )
-            if proc.returncode != 0:
-                warnings.append(f"{rel_path}: pdftotext failed ({proc.stderr.strip()})")
-                return []
-            raw_pages = proc.stdout.split("\f")
-            if raw_pages and raw_pages[-1].strip() == "" and len(raw_pages) > 1:
-                raw_pages = raw_pages[:-1]
-            page_count = max(1, len(raw_pages))
-        except (OSError, subprocess.SubprocessError) as exc:
-            warnings.append(f"{rel_path}: pdftotext error ({exc})")
+        if raw_pages is None:
             return []
+        page_count = max(1, min(len(raw_pages), max_pages))
 
-    ocr_missing_warned = False
-    for pno in range(1, page_count + 1):
-        try:
-            proc = subprocess.run(
-                [pdftotext, "-f", str(pno), "-l", str(pno), str(path), "-"],
-                capture_output=True,
-                text=True,
-                timeout=45,
-                check=False,
+    page_texts: list[str]
+    if raw_pages is not None and len(raw_pages) == page_count:
+        page_texts = [p.strip() for p in raw_pages]
+    else:
+        # Fallback only when the single-run split is unusable (count mismatch / failure)
+        if raw_pages is not None:
+            warnings.append(
+                f"{rel_path}: pdftotext form-feed split yielded {len(raw_pages)} page(s) but expected "
+                f"{page_count}; falling back to per-page extraction"
             )
-            text = proc.stdout.replace("\f", "").strip() if proc.returncode == 0 else ""
-            if proc.returncode != 0:
-                warnings.append(f"{rel_path} p.{pno}: pdftotext rc={proc.returncode}")
-        except (OSError, subprocess.SubprocessError) as exc:
-            warnings.append(f"{rel_path} p.{pno}: pdftotext error ({exc})")
-            text = ""
+        page_texts = []
+        for pno in range(1, page_count + 1):
+            try:
+                proc_p = _run_pdftotext(pdftotext, pdf_abs, pno, pno, timeout=45)
+                text = proc_p.stdout.replace("\f", "").strip() if proc_p.returncode == 0 else ""
+                if proc_p.returncode != 0:
+                    warnings.append(f"{rel_path} p.{pno}: pdftotext rc={proc_p.returncode}")
+            except (OSError, subprocess.SubprocessError) as exc:
+                warnings.append(f"{rel_path} p.{pno}: pdftotext error ({exc})")
+                text = ""
+            page_texts.append(text)
 
+    pages: list[PageRecord] = []
+    ocr_missing_warned = False
+    ocr_attempts = 0
+    ocr_cap_warned = False
+    for pno, text in enumerate(page_texts, start=1):
         ocr_used = False
         if len(text) < min_chars_for_ocr and ocr_scanned_pdfs:
-            ocr_text, ocr_err = _ocr_pdf_page(path, pno)
-            if ocr_err:
-                if not ocr_missing_warned:
-                    warnings.append(f"{rel_path} p.{pno}: OCR fallback skipped/failed ({ocr_err})")
-                    ocr_missing_warned = True
-            elif ocr_text and len(ocr_text) > len(text):
-                text = ocr_text
-                ocr_used = True
+            if ocr_attempts >= max_ocr_pages:
+                if not ocr_cap_warned:
+                    warnings.append(
+                        f"{rel_path}: OCR page cap reached ({max_ocr_pages} pages, MAX_OCR_PAGES); "
+                        f"remaining low-text pages kept without OCR"
+                    )
+                    ocr_cap_warned = True
+            else:
+                ocr_attempts += 1
+                ocr_text, ocr_err = _ocr_pdf_page(path, pno)
+                if ocr_err:
+                    if not ocr_missing_warned:
+                        warnings.append(f"{rel_path} p.{pno}: OCR fallback skipped/failed ({ocr_err})")
+                        ocr_missing_warned = True
+                elif ocr_text and len(ocr_text) > len(text):
+                    text = ocr_text
+                    ocr_used = True
 
         pages.append(
             PageRecord(
@@ -1939,8 +2289,21 @@ def parse_pdf_document(
 
 def _extract_docx_paragraph(p_el: ET.Element) -> tuple[str, bool, bool]:
     """Return `(text, has_page_break, is_major_heading)` for a `<w:p>` element."""
+    segments, is_major_heading, _ = _extract_docx_paragraph_segments(p_el)
+    text = "\n".join(s for s in segments if s).strip()
+    return text, len(segments) > 1, is_major_heading
+
+
+def _extract_docx_paragraph_segments(p_el: ET.Element) -> tuple[list[str], bool, bool]:
+    """Split a `<w:p>` into text segments at every `<w:br w:type="page"/>`.
+
+    Returns `(segments, is_major_heading, page_break_before)`; `len(segments) - 1` equals the
+    number of explicit mid-paragraph page breaks, so text before a break stays on the earlier
+    page and text after it starts the next page.
+    """
     w = f"{{{_DOCX_NS_W}}}"
     is_major_heading = False
+    page_break_before = False
     p_pr = p_el.find(f"{w}pPr")
     if p_pr is not None:
         p_style = p_pr.find(f"{w}pStyle")
@@ -1948,25 +2311,26 @@ def _extract_docx_paragraph(p_el: ET.Element) -> tuple[str, bool, bool]:
             sval = (p_style.attrib.get(f"{w}val") or "").lower().replace(" ", "")
             if sval in ("heading1", "title"):
                 is_major_heading = True
+        pbb = p_pr.find(f"{w}pageBreakBefore")
+        if pbb is not None and str(pbb.attrib.get(f"{w}val", "true")).lower() not in ("0", "false", "off"):
+            page_break_before = True
 
-    parts: list[str] = []
-    has_page_break = False
-
+    segments: list[list[str]] = [[]]
     for elem in p_el.iter():
         tag = elem.tag
         if tag == f"{w}t" and elem.text:
-            parts.append(elem.text)
+            segments[-1].append(elem.text)
         elif tag == f"{w}tab":
-            parts.append("\t")
+            segments[-1].append("\t")
         elif tag == f"{w}br":
             if elem.attrib.get(f"{w}type") == "page":
-                has_page_break = True
+                segments.append([])
             else:
-                parts.append("\n")
+                segments[-1].append("\n")
         elif tag == f"{w}cr":
-            parts.append("\n")
+            segments[-1].append("\n")
 
-    return "".join(parts).strip(), has_page_break, is_major_heading
+    return ["".join(seg).strip() for seg in segments], is_major_heading, page_break_before
 
 
 def _extract_docx_table(tbl_el: ET.Element) -> str:
@@ -1994,9 +2358,14 @@ def parse_docx_document(
     warnings: list[str],
     max_chars_per_page: int = 3500,
 ) -> list[PageRecord]:
-    """Extract paragraphs and tables from `.docx` into 1-indexed logical pages using stdlib."""
+    """Extract paragraphs and tables from `.docx` into 1-indexed logical pages using stdlib.
+
+    Explicit page breaks (including mid-paragraph `<w:br w:type="page"/>` and
+    `<w:pageBreakBefore/>`) always start a new page, and `max_chars_per_page` is still
+    enforced within each explicit page so huge sections never become a single giant page.
+    """
     try:
-        zf = zipfile.ZipFile(path, "r")
+        zf = _open_zip_nofollow(path)
     except (zipfile.BadZipFile, OSError) as exc:
         warnings.append(f"{rel_path}: failed to open docx zip ({exc})")
         return []
@@ -2006,7 +2375,7 @@ def parse_docx_document(
             warnings.append(f"{rel_path}: missing word/document.xml")
             return []
         try:
-            root = ET.fromstring(zf.read("word/document.xml"))
+            root = ET.fromstring(_safe_zip_read(zf, "word/document.xml", budget=_ZipBudget()))
         except ET.ParseError as exc:
             warnings.append(f"{rel_path}: failed parsing word/document.xml ({exc})")
             return []
@@ -2016,45 +2385,47 @@ def parse_docx_document(
     if body is None:
         return []
 
-    # Collect ordered blocks: (text, break_before, break_after)
-    blocks: list[tuple[str, bool, bool]] = []
+    # Ordered event stream: ("text", txt, is_h1) | ("break", "", False)
+    events: list[tuple[str, str, bool]] = []
     explicit_breaks = False
 
     for child in body:
         if child.tag == f"{w}p":
-            txt, has_pb, is_h1 = _extract_docx_paragraph(child)
-            if has_pb:
+            segments, is_h1, pb_before = _extract_docx_paragraph_segments(child)
+            if pb_before and events:
+                events.append(("break", "", False))
                 explicit_breaks = True
-            if txt or has_pb:
-                blocks.append((txt, is_h1, has_pb))
+            for seg_idx, seg in enumerate(segments):
+                if seg_idx > 0:
+                    events.append(("break", "", False))
+                    explicit_breaks = True
+                if seg:
+                    events.append(("text", seg, is_h1 and seg_idx == 0))
         elif child.tag == f"{w}tbl":
             tbl_txt = _extract_docx_table(child)
             if tbl_txt:
-                blocks.append((tbl_txt, False, False))
+                events.append(("text", tbl_txt, False))
 
-    if not blocks:
+    if not any(kind == "text" for kind, _, _ in events) and not explicit_breaks:
         return [PageRecord(doc_id=doc_id, source_file=rel_path, page_number=1, text="", ocr_used=False)]
 
     # Paginate cleanly into 1-indexed pages
     page_chunks: list[list[str]] = [[]]
     current_len = 0
 
-    for txt, is_h1, has_pb in blocks:
-        if explicit_breaks:
-            if txt:
-                page_chunks[-1].append(txt)
-            if has_pb:
-                page_chunks.append([])
-        else:
-            if is_h1 and page_chunks[-1] and current_len >= 400:
-                page_chunks.append([])
-                current_len = 0
-            elif current_len > 0 and current_len + len(txt) > max_chars_per_page:
-                page_chunks.append([])
-                current_len = 0
-            if txt:
-                page_chunks[-1].append(txt)
-                current_len += len(txt) + 2
+    for kind, txt, is_h1 in events:
+        if kind == "break":
+            page_chunks.append([])
+            current_len = 0
+            continue
+        if not explicit_breaks and is_h1 and page_chunks[-1] and current_len >= 400:
+            page_chunks.append([])
+            current_len = 0
+        elif current_len > 0 and current_len + len(txt) > max_chars_per_page:
+            page_chunks.append([])
+            current_len = 0
+        page_chunks[-1].append(txt)
+        current_len += len(txt) + 2
 
     # Drop empty trailing page caused by terminal page break
     while len(page_chunks) > 1 and not page_chunks[-1]:
@@ -2175,16 +2546,19 @@ def _init_documents_db(conn: sqlite3.Connection) -> None:
 
 
 def _sanitize_fts_query(query: str) -> str:
-    q = query.strip()
+    """Convert arbitrary user/LLM text into a guaranteed-valid FTS5 MATCH expression.
+
+    A single fully-quoted phrase (`"retainage cap"`) is kept as an exact phrase; anything
+    else (including quoted boolean expressions like `"a" OR "b` or `NEAR(`) is reduced to
+    safely-quoted alphanumeric tokens via `harness._util.sanitize_fts_query`.
+    """
+    q = str(query or "").strip()
     if not q:
-        return '""'
-    # If caller passed an explicit quoted phrase, preserve it
-    if len(q) >= 2 and q.startswith('"') and q.endswith('"'):
-        return q
-    tokens = re.findall(r"[A-Za-z0-9_]+", q)
-    if not tokens:
-        return f'"{q.replace(chr(34), "")}"'
-    return " ".join(f'"{t}"' for t in tokens)
+        return ""
+    if len(q) >= 2 and q.startswith('"') and q.endswith('"') and '"' not in q[1:-1]:
+        inner = q[1:-1].strip()
+        return sanitize_fts_query(inner, exact_phrase=True) if inner else ""
+    return sanitize_fts_query(q)
 
 
 def search_documents(
@@ -2195,16 +2569,25 @@ def search_documents(
     exact_phrase: bool = False,
     limit: int = 10,
 ) -> list[dict[str, Any]]:
-    """Search across all ingested documents in `documents.sqlite` using FTS5."""
+    """Search across all ingested documents in `documents.sqlite` using FTS5.
+
+    Never raises on malformed FTS syntax: queries are sanitized and any residual FTS5
+    `OperationalError` yields an empty result list.
+    """
+    if exact_phrase:
+        fts_q = sanitize_fts_query(str(query or "").strip(), exact_phrase=True)
+    else:
+        fts_q = _sanitize_fts_query(query)
+    if not fts_q:
+        return []
+    try:
+        limit = max(1, min(int(limit), 1000))
+    except (TypeError, ValueError):
+        limit = 10
+
     conn = sqlite3.connect(str(documents_db_path))
     conn.row_factory = sqlite3.Row
     try:
-        if exact_phrase:
-            clean = query.strip().replace('"', '""')
-            fts_q = f'"{clean}"'
-        else:
-            fts_q = _sanitize_fts_query(query)
-
         sql = """
             SELECT
                 doc_id,
@@ -2225,7 +2608,11 @@ def search_documents(
         sql += " ORDER BY bm25_score ASC LIMIT ?"
         params.append(limit)
 
-        rows = conn.execute(sql, params).fetchall()
+        try:
+            rows = conn.execute(sql, params).fetchall()
+        except sqlite3.OperationalError as exc:
+            logger.warning("FTS5 query rejected (%s): %r", exc, fts_q)
+            return []
         results: list[dict[str, Any]] = []
         for r in rows:
             results.append(
@@ -2282,18 +2669,59 @@ def read_document_page(
 # ---------------------------------------------------------------------------
 
 
-def _walk_input_files(input_dir: Path) -> list[Path]:
-    """Recursively collect non-hidden files in deterministic sorted order."""
+def _walk_input_files(input_dir: Path, warnings: list[str] | None = None) -> list[Path]:
+    """Recursively collect non-hidden REGULAR files in deterministic sorted order.
+
+    Hardened against traversal: symlinked files are skipped with a warning (never followed to
+    e.g. `~/.ssh/id_rsa`), special files (FIFOs, devices, sockets) are skipped, symlinked
+    directories are never descended into (`os.walk(followlinks=False)`), and every collected
+    file must resolve inside `input_dir`.
+    """
+    root_resolved = Path(input_dir).resolve()
     collected: list[Path] = []
-    for root, dirs, files in os.walk(input_dir):
-        # Prune hidden and build/VCS directories in-place
-        dirs[:] = sorted(
-            d for d in dirs if not d.startswith(".") and d not in SKIP_DIRS
-        )
+
+    def _warn(msg: str) -> None:
+        logger.info(msg)
+        if warnings is not None:
+            warnings.append(msg)
+
+    for root, dirs, files in os.walk(root_resolved, followlinks=False):
+        # Prune hidden, build/VCS, and symlinked directories in-place
+        kept_dirs: list[str] = []
+        for d in sorted(dirs):
+            if d.startswith(".") or d in SKIP_DIRS:
+                continue
+            if os.path.islink(os.path.join(root, d)):
+                rel_d = Path(root, d).relative_to(root_resolved).as_posix()
+                _warn(f"{rel_d}: skipped symlinked directory (symlinks are never followed)")
+                continue
+            kept_dirs.append(d)
+        dirs[:] = kept_dirs
+
         for fname in sorted(files):
             if fname.startswith(".") or fname.startswith("~$"):
                 continue
-            collected.append(Path(root) / fname)
+            p = Path(root) / fname
+            rel = p.relative_to(root_resolved).as_posix()
+            try:
+                st = os.lstat(p)
+            except OSError as exc:
+                _warn(f"{rel}: skipped (lstat failed: {exc})")
+                continue
+            if stat.S_ISLNK(st.st_mode):
+                _warn(f"{rel}: skipped symlink (symlinks are never followed)")
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                _warn(f"{rel}: skipped non-regular file (FIFO/device/socket)")
+                continue
+            try:
+                if not p.resolve().is_relative_to(root_resolved):
+                    _warn(f"{rel}: skipped (resolves outside input directory)")
+                    continue
+            except (OSError, RuntimeError) as exc:
+                _warn(f"{rel}: skipped (cannot resolve path: {exc})")
+                continue
+            collected.append(p)
     return collected
 
 
@@ -2319,18 +2747,207 @@ def _choose_table_name(
     return _make_unique_name(base, used_tables)
 
 
+# ---------------------------------------------------------------------------
+# Document -> Ledger Mirror (`_document_pages` / `_document_sections`)
+# ---------------------------------------------------------------------------
+
+_MIRROR_INV_RE = re.compile(r"\bINVOICE\s*(?:NO|NUMBER|#)?[:\s]+([A-Z0-9-]+)", re.IGNORECASE)
+_MIRROR_TOT_RE = re.compile(
+    r"TOTAL\s+(?:AMOUNT\s+DUE|INVOICE|DUE)[^\n$]*\$\s*([0-9][0-9,]*(?:\.[0-9]{2})?)",
+    re.IGNORECASE,
+)
+_MIRROR_MOB_RE = re.compile(r"Mobilization[^\n$]*\$\s*([0-9][0-9,]*(?:\.[0-9]{2})?)", re.IGNORECASE)
+_MIRROR_PA_REF_RE = re.compile(r"\b(PA-\d{2,4})\b")
+_MIRROR_RET_RE = re.compile(r"Retainage\s+withheld[^\n%]*?(\d+(?:\.\d+)?)\s*%", re.IGNORECASE)
+_MIRROR_MONTH_DATE_RE = re.compile(
+    r"\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2}),\s+(\d{4})\b"
+)
+
+_DOCUMENT_MIRROR_DDL = """
+DROP TABLE IF EXISTS _document_pages;
+DROP TABLE IF EXISTS _document_sections;
+
+CREATE TABLE _document_pages (
+    page_key TEXT PRIMARY KEY,
+    doc_id TEXT NOT NULL,
+    source_file TEXT NOT NULL,
+    file_type TEXT NOT NULL,
+    page_number INTEGER NOT NULL,
+    ocr_used INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    parsed_invoice_no TEXT,
+    parsed_total_usd REAL,
+    parsed_mobilization_usd REAL,
+    parsed_pay_app_ref TEXT,
+    parsed_retainage_pct REAL,
+    _source_file TEXT,
+    _source_row INTEGER
+);
+
+CREATE TABLE _document_sections (
+    section_id TEXT PRIMARY KEY,
+    doc_id TEXT NOT NULL,
+    source_file TEXT NOT NULL,
+    file_type TEXT NOT NULL,
+    page_number INTEGER NOT NULL,
+    section_num INTEGER NOT NULL,
+    section_title TEXT,
+    section_text TEXT NOT NULL,
+    extracted_dates_json TEXT,
+    date_span_days INTEGER,
+    _source_file TEXT,
+    _source_row INTEGER
+);
+"""
+
+
+def _mirror_parse_money(s: str | None) -> float | None:
+    if not s:
+        return None
+    try:
+        return float(s.replace(",", ""))
+    except ValueError:
+        return None
+
+
+def _mirror_documents_to_ledger(
+    ledger_conn: sqlite3.Connection,
+    pages: list[dict[str, Any]],
+    doc_file_types: dict[str, str],
+) -> dict[str, int]:
+    """Mirror ingested document pages + numbered sections into the ledger DB.
+
+    Creates `_document_pages` and `_document_sections` with the exact schema (and regex field
+    parsers) used by `benchmarks/multidomain/run_multidomain_proof.py::_mirror_documents_to_ledger`
+    so declarative rulebooks (e.g. `csu_nightmare_rulebook.json`) can audit OCR'd PDFs and DOCX
+    memos directly after a plain `ingest` with zero missing tables. Tables are always created
+    (possibly empty) so rulebook SQL never fails on "no such table".
+    """
+    ledger_conn.executescript(_DOCUMENT_MIRROR_DDL)
+
+    page_rows: list[tuple[Any, ...]] = []
+    section_rows: list[tuple[Any, ...]] = []
+    seen_page_keys: set[str] = set()
+    seen_section_ids: set[str] = set()
+
+    for pg in pages:
+        doc_id = str(pg.get("doc_id") or "")
+        ftype = str(doc_file_types.get(doc_id) or "")
+        txt = str(pg.get("text") or "")
+        page_no = int(pg.get("page_number") or 0)
+        source_file = str(pg.get("source_file") or "")
+        m_inv = _MIRROR_INV_RE.search(txt)
+        m_tot = _MIRROR_TOT_RE.search(txt)
+        m_mob = _MIRROR_MOB_RE.search(txt)
+        m_pa = _MIRROR_PA_REF_RE.search(txt)
+        m_ret = _MIRROR_RET_RE.search(txt)
+
+        page_key = f"{doc_id}:p{page_no}"
+        if page_key in seen_page_keys:
+            continue
+        seen_page_keys.add(page_key)
+        page_rows.append(
+            (
+                page_key,
+                doc_id,
+                source_file,
+                ftype,
+                page_no,
+                1 if pg.get("ocr_used") else 0,
+                txt,
+                m_inv.group(1) if m_inv else None,
+                _mirror_parse_money(m_tot.group(1)) if m_tot else None,
+                _mirror_parse_money(m_mob.group(1)) if m_mob else None,
+                m_pa.group(1) if m_pa else None,
+                float(m_ret.group(1)) if m_ret else None,
+                source_file,
+                page_no,
+            )
+        )
+
+        # Split DOCX / short memos into numbered sections ("1. ...", "2. ...") or paragraphs
+        if ftype in ("docx", "txt", "md"):
+            paras = [p.strip() for p in re.split(r"\n\s*\n", txt) if p.strip()]
+            grouped: list[tuple[str, str]] = []
+            cur_title = "Header / Preamble"
+            cur_buf: list[str] = []
+            for para in paras:
+                if re.match(r"^\d+\.\s+", para):
+                    if cur_buf:
+                        grouped.append((cur_title, "\n".join(cur_buf)))
+                    cur_title = para
+                    cur_buf = [para]
+                else:
+                    cur_buf.append(para)
+            if cur_buf:
+                grouped.append((cur_title, "\n".join(cur_buf)))
+
+            for sidx, (stitle, stext) in enumerate(grouped, start=1):
+                parsed_dates: list[str] = []
+                for m_mo, m_dy, m_yr in _MIRROR_MONTH_DATE_RE.findall(stext):
+                    try:
+                        dt = datetime.strptime(f"{m_mo} {m_dy} {m_yr}", "%B %d %Y").date()
+                        parsed_dates.append(dt.isoformat())
+                    except ValueError:
+                        pass
+                span_days: int | None = None
+                if len(parsed_dates) >= 2:
+                    dts = [date.fromisoformat(d) for d in parsed_dates]
+                    span_days = abs((dts[-1] - dts[-2]).days)
+                # Keep the benchmark's `<doc>_sec_<n>` ids; disambiguate multi-page docs
+                sec_id = f"{doc_id}_sec_{sidx}"
+                if sec_id in seen_section_ids:
+                    sec_id = f"{doc_id}_p{page_no}_sec_{sidx}"
+                seen_section_ids.add(sec_id)
+                section_rows.append(
+                    (
+                        sec_id,
+                        doc_id,
+                        source_file,
+                        ftype,
+                        page_no,
+                        sidx,
+                        stitle[:160],
+                        stext,
+                        json.dumps(parsed_dates),
+                        span_days,
+                        source_file,
+                        sidx,
+                    )
+                )
+
+    if page_rows:
+        ledger_conn.executemany(
+            "INSERT INTO _document_pages VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            page_rows,
+        )
+    if section_rows:
+        ledger_conn.executemany(
+            "INSERT INTO _document_sections VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            section_rows,
+        )
+    ledger_conn.execute("CREATE INDEX IF NOT EXISTS idx__document_pages_doc ON _document_pages(doc_id, page_number)")
+    ledger_conn.execute("CREATE INDEX IF NOT EXISTS idx__document_sections_doc ON _document_sections(doc_id, page_number)")
+    return {"pages_mirrored": len(page_rows), "sections_mirrored": len(section_rows)}
+
+
 def ingest_folder(
     input_dir: str | Path,
     output_dir: str | Path,
     ocr_scanned_pdfs: bool = True,
+    mirror_docs_to_ledger: bool = True,
 ) -> IngestReport:
     """Ingest any messy folder of tabular + document files into SQLite + Document Tree + X-Ray.
 
     Produces:
-      - `<output_dir>/ingested_ledger.sqlite`
+      - `<output_dir>/ingested_ledger.sqlite` (incl. `_document_pages` / `_document_sections`
+        mirrors when `mirror_docs_to_ledger=True`, so `audit-rulebook` works out of the box)
       - `<output_dir>/documents.sqlite`
       - `<output_dir>/documents_pages.json`
       - `<output_dir>/ingest_manifest.json`
+
+    One corrupt / hostile file never aborts the whole folder: per-file failures are recorded as
+    `status="error"` entries plus warnings in the manifest.
     """
     in_path = Path(input_dir).resolve()
     out_path = Path(output_dir).resolve()
@@ -2353,24 +2970,161 @@ def ingest_folder(
     all_doc_records: list[dict[str, Any]] = []
     all_flat_pages: list[dict[str, Any]] = []
 
-    used_table_names: set[str] = {"_entity_clusters", "_ingest_tables"}
+    used_table_names: set[str] = {"_entity_clusters", "_ingest_tables", "_document_pages", "_document_sections"}
     used_doc_ids: set[str] = set()
+    mirror_stats: dict[str, int] = {"pages_mirrored": 0, "sections_mirrored": 0}
 
-    # Initialize ledger SQLite DB (clean rebuild for deterministic re-runs)
-    if ledger_db_path.exists():
-        ledger_db_path.unlink()
+    # Initialize ledger SQLite DB (clean rebuild incl. stale -wal/-shm for deterministic re-runs)
+    _remove_sqlite_files(ledger_db_path)
     ledger_conn = sqlite3.connect(str(ledger_db_path))
     ledger_conn.execute("PRAGMA journal_mode=WAL;")
     ledger_conn.execute("PRAGMA synchronous=NORMAL;")
 
     # Initialize documents SQLite DB
-    if documents_db_path.exists():
-        documents_db_path.unlink()
+    _remove_sqlite_files(documents_db_path)
     docs_conn = sqlite3.connect(str(documents_db_path))
     _init_documents_db(docs_conn)
 
-    all_files = _walk_input_files(in_path)
+    all_files = _walk_input_files(in_path, warnings)
     skipped_count = 0
+    error_count = 0
+
+    def _ingest_tabular(fpath: Path, rel_path: str, ext: str, size_bytes: int, warn_start: int) -> None:
+        if ext in (".csv", ".tsv"):
+            datasets = parse_delimited_file(fpath, rel_path, warnings)
+        elif ext == ".xlsx":
+            datasets = parse_xlsx_file(fpath, rel_path, warnings)
+        else:
+            datasets = parse_json_file(fpath, rel_path, warnings)
+
+        created_tables: list[str] = []
+        is_multi = len(datasets) > 1
+        for sheet_name, headers, raw_rows in datasets:
+            if not headers:
+                continue
+            if len(headers) > MAX_SQLITE_COLS:
+                warnings.append(
+                    f"{rel_path}{f' [{sheet_name}]' if sheet_name else ''}: truncated {len(headers)} columns "
+                    f"to the {MAX_SQLITE_COLS}-column cap"
+                )
+                headers = headers[:MAX_SQLITE_COLS]
+                raw_rows = [(rn, list(vals[:MAX_SQLITE_COLS])) for rn, vals in raw_rows]
+            tname = _choose_table_name(fpath.stem, sheet_name, is_multi, used_table_names)
+            col_defs, sq_rows, summary, ent_obs, row_dicts = _prepare_normalized_table(
+                table_name=tname,
+                source_file=rel_path,
+                sheet_name=sheet_name,
+                raw_headers=headers,
+                raw_rows=raw_rows,
+            )
+            _write_table_to_ledger(ledger_conn, tname, col_defs, sq_rows, summary)
+            table_summaries.append(summary)
+            table_row_dicts_map[tname] = row_dicts
+            all_entity_observations.extend(ent_obs)
+            created_tables.append(tname)
+
+        files_ingested.append(
+            {
+                "source_file": rel_path,
+                "file_type": ext.lstrip("."),
+                "category": "tabular",
+                "size_bytes": size_bytes,
+                "tables": created_tables,
+                "status": "ingested" if created_tables else "empty",
+                "warnings": warnings[warn_start:],
+            }
+        )
+
+    def _ingest_document(fpath: Path, rel_path: str, ext: str, size_bytes: int, warn_start: int) -> None:
+        raw_doc_id = sanitize_identifier(fpath.stem, fallback="doc", prefix_digit="d_")
+        doc_id = _make_unique_name(raw_doc_id, used_doc_ids)
+
+        if ext == ".pdf":
+            if size_bytes > MAX_PDF_FILE_BYTES:
+                raise UnsafeInputError(f"PDF too large ({size_bytes} bytes > {MAX_PDF_FILE_BYTES})")
+            pages = parse_pdf_document(
+                fpath,
+                doc_id,
+                rel_path,
+                ocr_scanned_pdfs=ocr_scanned_pdfs,
+                warnings=warnings,
+            )
+        elif ext == ".docx":
+            pages = parse_docx_document(fpath, doc_id, rel_path, warnings)
+        else:
+            pages = parse_text_document(fpath, doc_id, rel_path, warnings)
+
+        ocr_pages = [p.page_number for p in pages if p.ocr_used]
+        total_chars = sum(p.char_count for p in pages)
+        ds = DocumentSummary(
+            doc_id=doc_id,
+            title=fpath.stem,
+            source_file=rel_path,
+            file_type=ext.lstrip("."),
+            page_count=len(pages),
+            total_chars=total_chars,
+            ocr_pages=ocr_pages,
+            ocr_used=bool(ocr_pages),
+        )
+
+        docs_conn.execute(
+            """
+            INSERT INTO documents
+                (doc_id, title, source_file, file_type, page_count, total_chars, ocr_page_count, metadata_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                ds.doc_id,
+                ds.title,
+                ds.source_file,
+                ds.file_type,
+                ds.page_count,
+                ds.total_chars,
+                len(ds.ocr_pages),
+                json.dumps({"ocr_pages": ds.ocr_pages, "size_bytes": size_bytes}),
+            ),
+        )
+        docs_conn.executemany(
+            """
+            INSERT INTO document_pages
+                (doc_id, source_file, page_number, text, ocr_used, char_count, word_count)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (p.doc_id, p.source_file, p.page_number, p.text, 1 if p.ocr_used else 0, p.char_count, p.word_count)
+                for p in pages
+            ],
+        )
+        docs_conn.executemany(
+            """
+            INSERT INTO document_pages_fts
+                (doc_id, source_file, page_number, ocr_used, char_count, text)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (p.doc_id, p.source_file, p.page_number, 1 if p.ocr_used else 0, p.char_count, p.text)
+                for p in pages
+            ],
+        )
+
+        doc_summaries.append(ds)
+        page_dicts = [p.to_dict() for p in pages]
+        all_doc_records.append({**ds.to_dict(), "pages": page_dicts})
+        all_flat_pages.extend(page_dicts)
+
+        files_ingested.append(
+            {
+                "source_file": rel_path,
+                "file_type": ext.lstrip("."),
+                "category": "document",
+                "size_bytes": size_bytes,
+                "doc_id": doc_id,
+                "page_count": len(pages),
+                "ocr_pages": ocr_pages,
+                "status": "ingested" if pages else "empty",
+                "warnings": warnings[warn_start:],
+            }
+        )
 
     try:
         for fpath in all_files:
@@ -2383,157 +3137,13 @@ def ingest_folder(
 
             rel_path = fpath.relative_to(in_path).as_posix()
             ext = fpath.suffix.lower()
-            size_bytes = fpath.stat().st_size if fpath.exists() else 0
+            try:
+                size_bytes = os.lstat(fpath).st_size
+            except OSError:
+                size_bytes = 0
             file_warnings_before = len(warnings)
 
-            if ext in TABULAR_EXTS:
-                if ext in (".csv", ".tsv"):
-                    datasets = parse_delimited_file(fpath, rel_path, warnings)
-                elif ext == ".xlsx":
-                    datasets = parse_xlsx_file(fpath, rel_path, warnings)
-                else:
-                    datasets = parse_json_file(fpath, rel_path, warnings)
-
-                created_tables: list[str] = []
-                is_multi = len(datasets) > 1
-                for sheet_name, headers, raw_rows in datasets:
-                    if not headers:
-                        continue
-                    tname = _choose_table_name(fpath.stem, sheet_name, is_multi, used_table_names)
-                    col_defs, sq_rows, summary, ent_obs, row_dicts = _prepare_normalized_table(
-                        table_name=tname,
-                        source_file=rel_path,
-                        sheet_name=sheet_name,
-                        raw_headers=headers,
-                        raw_rows=raw_rows,
-                    )
-                    _write_table_to_ledger(ledger_conn, tname, col_defs, sq_rows, summary)
-                    table_summaries.append(summary)
-                    table_row_dicts_map[tname] = row_dicts
-                    all_entity_observations.extend(ent_obs)
-                    created_tables.append(tname)
-
-                files_ingested.append(
-                    {
-                        "source_file": rel_path,
-                        "file_type": ext.lstrip("."),
-                        "category": "tabular",
-                        "size_bytes": size_bytes,
-                        "tables": created_tables,
-                        "status": "ingested" if created_tables else "empty",
-                        "warnings": warnings[file_warnings_before:],
-                    }
-                )
-
-            elif ext in DOCUMENT_EXTS:
-                raw_doc_id = sanitize_identifier(fpath.stem, fallback="doc", prefix_digit="d_")
-                doc_id = _make_unique_name(raw_doc_id, used_doc_ids)
-
-                if ext == ".pdf":
-                    pages = parse_pdf_document(
-                        fpath,
-                        doc_id,
-                        rel_path,
-                        ocr_scanned_pdfs=ocr_scanned_pdfs,
-                        warnings=warnings,
-                    )
-                elif ext == ".docx":
-                    pages = parse_docx_document(fpath, doc_id, rel_path, warnings)
-                else:
-                    pages = parse_text_document(fpath, doc_id, rel_path, warnings)
-
-                ocr_pages = [p.page_number for p in pages if p.ocr_used]
-                total_chars = sum(p.char_count for p in pages)
-                ds = DocumentSummary(
-                    doc_id=doc_id,
-                    title=fpath.stem,
-                    source_file=rel_path,
-                    file_type=ext.lstrip("."),
-                    page_count=len(pages),
-                    total_chars=total_chars,
-                    ocr_pages=ocr_pages,
-                    ocr_used=bool(ocr_pages),
-                )
-                doc_summaries.append(ds)
-
-                docs_conn.execute(
-                    """
-                    INSERT INTO documents
-                        (doc_id, title, source_file, file_type, page_count, total_chars, ocr_page_count, metadata_json)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        ds.doc_id,
-                        ds.title,
-                        ds.source_file,
-                        ds.file_type,
-                        ds.page_count,
-                        ds.total_chars,
-                        len(ds.ocr_pages),
-                        json.dumps({"ocr_pages": ds.ocr_pages, "size_bytes": size_bytes}),
-                    ),
-                )
-                docs_conn.executemany(
-                    """
-                    INSERT INTO document_pages
-                        (doc_id, source_file, page_number, text, ocr_used, char_count, word_count)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    [
-                        (
-                            p.doc_id,
-                            p.source_file,
-                            p.page_number,
-                            p.text,
-                            1 if p.ocr_used else 0,
-                            p.char_count,
-                            p.word_count,
-                        )
-                        for p in pages
-                    ],
-                )
-                docs_conn.executemany(
-                    """
-                    INSERT INTO document_pages_fts
-                        (doc_id, source_file, page_number, ocr_used, char_count, text)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    """,
-                    [
-                        (
-                            p.doc_id,
-                            p.source_file,
-                            p.page_number,
-                            1 if p.ocr_used else 0,
-                            p.char_count,
-                            p.text,
-                        )
-                        for p in pages
-                    ],
-                )
-
-                page_dicts = [p.to_dict() for p in pages]
-                all_doc_records.append(
-                    {
-                        **ds.to_dict(),
-                        "pages": page_dicts,
-                    }
-                )
-                all_flat_pages.extend(page_dicts)
-
-                files_ingested.append(
-                    {
-                        "source_file": rel_path,
-                        "file_type": ext.lstrip("."),
-                        "category": "document",
-                        "size_bytes": size_bytes,
-                        "doc_id": doc_id,
-                        "page_count": len(pages),
-                        "ocr_pages": ocr_pages,
-                        "status": "ingested" if pages else "empty",
-                        "warnings": warnings[file_warnings_before:],
-                    }
-                )
-            else:
+            if ext not in TABULAR_EXTS and ext not in DOCUMENT_EXTS:
                 skipped_count += 1
                 files_ingested.append(
                     {
@@ -2543,6 +3153,30 @@ def ingest_folder(
                         "size_bytes": size_bytes,
                         "status": "skipped",
                         "warnings": [],
+                    }
+                )
+                continue
+
+            category = "tabular" if ext in TABULAR_EXTS else "document"
+            try:
+                if category == "tabular":
+                    _ingest_tabular(fpath, rel_path, ext, size_bytes, file_warnings_before)
+                else:
+                    _ingest_document(fpath, rel_path, ext, size_bytes, file_warnings_before)
+            except Exception as exc:  # noqa: BLE001 - per-file isolation (ParseError, BadZipFile, csv.Error, ...)
+                error_count += 1
+                msg = f"{rel_path}: failed to ingest ({type(exc).__name__}: {exc})"
+                warnings.append(msg)
+                logger.info(msg)
+                files_ingested.append(
+                    {
+                        "source_file": rel_path,
+                        "file_type": ext.lstrip("."),
+                        "category": category,
+                        "size_bytes": size_bytes,
+                        "status": "error",
+                        "error": f"{type(exc).__name__}: {exc}",
+                        "warnings": warnings[file_warnings_before:],
                     }
                 )
 
@@ -2625,6 +3259,12 @@ def ingest_folder(
                 ),
             )
 
+        # Mirror documents into the ledger so rulebooks can query `_document_pages` /
+        # `_document_sections` right after `ingest` (fixes broken Quickstart).
+        if mirror_docs_to_ledger:
+            doc_file_types = {d.doc_id: d.file_type for d in doc_summaries}
+            mirror_stats = _mirror_documents_to_ledger(ledger_conn, all_flat_pages, doc_file_types)
+
         ledger_conn.commit()
         docs_conn.commit()
     finally:
@@ -2644,9 +3284,9 @@ def ingest_folder(
         "documents": all_doc_records,
         "pages": all_flat_pages,
     }
-    documents_pages_path.write_text(
-        json.dumps(docs_json_payload, indent=2, ensure_ascii=False),
-        encoding="utf-8",
+    atomic_write_text(
+        documents_pages_path,
+        json.dumps(docs_json_payload, indent=2, ensure_ascii=False, default=str),
     )
 
     # Aggregate stats for Data Quality X-Ray
@@ -2656,6 +3296,7 @@ def ingest_folder(
         "tabular_files": sum(1 for f in files_ingested if f["category"] == "tabular"),
         "document_files": sum(1 for f in files_ingested if f["category"] == "document"),
         "skipped_files": skipped_count,
+        "error_files": error_count,
         "table_count": len(table_summaries),
         "total_rows": sum(t.row_count for t in table_summaries),
         "document_count": len(doc_summaries),
@@ -2667,6 +3308,8 @@ def ingest_folder(
         "total_dates_parsed": sum(t.date_parse_count for t in table_summaries),
         "total_exact_duplicate_rows": sum(t.exact_duplicate_rows for t in table_summaries),
         "total_near_duplicate_candidates": sum(t.near_duplicate_candidates for t in table_summaries),
+        "document_pages_mirrored": mirror_stats.get("pages_mirrored", 0),
+        "document_sections_mirrored": mirror_stats.get("sections_mirrored", 0),
         "warning_count": len(warnings),
     }
 
@@ -2690,9 +3333,9 @@ def ingest_folder(
         "generated_at": generated_at,
         **report.to_dict(),
     }
-    manifest_path.write_text(
-        json.dumps(manifest_payload, indent=2, ensure_ascii=False),
-        encoding="utf-8",
+    atomic_write_text(
+        manifest_path,
+        json.dumps(manifest_payload, indent=2, ensure_ascii=False, default=str),
     )
 
     return report
@@ -2712,16 +3355,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("output_dir", help="Destination folder for SQLite DBs, documents_pages.json, and manifest")
     parser.add_argument("--no-ocr", action="store_true", help="Disable pdftoppm + tesseract OCR fallback on scanned PDFs")
     parser.add_argument("--json", action="store_true", dest="as_json", help="Print full JSON report to stdout")
+    parser.add_argument(
+        "--no-mirror-docs",
+        action="store_true",
+        help="Do not mirror documents into _document_pages/_document_sections inside ingested_ledger.sqlite",
+    )
     args = parser.parse_args(argv)
 
     report = ingest_folder(
         input_dir=args.input_dir,
         output_dir=args.output_dir,
         ocr_scanned_pdfs=not args.no_ocr,
+        mirror_docs_to_ledger=not args.no_mirror_docs,
     )
 
     if args.as_json:
-        print(json.dumps(report.to_dict(), indent=2, ensure_ascii=False))
+        print(json.dumps(report.to_dict(), indent=2, ensure_ascii=False, default=str))
     else:
         s = report.stats
         print(f"Ingested {s['files_ingested']}/{s['total_files_scanned']} files from {report.input_dir}")

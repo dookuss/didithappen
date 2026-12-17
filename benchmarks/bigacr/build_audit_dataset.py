@@ -21,6 +21,7 @@ Outputs:
 
 from __future__ import annotations
 
+import argparse
 import datetime as dt
 import json
 import math
@@ -68,6 +69,20 @@ CLEAN_EXCLUDE_RE = re.compile(
     r"duplicate|re-?bill|reissue|carryover|insurance\s+bond|surety"
     r")\b",
     re.IGNORECASE,
+)
+
+# Realistic varied AP/field billing memos used when --unscrubbed is enabled
+# so clean transactions do not share a single synthetic constant memo string.
+UNSCRUBBED_CLEAN_MEMO_TEMPLATES = (
+    "Progress billing PA-{pa:02d} verified against field ticket",
+    "Progress billing PA-{pa:02d} processed from accounts payable batch",
+    "Progress billing PA-{pa:02d} carryover statement",
+    "Subcontractor monthly draw PA-{pa:02d} — schedule of values approved",
+    "Direct trade cost allocation verified by project engineer (PA-{pa:02d})",
+    "Trade material & installation invoice coded per superintendent sign-off",
+    "Approved pay application PA-{pa:02d} trade voucher",
+    "Monthly progress draw PA-{pa:02d} — inspected in place",
+    "",
 )
 
 # CSI trade divisions for direct Cost of the Work
@@ -359,10 +374,18 @@ def map_description_to_csi(desc: str, worktype: str = "") -> tuple[str, str]:
     return TRADE_CSI_MAP[1]
 
 
-def load_and_partition_raw_data(rng: random.Random) -> dict[str, dict[str, list[dict[str, Any]]]]:
+def load_and_partition_raw_data(
+    rng: random.Random,
+    *,
+    scrub_clean_keywords: bool = True,
+) -> dict[str, dict[str, list[dict[str, Any]]]]:
     """
     Load all four raw tables from construction_public.sqlite and strictly partition
     every table into Pool A ('audit') and Pool B ('laya') with ZERO rowid overlap.
+
+    When `scrub_clean_keywords=False` (`--unscrubbed`), disables `CLEAN_EXCLUDE_RE`
+    filtering so realistic hard negatives (e.g. invoices mentioning 'superintendent',
+    'fuel', 'permit', 'software', 'mobilization', etc.) remain in clean background rows.
     """
     conn = sqlite3.connect(str(RAW_SQLITE))
     conn.row_factory = sqlite3.Row
@@ -392,7 +415,7 @@ def load_and_partition_raw_data(rng: random.Random) -> dict[str, dict[str, list[
         desc = clean_text(row["bid_item_description"], 180)
         spec = clean_text(row["specification_description"], 100)
         full_desc = f"{desc} ({spec})" if spec and spec.lower() not in desc.lower() else desc
-        if CLEAN_EXCLUDE_RE.search(full_desc):
+        if scrub_clean_keywords and CLEAN_EXCLUDE_RE.search(full_desc):
             continue
         txdot_rows.append(
             {
@@ -427,7 +450,7 @@ def load_and_partition_raw_data(rng: random.Random) -> dict[str, dict[str, list[
         if amt <= 50.0 or amt > 5_000_000.0:
             continue
         desc = clean_text(row["purchase_order_description"], 200)
-        if CLEAN_EXCLUDE_RE.search(desc):
+        if scrub_clean_keywords and CLEAN_EXCLUDE_RE.search(desc):
             continue
         # Scale multi-million municipal master contracts down to realistic single progress billing
         billed_amt = amt if amt <= 250_000.0 else round(amt / 25.0, 2)
@@ -466,7 +489,7 @@ def load_and_partition_raw_data(rng: random.Random) -> dict[str, dict[str, list[
         if wt.upper() in ("AEPFEE", "7AFA"):
             continue
         desc = clean_text(row["omodescription"], 200)
-        if CLEAN_EXCLUDE_RE.search(desc):
+        if scrub_clean_keywords and CLEAN_EXCLUDE_RE.search(desc):
             continue
         hpd_rows.append(
             {
@@ -499,7 +522,7 @@ def load_and_partition_raw_data(rng: random.Random) -> dict[str, dict[str, list[
         """
     ):
         title = clean_text(row["change_order_project_title"], 160)
-        if CLEAN_EXCLUDE_RE.search(title):
+        if scrub_clean_keywords and CLEAN_EXCLUDE_RE.search(title):
             continue
         sca_rows.append(
             {
@@ -523,6 +546,8 @@ def load_and_partition_raw_data(rng: random.Random) -> dict[str, dict[str, list[
 def build_transactions(
     rng: random.Random,
     audit_pool: dict[str, list[dict[str, Any]]],
+    *,
+    vary_clean_memos: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], set[tuple[str, int]]]:
     """
     Build 51,000+ clean normalized real transactions plus 10 planted duplicate_invoice
@@ -586,6 +611,10 @@ def build_transactions(
         used_invoices.add(inv_no)
 
         used_raw_keys.add((item["source_table"], item["source_rowid"]))
+        if vary_clean_memos:
+            clean_memo = rng.choice(UNSCRUBBED_CLEAN_MEMO_TEMPLATES).format(pa=pa_no)
+        else:
+            clean_memo = f"Progress billing PA-{pa_no:02d} verified against field ticket"
         clean_txs.append(
             {
                 "project_id": PROJECT_ID,
@@ -600,7 +629,7 @@ def build_transactions(
                 "unit": item["unit"],
                 "unit_price_usd": up,
                 "amount_usd": amt,
-                "memo": f"Progress billing PA-{pa_no:02d} verified against field ticket",
+                "memo": clean_memo,
                 "source_ref": item["source_ref"],
                 "_trap_meta": None,
             }
@@ -1804,12 +1833,14 @@ def write_audit_sqlite(
     change_orders: list[dict[str, Any]],
     pay_apps: list[dict[str, Any]],
     daily_logs: list[dict[str, Any]],
+    *,
+    sqlite_path: Path = AUDIT_SQLITE,
 ) -> None:
-    AUDIT_WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
-    if AUDIT_SQLITE.exists():
-        AUDIT_SQLITE.unlink()
+    sqlite_path.parent.mkdir(parents=True, exist_ok=True)
+    if sqlite_path.exists():
+        sqlite_path.unlink()
 
-    conn = sqlite3.connect(str(AUDIT_SQLITE))
+    conn = sqlite3.connect(str(sqlite_path))
     cur = conn.cursor()
     cur.executescript(
         """
@@ -2013,11 +2044,15 @@ def write_audit_sqlite(
     conn.close()
 
 
-def write_workspace_contract_and_brief() -> None:
+def write_workspace_contract_and_brief(
+    *,
+    workspace_dir: Path = AUDIT_WORKSPACE_DIR,
+) -> None:
     """
     Write clean 110-page contract_pages.json (WITHOUT pre-indexed answer-key
-    anchor_clauses / key_clause_pages) and PROJECT_BRIEF.md into audit_workspace.
+    anchor_clauses / key_clause_pages) and PROJECT_BRIEF.md into workspace_dir.
     """
+    workspace_dir.mkdir(parents=True, exist_ok=True)
     with RAW_CONTRACT_JSON.open("r", encoding="utf-8") as f:
         raw_contract = json.load(f)
 
@@ -2028,7 +2063,7 @@ def write_workspace_contract_and_brief() -> None:
         "page_count": raw_contract["page_count"],
         "pages": raw_contract["pages"],
     }
-    with AUDIT_CONTRACT_JSON.open("w", encoding="utf-8") as f:
+    with (workspace_dir / "contract_pages.json").open("w", encoding="utf-8") as f:
         json.dump(clean_contract, f, indent=2, ensure_ascii=False)
 
     brief = f"""# Construction Audit Engagement Brief
@@ -2070,13 +2105,16 @@ Write your audit findings as a JSON object with a `"findings"` list (or a top-le
 }}
 ```
 """
-    PROJECT_BRIEF_MD.write_text(brief, encoding="utf-8")
+    (workspace_dir / "PROJECT_BRIEF.md").write_text(brief, encoding="utf-8")
 
 
 def build_laya_splits(
     rng: random.Random,
     laya_pool: dict[str, list[dict[str, Any]]],
     audit_used_raw_keys: set[tuple[str, int]],
+    *,
+    out_dir: Path = LAYA_SPLITS_DIR,
+    scrub_clean_keywords: bool = True,
 ) -> dict[str, Any]:
     """
     Build strictly disjoint Laya System 1 train/val/test JSONL splits:
@@ -2090,7 +2128,7 @@ def build_laya_splits(
       - allowance_or_markup_suspect (15%)
     Zero rowid overlap with audit_workspace AND zero template overlap with audit_workspace!
     """
-    LAYA_SPLITS_DIR.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
 
     # Assemble Pool B clean source rows and assert zero overlap with audit_used_raw_keys
     vendor_pool_b = sorted(
@@ -2285,7 +2323,7 @@ def build_laya_splits(
 
         rng.shuffle(records)
         counts: dict[str, int] = {}
-        out_path = LAYA_SPLITS_DIR / f"{split_name}_tx.jsonl"
+        out_path = out_dir / f"{split_name}_tx.jsonl"
         with out_path.open("w", encoding="utf-8") as f:
             for idx, rec in enumerate(records, start=1):
                 rec["tx_id"] = f"LAYA-{split_name.upper()}-{idx:05d}"
@@ -2299,32 +2337,85 @@ def build_laya_splits(
 
     manifest = {
         "seed": SEED,
+        "scrub_clean_keywords": scrub_clean_keywords,
         "splits": split_counts,
         "total_laya_rows": sum(sum(c.values()) for c in split_counts.values()),
         "verified_zero_row_overlap_with_audit_workspace": True,
         "verified_zero_template_overlap_with_audit_workspace": True,
     }
-    (LAYA_SPLITS_DIR / "MANIFEST.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    (out_dir / "MANIFEST.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     return manifest
 
 
 def main() -> None:
-    rng = random.Random(SEED)
-    print(f"[BigACR] Loading & strictly partitioning raw SQLite corpus (seed={SEED})...")
-    pools = load_and_partition_raw_data(rng)
+    parser = argparse.ArgumentParser(
+        description="Build ProofLedger Construction GMP audit corpus & Laya System-1 splits."
+    )
+    parser.add_argument(
+        "--unscrubbed",
+        action="store_true",
+        help=(
+            "Disable CLEAN_EXCLUDE_RE keyword scrubbing and vary clean transaction memos "
+            "to generate an un-scrubbed 'hard negative' split."
+        ),
+    )
+    parser.add_argument("--seed", type=int, default=SEED, help=f"Deterministic RNG seed (default: {SEED})")
+    parser.add_argument(
+        "--workspace-dir",
+        type=Path,
+        default=None,
+        help="Override output workspace dir (defaults to data/audit_workspace or data/audit_workspace_unscrubbed)",
+    )
+    parser.add_argument(
+        "--truth-out",
+        type=Path,
+        default=None,
+        help="Override ground-truth JSON path",
+    )
+    parser.add_argument(
+        "--laya-dir",
+        type=Path,
+        default=None,
+        help="Override Laya splits directory",
+    )
+    args = parser.parse_args()
 
-    print("[BigACR] Building 51,000+ normalized transactions + duplicate & GC creep traps...")
-    transactions, tx_traps, audit_used_raw_keys = build_transactions(rng, pools["audit"])
+    scrub_clean_keywords = not bool(args.unscrubbed)
+    vary_clean_memos = bool(args.unscrubbed)
+    split_variant = "standard_scrubbed" if scrub_clean_keywords else "unscrubbed_hard_negative"
 
-    print("[BigACR] Building 500 change orders + 1,500 daily site logs + contract-linked traps...")
+    workspace_dir = args.workspace_dir or (
+        AUDIT_WORKSPACE_DIR if scrub_clean_keywords else REPO_ROOT / "data" / "audit_workspace_unscrubbed"
+    )
+    audit_sqlite = workspace_dir / "audit_ledger.sqlite"
+    truth_json = args.truth_out or (
+        TRUTH_JSON if scrub_clean_keywords else GROUND_TRUTH_DIR / "bigacr_truth_unscrubbed.json"
+    )
+    laya_dir = args.laya_dir or (
+        LAYA_SPLITS_DIR if scrub_clean_keywords else REPO_ROOT / "data" / "laya_splits_unscrubbed"
+    )
+
+    rng = random.Random(args.seed)
+    print(
+        f"[ProofLedger/GMP] Loading & strictly partitioning raw SQLite corpus "
+        f"(seed={args.seed}, scrub_clean_keywords={scrub_clean_keywords}, vary_clean_memos={vary_clean_memos})..."
+    )
+    pools = load_and_partition_raw_data(rng, scrub_clean_keywords=scrub_clean_keywords)
+
+    print("[ProofLedger/GMP] Building 51,000+ normalized transactions + duplicate & GC creep traps...")
+    transactions, tx_traps, audit_used_raw_keys = build_transactions(
+        rng, pools["audit"], vary_clean_memos=vary_clean_memos
+    )
+
+    print("[ProofLedger/GMP] Building 500 change orders + 1,500 daily site logs + contract-linked traps...")
     change_orders, daily_logs, co_traps = build_change_orders_and_logs(rng, pools["audit"])
 
-    print("[BigACR] Building 36 monthly G702/G703 pay apps + retainage & math traps...")
+    print("[ProofLedger/GMP] Building 36 monthly G702/G703 pay apps + retainage & math traps...")
     pay_apps, pa_traps = build_pay_apps(rng, change_orders)
 
-    print(f"[BigACR] Writing agent workspace SQLite to {AUDIT_SQLITE}...")
-    write_audit_sqlite(transactions, change_orders, pay_apps, daily_logs)
-    write_workspace_contract_and_brief()
+    print(f"[ProofLedger/GMP] Writing agent workspace SQLite to {audit_sqlite}...")
+    write_audit_sqlite(transactions, change_orders, pay_apps, daily_logs, sqlite_path=audit_sqlite)
+    write_workspace_contract_and_brief(workspace_dir=workspace_dir)
 
     # Combine and assign sequential trap_ids
     all_traps = tx_traps + co_traps + pa_traps
@@ -2347,10 +2438,13 @@ def main() -> None:
     total_clean_records = total_records_auditable - len(all_traps)
     total_overcharge_usd = round(sum(t["exact_overcharge_usd"] for t in all_traps), 2)
 
-    GROUND_TRUTH_DIR.mkdir(parents=True, exist_ok=True)
+    truth_json.parent.mkdir(parents=True, exist_ok=True)
     truth_payload = {
-        "benchmark": "BigACR Construction Audit Benchmark",
-        "seed": SEED,
+        "benchmark": "ProofLedger Construction GMP Audit Benchmark",
+        "split_variant": split_variant,
+        "scrub_clean_keywords": scrub_clean_keywords,
+        "vary_clean_memos": vary_clean_memos,
+        "seed": args.seed,
         "project_id": PROJECT_ID,
         "original_gmp_usd": ORIGINAL_GMP_USD,
         "workspace_counts": {
@@ -2369,24 +2463,30 @@ def main() -> None:
         },
         "traps": all_traps,
     }
-    with TRUTH_JSON.open("w", encoding="utf-8") as f:
+    with truth_json.open("w", encoding="utf-8") as f:
         json.dump(truth_payload, f, indent=2, ensure_ascii=False)
 
-    print("[BigACR] Building strictly disjoint Laya System 1 train/val/test splits...")
-    laya_manifest = build_laya_splits(rng, pools["laya"], audit_used_raw_keys)
+    print("[ProofLedger/GMP] Building strictly disjoint Laya System 1 train/val/test splits...")
+    laya_manifest = build_laya_splits(
+        rng,
+        pools["laya"],
+        audit_used_raw_keys,
+        out_dir=laya_dir,
+        scrub_clean_keywords=scrub_clean_keywords,
+    )
 
-    print("\n=== BigACR Build Summary ===")
-    print(f"  audit_ledger.sqlite : {AUDIT_SQLITE}")
+    print(f"\n=== ProofLedger Construction GMP Build Summary ({split_variant}) ===")
+    print(f"  audit_ledger.sqlite : {audit_sqlite}")
     print(f"    transactions      : {len(transactions):,}")
     print(f"    change_orders     : {len(change_orders):,}")
     print(f"    pay_apps          : {len(pay_apps):,}")
     print(f"    daily_site_logs   : {len(daily_logs):,}")
-    print(f"  Ground truth        : {TRUTH_JSON}")
+    print(f"  Ground truth        : {truth_json}")
     print(f"    total traps       : {len(all_traps)}")
     print(f"    total overcharge  : ${total_overcharge_usd:,.2f}")
     for tt, info in sorted(by_type.items()):
         print(f"      - {tt:20s}: {info['count']:2d} traps | ${info['total_overcharge_usd']:12,.2f}")
-    print(f"  Laya splits         : {LAYA_SPLITS_DIR}")
+    print(f"  Laya splits         : {laya_dir}")
     for sname, scounts in laya_manifest["splits"].items():
         print(f"      - {sname:5s}: {sum(scounts.values()):4d} rows {scounts}")
 

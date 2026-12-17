@@ -1,8 +1,9 @@
-"""Standalone `local-harness` CLI for the 3-Pillar Local System-1 Harness.
+"""Standalone `local-harness` CLI for ProofLedger / 3-Pillar Local System-1 Harness.
 
 Subcommands:
 - `local-harness health`
 - `local-harness ingest <input_dir> --out <output_dir> [--no-ocr] [--json]`
+- `local-harness validate-rulebook --rulebook <rulebook.json|yaml> [--ledger <ingested_ledger.sqlite>]`
 - `local-harness audit-rulebook --rulebook <rulebook.json|yaml> --ledger <ingested_ledger.sqlite> [--docs <documents.sqlite|documents_pages.json>] --out-dir <proof_packet_dir> [--backend gemini_decision_2|laya|heuristic] [--env-file <path>]`
 - `local-harness audit-bigacr --workspace <dir> --out <findings.json>`
 - `local-harness classify --db <sqlite> --table <tbl> --col <col> --out-col <col> ...`
@@ -21,14 +22,14 @@ from pathlib import Path
 import sys
 import time
 from typing import Any, Sequence
-import urllib.parse
 
+from ._util import default_external_state_dir, load_env_file_if_unset, validate_url
 from .agent import ARM_3_FULL_TRIO, VALID_ARMS, HarnessAgent, HarnessConfig
 from .bigacr_engine import run_bigacr_audit
 from .ingest import ingest_folder
 from .llm_client import OpenAICompatibleClient
 from .proof_packet import render_proof_packet
-from .rulebook import run_rulebook_audit
+from .rulebook import DEFAULT_MAX_ROWS, run_rulebook_audit, validate_rulebook
 from .s1_cli import _parse_choices, classify_sqlite_column, score_sqlite_noul
 from .sandbox import _check_bwrap_usable
 from .system1 import System1Client
@@ -38,16 +39,19 @@ from .tree_memory import TreeMemory
 def _probe_ollama(ollama_url: str, timeout_s: float = 3.0) -> dict[str, Any]:
     """Check local Ollama HTTP API (`/api/tags`) using stdlib http.client."""
     url = ollama_url.rstrip("/")
-    parsed = urllib.parse.urlsplit(url)
+    t0 = time.perf_counter()
+    try:
+        parsed = validate_url(url, allow_loopback_http=True)
+    except Exception as exc:
+        return {"ok": False, "url": url, "error": str(exc)}
     host = parsed.hostname or "127.0.0.1"
     port = parsed.port or (443 if parsed.scheme == "https" else 11434)
     conn_cls = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
-    t0 = time.perf_counter()
     conn = conn_cls(host, port, timeout=timeout_s)
     try:
         conn.request("GET", "/api/tags", headers={"Accept": "application/json"})
         resp = conn.getresponse()
-        raw = resp.read().decode("utf-8", errors="replace")
+        raw = resp.read(4 * 1024 * 1024).decode("utf-8", errors="replace")
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         if resp.status >= 400:
             return {
@@ -78,28 +82,32 @@ def _probe_ollama(ollama_url: str, timeout_s: float = 3.0) -> dict[str, Any]:
 
 def check_health(
     ollama_url: str = "http://127.0.0.1:11434",
-    s1_url: str = "http://127.0.0.1:8797",
+    s1_url: str | None = None,
     s1_backend: str = "laya",
 ) -> dict[str, Any]:
-    """Check local Ollama, CUDA Laya System 1 (:8797), and bubblewrap (`bwrap`)."""
+    """Check local Ollama, System 1 backend, and bubblewrap (`bwrap`)."""
     ollama_status = _probe_ollama(ollama_url)
 
     t0 = time.perf_counter()
+    bname = (s1_backend or "laya").strip().lower()
+    # B-C1: Only forward s1_url when explicitly provided; never poison non-Laya backends with :8797
+    resolved_base_url = s1_url if (s1_url is not None and (bname == "laya" or s1_url)) else None
     try:
-        s1 = System1Client(backend=s1_backend, base_url=s1_url, timeout_s=5.0)
+        s1 = System1Client(backend=bname, base_url=resolved_base_url, timeout_s=5.0)
         s1_raw = s1.health()
+        effective_url = getattr(s1.backend, "base_url", None) or resolved_base_url
         s1_status: dict[str, Any] = {
             "ok": s1_raw.get("status") in ("ok", "configured"),
-            "url": s1_url,
-            "backend": s1_backend,
+            "url": effective_url,
+            "backend": bname,
             "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
             "details": s1_raw,
         }
     except Exception as exc:
         s1_status = {
             "ok": False,
-            "url": s1_url,
-            "backend": s1_backend,
+            "url": resolved_base_url,
+            "backend": bname,
             "error": str(exc),
         }
 
@@ -122,12 +130,12 @@ def check_health(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="local-harness",
-        description="3-Pillar Local System-1 Agent Harness CLI ($0 local runtime).",
+        description="ProofLedger / 3-Pillar Local System-1 Agent Harness CLI.",
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     # 1. health
-    p_health = sub.add_parser("health", help="Check local Ollama, CUDA Laya (:8797), and bwrap")
+    p_health = sub.add_parser("health", help="Check local Ollama, System 1, and bwrap")
     p_health.add_argument(
         "--ollama-url",
         default=os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434"),
@@ -135,10 +143,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_health.add_argument(
         "--s1-url",
-        default=os.environ.get("HARNESS_S1_URL", "http://127.0.0.1:8797"),
-        help="Local Laya System 1 URL (default: http://127.0.0.1:8797)",
+        default=None,
+        help="Optional System 1 URL override (Laya defaults to HARNESS_S1_URL or http://127.0.0.1:8797)",
     )
-    p_health.add_argument("--backend", default="laya", help="System 1 backend (default: laya)")
+    p_health.add_argument(
+        "--backend",
+        default="laya",
+        help="System 1 backend (laya|gemini_decision_2|heuristic; default: laya)",
+    )
     p_health.add_argument(
         "--strict",
         action="store_true",
@@ -148,23 +160,23 @@ def build_parser() -> argparse.ArgumentParser:
     # 2. audit-bigacr
     p_audit = sub.add_parser(
         "audit-bigacr",
-        help="Run the BigACR Hybrid Mode forensic audit engine over an audit workspace",
+        help="Run the ProofLedger / BigACR Hybrid Mode forensic construction GMP audit engine",
     )
     p_audit.add_argument("--workspace", required=True, type=Path, help="Audit workspace directory")
     p_audit.add_argument("--out", required=True, type=Path, help="Output path for findings JSON")
     p_audit.add_argument(
         "--laya-url",
-        default=os.environ.get("HARNESS_S1_URL", "http://127.0.0.1:8797"),
-        help="Local Laya URL (default: http://127.0.0.1:8797)",
+        default=None,
+        help="Optional local Laya URL override (only used when --backend laya)",
     )
     p_audit.add_argument("--laya-model", default=os.environ.get("LAYA_MODEL", "english"))
-    p_audit.add_argument("--backend", default="laya", help="System 1 backend (laya|heuristic)")
+    p_audit.add_argument("--backend", default="laya", help="System 1 backend (laya|gemini_decision_2|heuristic)")
     p_audit.add_argument("--batch-size", type=int, default=8, help="System 1 batch size (default: 8)")
 
     # 3. classify
     p_cls = sub.add_parser(
         "classify",
-        help="Bulk local CUDA Laya classification or Noul scoring on a SQLite table column",
+        help="Bulk System 1 classification or Noul scoring on a SQLite table column",
     )
     p_cls.add_argument("--db", required=True, help="Path to SQLite database")
     p_cls.add_argument("--table", required=True, help="SQLite table name")
@@ -175,13 +187,13 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         help="Comma-separated text column(s) to score",
     )
-    p_cls.add_argument("--out-col", required=True, help="Destination column name to create/update")
+    p_cls.add_argument("--out-col", default=None, help="Destination column name to create/update (required unless --read-only)")
     p_cls.add_argument("--id-col", default="rowid", help="Primary key column (default: rowid)")
     p_cls.add_argument("--question", default=None, help="Classification question (choice mode)")
     p_cls.add_argument(
         "--choices",
         default=None,
-        help="Comma-separated labels OR JSON object of label->description (choice mode)",
+        help="Comma-separated labels, JSON array, OR JSON object of label->description (choice mode)",
     )
     p_cls.add_argument(
         "--statement",
@@ -192,26 +204,27 @@ def build_parser() -> argparse.ArgumentParser:
     p_cls.add_argument("--where", default=None, help="Optional SQL WHERE clause")
     p_cls.add_argument("--limit", type=int, default=None, help="Optional max rows to score")
     p_cls.add_argument("--batch-size", type=int, default=32, help="System 1 batch size (default: 32)")
+    p_cls.add_argument("--read-only", action="store_true", help="Score read-only without mutating the SQLite DB")
     p_cls.add_argument(
         "--s1-url",
-        default=os.environ.get("HARNESS_S1_URL", "http://127.0.0.1:8797"),
-        help="Local System 1 URL (default: http://127.0.0.1:8797)",
+        default=None,
+        help="Optional System 1 URL override (Laya defaults to HARNESS_S1_URL or http://127.0.0.1:8797)",
     )
-    p_cls.add_argument("--backend", default="laya", help="System 1 backend (default: laya)")
+    p_cls.add_argument("--backend", default="laya", help="System 1 backend (laya|gemini_decision_2|heuristic)")
 
     # 4. contract-search
     p_cs = sub.add_parser(
         "contract-search",
-        help="FTS5 (+ optional CUDA Laya reranked) search over contract_pages.json",
+        help="FTS5 (+ optional System 1 reranked) search over contract_pages.json",
     )
     p_cs.add_argument("--pages", required=True, type=Path, help="Path to contract_pages.json")
     p_cs.add_argument("--query", "-q", required=True, help="Search query")
     p_cs.add_argument("--limit", type=int, default=6, help="Max results (default: 6)")
-    p_cs.add_argument("--s1-rerank", action="store_true", help="Rerank hits with local System 1")
+    p_cs.add_argument("--s1-rerank", action="store_true", help="Rerank hits with System 1")
     p_cs.add_argument(
         "--s1-url",
-        default=os.environ.get("HARNESS_S1_URL", "http://127.0.0.1:8797"),
-        help="Local System 1 URL",
+        default=None,
+        help="Optional System 1 URL override",
     )
     p_cs.add_argument("--backend", default="laya", help="System 1 backend when --s1-rerank is set")
 
@@ -237,24 +250,55 @@ def build_parser() -> argparse.ArgumentParser:
         default=os.environ.get("HARNESS_LLM_BASE_URL", "http://127.0.0.1:11434/v1"),
         help="OpenAI-compatible LLM base URL",
     )
-    p_run.add_argument("--api-key", default=None, help="Optional LLM API key")
+    p_run.add_argument(
+        "--api-key",
+        default=None,
+        help="DEPRECATED (leaks in argv): prefer HARNESS_LLM_API_KEY / OPENAI_API_KEY env var or --env-file",
+    )
+    p_run.add_argument(
+        "--env-file",
+        type=Path,
+        default=None,
+        help="Optional .env file providing API keys without command-line exposure",
+    )
     p_run.add_argument("--workspace", required=True, type=Path, help="Workspace directory")
     p_run.add_argument("--workspace-rw", action="store_true", help="Allow writes inside workspace")
     p_run.add_argument("--task", required=True, help="Task instruction prompt")
     p_run.add_argument("--task-id", default="cli_task", help="Task identifier for receipts.db")
-    p_run.add_argument("--state-dir", type=Path, default=None, help="State dir for memory.sqlite and receipts.db")
+    p_run.add_argument(
+        "--state-dir",
+        type=Path,
+        default=None,
+        help="External state dir for memory.sqlite and receipts.db (default: XDG external proofledger state dir)",
+    )
     p_run.add_argument("--contract-pages", type=Path, default=None, help="Optional contract_pages.json path")
     p_run.add_argument("--max-turns", type=int, default=16, help="Maximum agent turns (default: 16)")
     p_run.add_argument("--max-tokens", type=int, default=1024, help="Max completion tokens per turn")
     p_run.add_argument("--temperature", type=float, default=0.0, help="Sampling temperature")
     p_run.add_argument(
         "--s1-url",
-        default=os.environ.get("HARNESS_S1_URL", "http://127.0.0.1:8797"),
-        help="Local System 1 URL",
+        default=None,
+        help="Optional System 1 URL override (Laya defaults to HARNESS_S1_URL or http://127.0.0.1:8797)",
     )
-    p_run.add_argument("--s1-backend", default="laya", help="System 1 backend (default: laya)")
+    p_run.add_argument("--s1-backend", default="laya", help="System 1 backend (laya|gemini_decision_2|heuristic)")
     p_run.add_argument("--two-tool", action="store_true", help="Expose legacy 2-tool (bash+expand) schema")
-    p_run.add_argument("--no-bwrap", action="store_true", help="Disable bubblewrap sandbox")
+    p_run.add_argument("--no-bwrap", action="store_true", help="Disable bubblewrap sandbox (requires --i-understand-unsandboxed)")
+    p_run.add_argument(
+        "--i-understand-unsandboxed",
+        action="store_true",
+        help="Explicit acknowledgement required alongside --no-bwrap to execute bash without OS sandboxing",
+    )
+    p_run.add_argument(
+        "--allow-host-network",
+        action="store_true",
+        help="Allow sandboxed commands to access host network (disables --unshare-net; default: off)",
+    )
+    p_run.add_argument(
+        "--s1-unix-socket",
+        type=Path,
+        default=None,
+        help="Optional Unix domain socket path bind-mounted for local System 1 without opening host network",
+    )
 
     # 7. ingest
     p_ing = sub.add_parser(
@@ -326,6 +370,53 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="Optional .env file providing GEMINI_API_KEY or backend configuration",
     )
+    p_rb.add_argument(
+        "--strict",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Exit non-zero when any audit rule fails with an error (default: --strict; pass --no-strict to allow)",
+    )
+    p_rb.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Validate SQL, citations, and candidate counts with 0 System-1 API calls",
+    )
+    p_rb.add_argument(
+        "--max-cost-usd",
+        type=float,
+        default=None,
+        help="Optional global System-1 USD spend cap",
+    )
+    p_rb.add_argument(
+        "--max-rows",
+        type=int,
+        default=DEFAULT_MAX_ROWS,
+        help=f"Per-query SQLite row limit (default: {DEFAULT_MAX_ROWS})",
+    )
+    p_rb.add_argument(
+        "--s1-cache",
+        type=Path,
+        default=None,
+        help="Optional SQLite cache path for System-1 rulebook scoring results",
+    )
+
+    # 9. validate-rulebook
+    p_val = sub.add_parser(
+        "validate-rulebook",
+        help="Validate a declarative audit rulebook schema, SQL safety, and optional SQLite ledger columns",
+    )
+    p_val.add_argument(
+        "--rulebook",
+        required=True,
+        type=Path,
+        help="Path to declarative rulebook (.json/.yaml/.yml)",
+    )
+    p_val.add_argument(
+        "--ledger",
+        default=None,
+        type=Path,
+        help="Optional SQLite ledger DB to verify table and column existence",
+    )
 
     return parser
 
@@ -382,6 +473,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 batch_size=args.batch_size,
                 base_url=args.s1_url,
                 backend=args.backend,
+                read_only=bool(args.read_only),
             )
             print(json.dumps(summary, indent=2, ensure_ascii=False))
             return 0
@@ -401,6 +493,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 batch_size=args.batch_size,
                 base_url=args.s1_url,
                 backend=args.backend,
+                read_only=bool(args.read_only),
             )
             print(json.dumps(summary, indent=2, ensure_ascii=False))
             return 0
@@ -459,11 +552,57 @@ def main(argv: Sequence[str] | None = None) -> int:
             mem.close()
 
     if args.cmd == "run":
+        if args.no_bwrap and not args.i_understand_unsandboxed:
+            print(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "error": (
+                            "Refusing to run unsandboxed: --no-bwrap requires "
+                            "--i-understand-unsandboxed."
+                        ),
+                    },
+                    indent=2,
+                ),
+                file=sys.stderr,
+            )
+            return 2
+
+        if args.env_file:
+            load_env_file_if_unset(args.env_file)
+
+        if args.api_key:
+            print(
+                "WARNING: Passing --api-key on the command line leaks credentials via process argv "
+                "(ps/proc). Prefer HARNESS_LLM_API_KEY / OPENAI_API_KEY env vars or --env-file.",
+                file=sys.stderr,
+            )
+        resolved_api_key = (
+            args.api_key
+            or os.environ.get("HARNESS_LLM_API_KEY")
+            or os.environ.get("OPENAI_API_KEY")
+        )
+
         ws = args.workspace.resolve()
         contract_pages = args.contract_pages
         if contract_pages is None and (ws / "contract_pages.json").exists():
             contract_pages = ws / "contract_pages.json"
-        state_dir = args.state_dir or (ws / ".local_harness_state")
+        state_dir: Path | None = (
+            args.state_dir.expanduser().resolve() if args.state_dir is not None else None
+        )
+        if state_dir is not None and state_dir.is_relative_to(ws):
+            print(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "error": f"--state-dir ({state_dir}) must be outside workspace ({ws}).",
+                    },
+                    indent=2,
+                ),
+                file=sys.stderr,
+            )
+            return 2
+
         cfg = HarnessConfig(
             arm=args.arm,
             workspace_dir=ws,
@@ -472,6 +611,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             contract_pages_json=contract_pages,
             max_turns=args.max_turns,
             use_bwrap=not args.no_bwrap,
+            allow_unsandboxed_fallback=bool(args.no_bwrap and args.i_understand_unsandboxed),
+            allow_host_network=bool(args.allow_host_network),
+            s1_unix_socket=args.s1_unix_socket,
             s1_url=args.s1_url,
             s1_backend=args.s1_backend,
             pure_single_tool=not args.two_tool,
@@ -479,7 +621,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         llm = OpenAICompatibleClient(
             model=args.model,
             base_url=args.base_url,
-            api_key=args.api_key,
+            api_key=resolved_api_key,
             temperature=args.temperature,
             max_tokens=args.max_tokens,
         )
@@ -546,15 +688,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             docs_path=args.docs,
             s1_backend=args.backend,
             env_file=args.env_file,
+            max_rows=args.max_rows,
+            max_cost_usd=args.max_cost_usd,
+            dry_run=bool(args.dry_run),
+            s1_cache_db=args.s1_cache,
         )
         outputs = render_proof_packet(report, args.out_dir)
         summary = {
-            "ok": True,
+            "ok": report.failed_rules_count == 0,
             "audit_id": report.audit_id,
             "rulebook_id": report.rulebook_id,
             "domain": report.domain,
             "title": report.title,
             "s1_backend": report.s1_backend,
+            "dry_run": bool(args.dry_run),
             "runtime_ms": round(report.runtime_ms, 2),
             "records_scanned": report.records_scanned,
             "total_high_confidence_exposure_usd": round(report.total_high_confidence_exposure_usd, 2),
@@ -563,19 +710,36 @@ def main(argv: Sequence[str] | None = None) -> int:
             "high_confidence_count": report.high_confidence_count,
             "needs_review_count": report.needs_review_count,
             "clean_count": report.clean_count,
+            "verified_citations_count": report.verified_citations_count,
             "unverified_citations_count": report.unverified_citations_count,
+            "failed_rules_count": report.failed_rules_count,
             "s1_calls": report.s1_calls,
             "s1_items_scored": report.s1_items_scored,
             "s1_input_tokens": report.s1_input_tokens,
             "s1_estimated_cost_usd": round(report.s1_estimated_cost_usd, 6),
             "receipt_sha256": report.receipt_sha256,
+            "rule_summaries": [r.to_dict() for r in report.rule_summaries],
             "outputs": outputs,
             "proof_packet_html": outputs["html"],
             "audit_export_csv": outputs["csv"],
             "audit_report_json": outputs["json"],
         }
         print(json.dumps(summary, indent=2, ensure_ascii=False))
+        if args.strict and report.failed_rules_count > 0:
+            return 1
         return 0
+
+    if args.cmd == "validate-rulebook":
+        errors = validate_rulebook(args.rulebook, ledger_db=args.ledger)
+        payload = {
+            "ok": len(errors) == 0,
+            "rulebook": str(args.rulebook),
+            "ledger": str(args.ledger) if args.ledger else None,
+            "error_count": len(errors),
+            "errors": errors,
+        }
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        return 0 if not errors else 1
 
     return 1
 

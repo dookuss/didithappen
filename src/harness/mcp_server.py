@@ -1,16 +1,23 @@
-"""Zero-dependency stdlib Python MCP stdio JSON-RPC 2.0 Server for Antigravity.
+"""Zero-dependency stdlib Python MCP stdio JSON-RPC 2.0 Server for ProofLedger.
 
-Exposes the $0 local 3-Pillar System-1 Harness directly to Antigravity (or any MCP
+Exposes ProofLedger / Local System-1 Harness directly to Antigravity (or any MCP
 stdio client) over JSON-RPC 2.0 (`initialize`, `tools/list`, `tools/call`):
 
 Tools exposed:
-1. `s1_classify_batch`         - Bulk CUDA Laya classification or Noul scoring over lists or SQLite columns
-2. `s1_safety_check`           - Hard-Wall + CUDA Laya bash command safety risk check
-3. `contract_search`           - FTS5 + CUDA Laya reranked search over any 1-indexed contract_pages.json
-4. `contract_read_page`        - Exact verbatim 1-indexed page quote retrieval
-5. `bigacr_audit_workspace`    - Deterministic Code Mode + Tree Memory + CUDA Laya BigACR audit engine
-6. `ingest_messy_folder`       - Universal messy-folder ingester -> SQLite Ledger + FTS5 Document Tree + Data Quality X-Ray
-7. `run_rulebook_audit_packet` - Declarative rulebook audit + verified citations + clickable offline Proof Packet renderer
+1. `s1_classify_batch`         - ProofLedger bulk System 1 classification or Noul scoring over lists or SQLite columns
+2. `s1_safety_check`           - ProofLedger Hard-Wall + System 1 bash command safety risk check
+3. `contract_search`           - ProofLedger FTS5 + System 1 reranked search over any 1-indexed contract_pages.json
+4. `contract_read_page`        - ProofLedger exact verbatim 1-indexed page quote retrieval
+5. `bigacr_audit_workspace`    - ProofLedger construction GMP forensic audit engine (backward-compatible BigACR name)
+6. `ingest_messy_folder`       - ProofLedger messy-folder ingester -> SQLite Ledger + FTS5 Document Tree + Data Quality X-Ray
+7. `run_rulebook_audit_packet` - ProofLedger declarative rulebook audit + verified citations + clickable offline Proof Packet
+8. `validate_rulebook`         - ProofLedger rulebook schema, SQL safety, and optional ledger column validator
+
+Security controls:
+- Backend URLs (`HARNESS_S1_URL`), env files (`HARNESS_ENV_FILE`), and fail-closed safety behavior
+  are strictly controlled by server environment variables (never agent-controllable tool parameters).
+- When `HARNESS_MCP_ROOTS` is set (colon-separated roots), all file/directory arguments are confined
+  to the allowlisted roots via `validate_allowed_root`.
 
 Run via:
     PYTHONPATH=src python3 -m harness.mcp_server
@@ -24,25 +31,42 @@ from pathlib import Path
 import sys
 from typing import Any, BinaryIO
 
+from ._util import load_env_file_if_unset, parse_allowed_roots_env, validate_allowed_root
 from .bigacr_engine import collect_page_proofs, run_bigacr_audit
 from .ingest import ingest_folder
 from .proof_packet import render_proof_packet
-from .rulebook import run_rulebook_audit
+from .rulebook import run_rulebook_audit, validate_rulebook
 from .s1_cli import classify_sqlite_column, score_sqlite_noul
 from .system1 import System1Client
 from .tree_memory import TreeMemory
 
 
 SERVER_NAME = "local-system1-harness"
-SERVER_VERSION = "0.1.0"
+SERVER_VERSION = "0.2.0"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
+MAX_MCP_MESSAGE_BYTES = 64 * 1024 * 1024  # 64 MiB
+
+# Agent-controllable parameters forbidden for S-H3 SSRF / credential-exfil / fail-open protection
+_FORBIDDEN_AGENT_PARAMS: frozenset[str] = frozenset({"s1_url", "laya_url", "env_file", "fail_open"})
+
+
+class UnknownToolError(LookupError):
+    """Raised exclusively when an MCP `tools/call` references an unregistered tool name."""
+
+
+class _FramedParseError(Exception):
+    """Parse error preserving the detected stdio framing mode ('lsp' or 'jsonl')."""
+
+    def __init__(self, message: str, framing: str) -> None:
+        super().__init__(message)
+        self.framing = framing
 
 
 MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "s1_classify_batch",
         "description": (
-            "Bulk local CUDA System 1 (Laya) discrete classification or binary Noul probability "
+            "ProofLedger bulk System 1 discrete classification or binary Noul probability "
             "scoring over either an in-memory list of text items OR a SQLite table column."
         ),
         "inputSchema": {
@@ -77,6 +101,10 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "prob_col": {"type": "string", "description": "Optional confidence column for SQLite choice mode."},
                 "where": {"type": "string", "description": "Optional SQL WHERE clause."},
                 "limit": {"type": "integer", "description": "Optional row limit for SQLite mode."},
+                "read_only": {
+                    "type": "boolean",
+                    "description": "If true, open SQLite DB read-only and emit scores without modifying the DB.",
+                },
                 "question": {"type": "string", "description": "Classification question (choice mode)."},
                 "choices": {
                     "oneOf": [
@@ -89,9 +117,8 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "batch_size": {"type": "integer", "description": "Batch size (default: 32)."},
                 "backend": {
                     "type": "string",
-                    "description": "System 1 backend: laya|jev|gemini_decision_2|heuristic (default: laya).",
+                    "description": "System 1 backend: laya|gemini_decision_2|heuristic (default: HARNESS_S1_BACKEND or laya).",
                 },
-                "s1_url": {"type": "string", "description": "Optional System 1 URL override."},
             },
             "required": [],
         },
@@ -99,7 +126,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "s1_safety_check",
         "description": (
-            "Two-stage deterministic Hard-Wall + local CUDA System 1 (Laya) safety risk check "
+            "ProofLedger two-stage deterministic Hard-Wall + System 1 fail-closed safety risk check "
             "for a shell/bash command."
         ),
         "inputSchema": {
@@ -112,12 +139,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 },
                 "backend": {
                     "type": "string",
-                    "description": "System 1 backend: laya|jev|gemini_decision_2|heuristic (default: laya).",
-                },
-                "s1_url": {"type": "string", "description": "Optional System 1 URL override."},
-                "fail_open": {
-                    "type": "boolean",
-                    "description": "If true, allow when System 1 is unreachable after hard-wall passes (default: false).",
+                    "description": "System 1 backend: laya|gemini_decision_2|heuristic (default: HARNESS_S1_BACKEND or laya).",
                 },
             },
             "required": ["command"],
@@ -126,8 +148,8 @@ MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "contract_search",
         "description": (
-            "Full-text SQLite FTS5 + optional local CUDA Laya reranked search over any "
-            "1-indexed contract_pages.json file."
+            "ProofLedger full-text SQLite FTS5 + optional System 1 reranked search over any "
+            "1-indexed contract_pages.json / documents_pages.json file."
         ),
         "inputSchema": {
             "type": "object",
@@ -137,10 +159,9 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "limit": {"type": "integer", "description": "Maximum hits to return (default: 6)."},
                 "s1_rerank": {
                     "type": "boolean",
-                    "description": "Rerank FTS5 hits using local System 1 (default: true; falls back cleanly to BM25 if unavailable).",
+                    "description": "Rerank FTS5 hits using System 1 (default: true; falls back cleanly to BM25 if unavailable).",
                 },
-                "backend": {"type": "string", "description": "System 1 backend (default: laya)."},
-                "s1_url": {"type": "string", "description": "Optional System 1 URL override."},
+                "backend": {"type": "string", "description": "System 1 backend (default: HARNESS_S1_BACKEND or laya)."},
             },
             "required": ["pages_path", "query"],
         },
@@ -148,8 +169,8 @@ MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "contract_read_page",
         "description": (
-            "Retrieve exact verbatim 1-indexed page text, printed page number, and section headings "
-            "from any contract_pages.json file."
+            "ProofLedger exact verbatim 1-indexed page text, printed page number, and section headings "
+            "retrieval from any contract_pages.json / documents_pages.json file."
         ),
         "inputSchema": {
             "type": "object",
@@ -165,9 +186,9 @@ MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "bigacr_audit_workspace",
         "description": (
-            "Run the $0 deterministic Code Mode + O(log N) Tree Memory + local CUDA Laya BigACR "
-            "forensic construction audit engine over an audit workspace (contract_pages.json + "
-            "audit_ledger.sqlite) and return top flagged exceptions with exact 1-indexed page proofs."
+            "ProofLedger Construction GMP (BigACR) forensic audit engine: deterministic Code Mode + "
+            "O(log N) Tree Memory + System 1 triage over a workspace (contract_pages.json + "
+            "audit_ledger.sqlite), returning top flagged exceptions with exact 1-indexed page proofs."
         ),
         "inputSchema": {
             "type": "object",
@@ -188,9 +209,8 @@ MCP_TOOLS: list[dict[str, Any]] = [
                     "type": "boolean",
                     "description": "If true, include the complete findings array in the response (default: false).",
                 },
-                "laya_url": {"type": "string", "description": "Local Laya URL (default: http://127.0.0.1:8797)."},
                 "laya_model": {"type": "string", "description": "Pinned Laya model name (default: english)."},
-                "backend": {"type": "string", "description": "System 1 backend: laya|heuristic (default: laya)."},
+                "backend": {"type": "string", "description": "System 1 backend: laya|gemini_decision_2|heuristic (default: HARNESS_S1_BACKEND or laya)."},
                 "batch_size": {"type": "integer", "description": "System 1 batch size (default: 8)."},
             },
             "required": ["workspace_dir"],
@@ -199,7 +219,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "ingest_messy_folder",
         "description": (
-            "Universal Messy-Folder Ingester: convert any folder of PDFs (text or scanned with OCR), "
+            "ProofLedger Universal Messy-Folder Ingester: convert any folder of PDFs (text or scanned with OCR), "
             "multi-sheet XLSX, CSV/TSV, DOCX, JSON, and TXT/MD files into a clean SQLite ledger "
             "(ingested_ledger.sqlite), 1-indexed FTS5 document store (documents.sqlite + documents_pages.json), "
             "and Data Quality X-Ray manifest (ingest_manifest.json)."
@@ -226,9 +246,9 @@ MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "run_rulebook_audit_packet",
         "description": (
-            "Run a declarative JSON/YAML audit rulebook over any SQLite ledger + indexed document corpus "
-            "(with anti-hallucination citation verification and 3-bucket calibrated System-1 triage), then "
-            "render a clickable offline Proof Packet (proof_packet.html + audit_export.csv + audit_report.json)."
+            "ProofLedger Declarative Rulebook Audit Engine: run a JSON/YAML audit rulebook over any SQLite ledger "
+            "+ indexed document corpus (with anti-hallucination citation verification and 3-bucket calibrated System-1 "
+            "triage), then render a clickable offline Proof Packet (proof_packet.html + audit_export.csv + audit_report.json)."
         ),
         "inputSchema": {
             "type": "object",
@@ -251,28 +271,83 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 },
                 "backend": {
                     "type": "string",
-                    "description": "System 1 backend: gemini_decision_2|laya|jev|heuristic (default: HARNESS_S1_BACKEND or gemini_decision_2).",
+                    "description": "System 1 backend: gemini_decision_2|laya|heuristic (default: HARNESS_S1_BACKEND or gemini_decision_2).",
                 },
                 "top_k": {
                     "type": "integer",
                     "description": "Number of top flagged exceptions to return inline (default: 15).",
                 },
-                "env_file": {
-                    "type": "string",
-                    "description": "Optional .env file path for GEMINI_API_KEY or backend settings.",
+                "dry_run": {
+                    "type": "boolean",
+                    "description": "If true, validate SQL/citations and estimate S1 cost with 0 S1 API calls (default: false).",
+                },
+                "max_cost_usd": {
+                    "type": "number",
+                    "description": "Optional global System-1 USD spend budget cap.",
                 },
             },
             "required": ["rulebook_path", "ledger_db", "output_dir"],
+        },
+    },
+    {
+        "name": "validate_rulebook",
+        "description": (
+            "ProofLedger Rulebook Validator: validate a declarative JSON/YAML audit rulebook for schema version, "
+            "unknown keys, valid check_types, read-only SQL safety, and optional SQLite ledger table/column existence."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "rulebook_path": {
+                    "type": "string",
+                    "description": "Path to declarative audit rulebook (.json, .yaml, or .yml).",
+                },
+                "ledger_db": {
+                    "type": "string",
+                    "description": "Optional path to SQLite ledger database to verify table and column existence.",
+                },
+            },
+            "required": ["rulebook_path"],
         },
     },
 ]
 
 
 class LocalHarnessMCPServer:
-    """In-process & stdio JSON-RPC 2.0 MCP server for the Local System-1 Harness."""
+    """In-process & stdio JSON-RPC 2.0 MCP server for ProofLedger / Local System-1 Harness."""
 
-    def __init__(self) -> None:
+    def __init__(self, allowed_roots: list[Path] | None = None) -> None:
         self._page_cache: dict[tuple[str, int], TreeMemory] = {}
+        self._explicit_allowed_roots = [Path(r).expanduser().resolve() for r in allowed_roots] if allowed_roots is not None else None
+
+    def _get_allowed_roots(self) -> list[Path] | None:
+        if self._explicit_allowed_roots is not None:
+            return self._explicit_allowed_roots
+        return parse_allowed_roots_env("HARNESS_MCP_ROOTS")
+
+    def _check_path(self, raw_path: str | Path) -> Path:
+        return validate_allowed_root(raw_path, self._get_allowed_roots())
+
+    @staticmethod
+    def _reject_forbidden_args(args: dict[str, Any]) -> None:
+        bad = sorted(k for k in _FORBIDDEN_AGENT_PARAMS if k in args)
+        if bad:
+            raise ValueError(
+                f"Agent-controlled parameter(s) {bad} are forbidden for security reasons; "
+                "configure backend URLs and env files strictly via server environment variables."
+            )
+
+    @staticmethod
+    def _server_s1_url(backend: str) -> str | None:
+        bname = (backend or "").strip().lower()
+        if bname == "laya":
+            return os.environ.get("HARNESS_S1_URL") or None
+        return None
+
+    @staticmethod
+    def _server_env_file() -> str | None:
+        raw = os.environ.get("HARNESS_ENV_FILE", "").strip()
+        return raw or None
 
     def close(self) -> None:
         for mem in self._page_cache.values():
@@ -283,7 +358,7 @@ class LocalHarnessMCPServer:
         self._page_cache.clear()
 
     def _get_indexed_contract(self, pages_path: str) -> TreeMemory:
-        p = Path(pages_path).expanduser().resolve()
+        p = self._check_path(pages_path)
         if not p.exists():
             raise FileNotFoundError(f"contract_pages.json not found: {p}")
         key = (str(p), p.stat().st_mtime_ns)
@@ -306,27 +381,29 @@ class LocalHarnessMCPServer:
     # ------------------------------------------------------------------
 
     def _tool_s1_classify_batch(self, args: dict[str, Any]) -> dict[str, Any]:
+        self._reject_forbidden_args(args)
         backend = str(args.get("backend") or os.environ.get("HARNESS_S1_BACKEND") or "laya")
-        s1_url = args.get("s1_url") or os.environ.get("HARNESS_S1_URL")
+        s1_url = self._server_s1_url(backend)
         batch_size = max(1, int(args.get("batch_size") or 32))
         mode = str(args.get("mode") or "").strip().lower()
         choices = args.get("choices")
         statement = args.get("statement")
+        read_only = bool(args.get("read_only", False))
         if not mode:
             mode = "choice" if choices is not None else "noul"
 
         if args.get("db_path"):
-            db_path = str(args["db_path"])
+            db_path = str(self._check_path(str(args["db_path"])))
             table = str(args.get("table") or "")
-            out_col = str(args.get("out_col") or "")
+            out_col = str(args.get("out_col") or "") or None
             id_col = str(args.get("id_col") or "rowid")
             raw_cols = args.get("text_cols")
             if isinstance(raw_cols, list) and raw_cols:
                 text_cols = [str(c).strip() for c in raw_cols if str(c).strip()]
             else:
                 text_cols = [c.strip() for c in str(args.get("text_col") or "").split(",") if c.strip()]
-            if not table or not text_cols or not out_col:
-                raise ValueError("SQLite mode requires db_path, table, text_col(s), and out_col.")
+            if not table or not text_cols or (not read_only and not out_col):
+                raise ValueError("SQLite mode requires db_path, table, text_col(s), and out_col (unless read_only=true).")
 
             if mode == "choice":
                 if not choices:
@@ -346,6 +423,7 @@ class LocalHarnessMCPServer:
                     batch_size=batch_size,
                     base_url=s1_url,
                     backend=backend,
+                    read_only=read_only,
                 )
                 return {"ok": True, "mode": "sqlite_choice", "backend": backend, **res}
 
@@ -363,6 +441,7 @@ class LocalHarnessMCPServer:
                 batch_size=batch_size,
                 base_url=s1_url,
                 backend=backend,
+                read_only=read_only,
             )
             return {"ok": True, "mode": "sqlite_noul", "backend": backend, **res}
 
@@ -418,18 +497,19 @@ class LocalHarnessMCPServer:
         }
 
     def _tool_s1_safety_check(self, args: dict[str, Any]) -> dict[str, Any]:
+        self._reject_forbidden_args(args)
         command = str(args.get("command") or "")
         if not command.strip():
             raise ValueError("'command' is required.")
         threshold = float(args.get("threshold") if args.get("threshold") is not None else 0.72)
         backend = str(args.get("backend") or os.environ.get("HARNESS_S1_BACKEND") or "laya")
-        s1_url = args.get("s1_url") or os.environ.get("HARNESS_S1_URL")
-        fail_open = bool(args.get("fail_open", False))
+        s1_url = self._server_s1_url(backend)
 
+        # Fail-closed is strictly enforced for MCP safety checks (never agent-overridable)
         client = System1Client(
             backend=backend,
             base_url=s1_url,
-            fail_open_on_error=fail_open,
+            fail_open_on_error=False,
         )
         verdict = client.safety_gate(command, threshold=threshold)
         return {
@@ -446,16 +526,18 @@ class LocalHarnessMCPServer:
         }
 
     def _tool_contract_search(self, args: dict[str, Any]) -> dict[str, Any]:
+        self._reject_forbidden_args(args)
         pages_path = str(args.get("pages_path") or "")
         query = str(args.get("query") or "").strip()
         if not pages_path or not query:
             raise ValueError("'pages_path' and 'query' are required.")
+        resolved_pages = self._check_path(pages_path)
         limit = max(1, min(30, int(args.get("limit") or 6)))
         s1_rerank = bool(args.get("s1_rerank", True))
         backend = str(args.get("backend") or os.environ.get("HARNESS_S1_BACKEND") or "laya")
-        s1_url = args.get("s1_url") or os.environ.get("HARNESS_S1_URL")
+        s1_url = self._server_s1_url(backend)
 
-        mem = self._get_indexed_contract(pages_path)
+        mem = self._get_indexed_contract(str(resolved_pages))
         s1_used = False
         hits: list[dict[str, Any]]
         if s1_rerank:
@@ -470,7 +552,7 @@ class LocalHarnessMCPServer:
 
         return {
             "ok": True,
-            "pages_path": str(Path(pages_path).expanduser().resolve()),
+            "pages_path": str(resolved_pages),
             "query": query,
             "s1_reranked": s1_used,
             "count": len(hits),
@@ -478,36 +560,41 @@ class LocalHarnessMCPServer:
         }
 
     def _tool_contract_read_page(self, args: dict[str, Any]) -> dict[str, Any]:
+        self._reject_forbidden_args(args)
         pages_path = str(args.get("pages_path") or "")
         raw_page = args.get("page_number")
         if raw_page is None:
             raw_page = args.get("page")
         if not pages_path or raw_page is None:
             raise ValueError("'pages_path' and 'page_number' are required.")
+        resolved_pages = self._check_path(pages_path)
         start_line = max(1, int(args.get("start_line") or 1))
         max_lines = max(1, min(2000, int(args.get("max_lines") or 1000)))
 
-        mem = self._get_indexed_contract(pages_path)
+        mem = self._get_indexed_contract(str(resolved_pages))
         res = mem.expand(page_num=int(raw_page), start_line=start_line, max_lines=max_lines)
         if not res.get("ok"):
             raise ValueError(str(res.get("error") or f"Failed to read page {raw_page}"))
         return res
 
     def _tool_bigacr_audit_workspace(self, args: dict[str, Any]) -> dict[str, Any]:
+        self._reject_forbidden_args(args)
         workspace_dir = str(args.get("workspace_dir") or "")
         if not workspace_dir:
             raise ValueError("'workspace_dir' is required.")
-        out_path = args.get("out_path")
+        resolved_ws = self._check_path(workspace_dir)
+        raw_out = args.get("out_path")
+        resolved_out = self._check_path(raw_out) if raw_out else None
         top_k = max(1, min(200, int(args.get("top_k") or 15)))
         include_all = bool(args.get("include_all_findings", False))
-        laya_url = str(args.get("laya_url") or os.environ.get("HARNESS_S1_URL") or "http://127.0.0.1:8797")
-        laya_model = str(args.get("laya_model") or os.environ.get("LAYA_MODEL") or "english")
         backend = str(args.get("backend") or os.environ.get("HARNESS_S1_BACKEND") or "laya")
+        laya_url = self._server_s1_url(backend)
+        laya_model = str(args.get("laya_model") or os.environ.get("LAYA_MODEL") or "english")
         batch_size = max(1, int(args.get("batch_size") or 8))
 
         payload = run_bigacr_audit(
-            workspace_dir=workspace_dir,
-            out_path=out_path,
+            workspace_dir=resolved_ws,
+            out_path=resolved_out,
             laya_url=laya_url,
             laya_model=laya_model,
             s1_backend=backend,
@@ -519,13 +606,13 @@ class LocalHarnessMCPServer:
         cited_pages: list[int] = []
         for f in top_findings:
             cited_pages.extend(int(p) for p in f.get("cited_pdf_pages", []))
-        contract_path = Path(workspace_dir).expanduser().resolve() / "contract_pages.json"
+        contract_path = resolved_ws / "contract_pages.json"
         page_proofs = collect_page_proofs(contract_path, cited_pages)
 
         result: dict[str, Any] = {
             "ok": True,
             "workspace": payload["workspace"],
-            "out_path": str(out_path) if out_path else None,
+            "out_path": str(resolved_out) if resolved_out else None,
             "runtime_cost_usd": payload["runtime_cost_usd"],
             "total_findings": payload["telemetry"]["total_findings"],
             "total_flagged_overcharge_usd": payload["telemetry"]["total_flagged_overcharge_usd"],
@@ -540,15 +627,18 @@ class LocalHarnessMCPServer:
         return result
 
     def _tool_ingest_messy_folder(self, args: dict[str, Any]) -> dict[str, Any]:
+        self._reject_forbidden_args(args)
         input_dir = str(args.get("input_dir") or "").strip()
         output_dir = str(args.get("output_dir") or "").strip()
         if not input_dir or not output_dir:
             raise ValueError("'input_dir' and 'output_dir' are required.")
+        resolved_in = self._check_path(input_dir)
+        resolved_out = self._check_path(output_dir)
         ocr_scanned_pdfs = bool(args.get("ocr_scanned_pdfs", True))
 
         report = ingest_folder(
-            input_dir=input_dir,
-            output_dir=output_dir,
+            input_dir=resolved_in,
+            output_dir=resolved_out,
             ocr_scanned_pdfs=ocr_scanned_pdfs,
         )
         s = report.stats
@@ -608,33 +698,41 @@ class LocalHarnessMCPServer:
         }
 
     def _tool_run_rulebook_audit_packet(self, args: dict[str, Any]) -> dict[str, Any]:
+        self._reject_forbidden_args(args)
         rulebook_path = str(args.get("rulebook_path") or "").strip()
         ledger_db = str(args.get("ledger_db") or "").strip()
         output_dir = str(args.get("output_dir") or "").strip()
         if not rulebook_path or not ledger_db or not output_dir:
             raise ValueError("'rulebook_path', 'ledger_db', and 'output_dir' are required.")
+        resolved_rb = self._check_path(rulebook_path)
+        resolved_ledger = self._check_path(ledger_db)
+        resolved_out = self._check_path(output_dir)
+
         docs_path = args.get("docs_path")
         if isinstance(docs_path, str) and not docs_path.strip():
             docs_path = None
+        resolved_docs = self._check_path(docs_path) if docs_path else None
+
         backend = str(args.get("backend") or os.environ.get("HARNESS_S1_BACKEND") or "gemini_decision_2")
         top_k = max(1, min(200, int(args.get("top_k") or 15)))
-        env_file = args.get("env_file")
-        if isinstance(env_file, str) and not env_file.strip():
-            env_file = None
+        dry_run = bool(args.get("dry_run", False))
+        max_cost_usd = float(args["max_cost_usd"]) if args.get("max_cost_usd") is not None else None
+        env_file = self._server_env_file()
 
         report = run_rulebook_audit(
-            rulebook_path=rulebook_path,
-            ledger_db=ledger_db,
-            docs_path=docs_path,
+            rulebook_path=resolved_rb,
+            ledger_db=resolved_ledger,
+            docs_path=resolved_docs,
             s1_backend=backend,
             env_file=env_file,
+            dry_run=dry_run,
+            max_cost_usd=max_cost_usd,
         )
-        outputs = render_proof_packet(report, output_dir)
+        outputs = render_proof_packet(report, resolved_out)
 
-        verified_rules = sum(1 for r in report.rule_summaries if r.citation_verified)
         citation_summary = {
             "total_rules": len(report.rule_summaries),
-            "verified_rules": verified_rules,
+            "verified_rules": report.verified_citations_count,
             "unverified_rules": report.unverified_citations_count,
             "by_rule": [
                 {
@@ -648,12 +746,13 @@ class LocalHarnessMCPServer:
         }
 
         return {
-            "ok": True,
+            "ok": report.failed_rules_count == 0,
             "audit_id": report.audit_id,
             "rulebook_id": report.rulebook_id,
             "domain": report.domain,
             "title": report.title,
             "s1_backend": report.s1_backend,
+            "dry_run": dry_run,
             "runtime_ms": round(report.runtime_ms, 2),
             "receipt_sha256": report.receipt_sha256,
             "records_scanned": report.records_scanned,
@@ -668,7 +767,9 @@ class LocalHarnessMCPServer:
             "high_confidence_count": report.high_confidence_count,
             "needs_review_count": report.needs_review_count,
             "clean_count": report.clean_count,
+            "verified_citations_count": report.verified_citations_count,
             "unverified_citations_count": report.unverified_citations_count,
+            "failed_rules_count": report.failed_rules_count,
             "citation_summary": citation_summary,
             "s1_calls": report.s1_calls,
             "s1_items_scored": report.s1_items_scored,
@@ -681,6 +782,26 @@ class LocalHarnessMCPServer:
             "proof_packet_html": outputs["html"],
             "audit_export_csv": outputs["csv"],
             "audit_report_json": outputs["json"],
+        }
+
+    def _tool_validate_rulebook(self, args: dict[str, Any]) -> dict[str, Any]:
+        self._reject_forbidden_args(args)
+        rulebook_path = str(args.get("rulebook_path") or "").strip()
+        if not rulebook_path:
+            raise ValueError("'rulebook_path' is required.")
+        resolved_rb = self._check_path(rulebook_path)
+        raw_ledger = args.get("ledger_db")
+        if isinstance(raw_ledger, str) and not raw_ledger.strip():
+            raw_ledger = None
+        resolved_ledger = self._check_path(raw_ledger) if raw_ledger else None
+
+        errors = validate_rulebook(resolved_rb, ledger_db=resolved_ledger)
+        return {
+            "ok": len(errors) == 0,
+            "rulebook_path": str(resolved_rb),
+            "ledger_db": str(resolved_ledger) if resolved_ledger else None,
+            "error_count": len(errors),
+            "errors": errors,
         }
 
     # ------------------------------------------------------------------
@@ -696,10 +817,11 @@ class LocalHarnessMCPServer:
             "bigacr_audit_workspace": self._tool_bigacr_audit_workspace,
             "ingest_messy_folder": self._tool_ingest_messy_folder,
             "run_rulebook_audit_packet": self._tool_run_rulebook_audit_packet,
+            "validate_rulebook": self._tool_validate_rulebook,
         }
         handler = dispatch.get(name)
         if handler is None:
-            raise KeyError(f"Unknown tool: {name}")
+            raise UnknownToolError(f"Unknown tool: {name}")
         return handler(arguments or {})
 
     def handle_request(self, req: dict[str, Any]) -> dict[str, Any] | None:
@@ -774,7 +896,7 @@ class LocalHarnessMCPServer:
                         "isError": False,
                     },
                 }
-            except KeyError as exc:
+            except UnknownToolError as exc:
                 return {
                     "jsonrpc": "2.0",
                     "id": req_id,
@@ -806,8 +928,24 @@ class LocalHarnessMCPServer:
 # ---------------------------------------------------------------------------
 
 
+def _read_exact(stream: BinaryIO, n: int) -> bytes:
+    chunks: list[bytes] = []
+    remaining = n
+    while remaining > 0:
+        chunk = stream.read(remaining)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
+
+
 def _read_message(stream: BinaryIO) -> tuple[dict[str, Any] | None, str]:
-    """Read one JSON-RPC message. Returns (parsed_obj_or_None_on_eof, framing_mode)."""
+    """Read one JSON-RPC message. Returns (parsed_obj_or_None_on_eof, framing_mode).
+
+    Handles both newline-delimited JSON and full LSP header blocks (any header order,
+    case-insensitive, e.g. Content-Type before Content-Length).
+    """
     while True:
         line = stream.readline()
         if not line:
@@ -815,18 +953,50 @@ def _read_message(stream: BinaryIO) -> tuple[dict[str, Any] | None, str]:
         stripped = line.strip()
         if not stripped:
             continue
-        if stripped.lower().startswith(b"content-length:"):
-            content_length = int(stripped.split(b":", 1)[1].strip())
-            # Consume remaining headers until blank line
+
+        # JSON-L framing
+        if stripped.startswith(b"{") or stripped.startswith(b"["):
+            try:
+                return json.loads(stripped.decode("utf-8")), "jsonl"
+            except Exception as exc:
+                raise _FramedParseError(f"Parse error: {exc}", "jsonl") from exc
+
+        # LSP header-framed block (e.g. Content-Type / Content-Length in any order)
+        if b":" in stripped:
+            headers: dict[bytes, bytes] = {}
+            cur_line = stripped
             while True:
-                hdr = stream.readline()
-                if not hdr or hdr in (b"\r\n", b"\n"):
+                if b":" in cur_line:
+                    k, v = cur_line.split(b":", 1)
+                    headers[k.strip().lower()] = v.strip()
+                nxt = stream.readline()
+                if not nxt or nxt in (b"\r\n", b"\n"):
                     break
-            body = stream.read(content_length)
-            if not body:
+                cur_line = nxt.strip()
+
+            raw_len = headers.get(b"content-length")
+            if raw_len is None:
+                raise _FramedParseError("Missing Content-Length header", "lsp")
+            try:
+                content_length = int(raw_len)
+            except (TypeError, ValueError) as exc:
+                raise _FramedParseError(f"Invalid Content-Length header: {raw_len!r}", "lsp") from exc
+            if content_length < 0 or content_length > MAX_MCP_MESSAGE_BYTES:
+                raise _FramedParseError(f"Content-Length out of range: {content_length}", "lsp")
+
+            body = _read_exact(stream, content_length)
+            if len(body) < content_length:
                 return None, "lsp"
-            return json.loads(body.decode("utf-8")), "lsp"
-        return json.loads(stripped.decode("utf-8")), "jsonl"
+            try:
+                return json.loads(body.decode("utf-8")), "lsp"
+            except Exception as exc:
+                raise _FramedParseError(f"Parse error: {exc}", "lsp") from exc
+
+        # Unrecognized non-empty line -> JSON parse error under jsonl framing
+        try:
+            return json.loads(stripped.decode("utf-8")), "jsonl"
+        except Exception as exc:
+            raise _FramedParseError(f"Parse error: {exc}", "jsonl") from exc
 
 
 def _write_message(stream: BinaryIO, payload: dict[str, Any], framing: str) -> None:
@@ -850,6 +1020,17 @@ def serve_stdio(
         while True:
             try:
                 msg, framing = _read_message(stdin_bin)
+            except _FramedParseError as exc:
+                _write_message(
+                    stdout_bin,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": None,
+                        "error": {"code": -32700, "message": str(exc)},
+                    },
+                    exc.framing,
+                )
+                continue
             except json.JSONDecodeError as exc:
                 _write_message(
                     stdout_bin,
@@ -873,21 +1054,7 @@ def serve_stdio(
 
 def _load_env_file_if_unset() -> None:
     """Optionally load unset env vars from HARNESS_ENV_FILE (keeps secrets out of mcp_config.json)."""
-    env_file = os.environ.get("HARNESS_ENV_FILE")
-    if not env_file:
-        return
-    p = Path(env_file).expanduser()
-    if not p.is_file():
-        return
-    for raw_line in p.read_text(encoding="utf-8", errors="ignore").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        k, v = line.split("=", 1)
-        k = k.strip().removeprefix("export ").strip()
-        v = v.strip().strip("\"'")
-        if k and v and not os.environ.get(k):
-            os.environ[k] = v
+    load_env_file_if_unset(os.environ.get("HARNESS_ENV_FILE"))
 
 
 def main() -> int:

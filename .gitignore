@@ -1,5 +1,8 @@
 __pycache__/
 *.pyc
+*.egg-info/
+build/
+dist/
 .pytest_cache/
 data/raw/
 data/multidomain_raw/
@@ -13,10 +16,12 @@ data/third_party_exercism_setB/
 data/third_party_exercism_setC/
 data/third_party_exercism_setD/
 data/third_party_exercism_setE/
-hf_export/*/model.safetensors
-hf_export/*/adapter/*.safetensors
-results/bigacr_runs/
-results/run_state/
+hf_export/
+results/
+!results/multidomain_4domain_proof.json
+!results/proof_packets/
+!results/proof_packets/nightmare_folder/
+!results/proof_packets/nightmare_folder/**
 *.sqlite
 *.db
 *.db-wal

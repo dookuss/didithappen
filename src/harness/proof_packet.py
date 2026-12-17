@@ -12,12 +12,17 @@ Generates 3 crisp, zero-bloat financial-audit deliverables from an `AuditReport`
 
 from __future__ import annotations
 
+import base64
 import csv
+import hashlib
 import html
+import io
 import json
+import math
 from pathlib import Path
 from typing import Any
 
+from ._util import atomic_write_text, escape_csv_formula
 from .rulebook import AuditReport
 
 
@@ -29,15 +34,33 @@ def _as_report_dict(audit_report: AuditReport | dict[str, Any]) -> dict[str, Any
     raise TypeError(f"Expected AuditReport or dict, got {type(audit_report).__name__}")
 
 
-def _fmt_usd(amount: float) -> str:
-    val = float(amount or 0.0)
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    """Coerce possibly-None / non-numeric / non-finite values to float without raising."""
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return default
+    return f if math.isfinite(f) else default
+
+
+def _safe_int(val: Any, default: int = 0) -> int:
+    try:
+        return int(_safe_float(val, float(default)))
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _fmt_usd(amount: Any) -> str:
+    val = _safe_float(amount)
     if val < 0:
         return f"-${abs(val):,.2f}"
     return f"${val:,.2f}"
 
 
-def _fmt_cost(cost: float) -> str:
-    val = float(cost or 0.0)
+def _fmt_cost(cost: Any) -> str:
+    val = _safe_float(cost)
     if val == 0.0:
         return "$0.00"
     if val < 0.01:
@@ -45,14 +68,16 @@ def _fmt_cost(cost: float) -> str:
     return f"${val:,.2f}"
 
 
-def _fmt_runtime(ms: float) -> str:
-    val = float(ms or 0.0)
+def _fmt_runtime(ms: Any) -> str:
+    val = _safe_float(ms)
     if val < 1000.0:
         return f"{val:.0f}ms"
     return f"{val / 1000.0:.2f}s"
 
 
 def _fmt_pages(pages: list[int] | None) -> str:
+    if pages is not None and not isinstance(pages, (list, tuple)):
+        pages = [pages]
     if not pages:
         return "—"
     if len(pages) == 1:
@@ -61,9 +86,77 @@ def _fmt_pages(pages: list[int] | None) -> str:
 
 
 def _safe_json_for_script(obj: Any) -> str:
-    """Serialize JSON safe for embedding inside <script type='application/json'>."""
-    raw = json.dumps(obj, ensure_ascii=False)
-    return raw.replace("</", "<\\/").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+    """Serialize JSON safe for embedding inside <script type='application/json'>.
+
+    Escapes `<`, `>`, `&` (and U+2028/U+2029) as JSON unicode escapes so neither
+    `</script>` nor `<!--<script>` (which flips the HTML tokenizer into the
+    "script data double escaped" state and swallows the rest of the page) can
+    appear in the raw markup. The result is still valid JSON that decodes to the
+    original strings.
+    """
+    raw = json.dumps(obj, ensure_ascii=False, default=str)
+    return (
+        raw.replace("&", "\\u0026")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
+def _failed_rules_count(report: dict[str, Any]) -> int:
+    """Number of errored rules: `failed_rules_count` if present, else rule_summaries with an error."""
+    rules = report.get("rule_summaries") or []
+    counted = sum(1 for r in rules if isinstance(r, dict) and r.get("error"))
+    explicit = report.get("failed_rules_count")
+    if explicit is not None:
+        return max(_safe_int(explicit), counted)
+    return counted
+
+
+def _threshold_labels(report: dict[str, Any]) -> tuple[str, str]:
+    """Build HIGH_CONFIDENCE / NEEDS_REVIEW pill labels from the thresholds actually used."""
+    highs: set[float] = set()
+    reviews: set[float] = set()
+
+    def _collect(src: Any) -> None:
+        if not isinstance(src, dict):
+            return
+        if src.get("high_threshold") is not None:
+            highs.add(round(_safe_float(src.get("high_threshold"), 0.85), 4))
+        if src.get("review_threshold") is not None:
+            reviews.add(round(_safe_float(src.get("review_threshold"), 0.35), 4))
+
+    _collect(report)
+    for r in report.get("rule_summaries") or []:
+        _collect(r)
+    for f in report.get("findings") or []:
+        if isinstance(f, dict):
+            _collect(f)
+            _collect(f.get("s1_receipt"))
+
+    if not highs and not reviews:
+        return "High Confidence", "Needs Review"
+    if len(highs) > 1 or len(reviews) > 1:
+        return "High Confidence (per-rule thresholds)", "Needs Review (per-rule thresholds)"
+    hi = next(iter(highs)) if highs else None
+    lo = next(iter(reviews)) if reviews else None
+    hc_label = f"High Confidence (>={hi:.2f})" if hi is not None else "High Confidence"
+    if lo is not None and hi is not None:
+        nr_label = f"Needs Review ({lo:.2f}\u2013{hi:.2f})"
+    elif lo is not None:
+        nr_label = f"Needs Review (>={lo:.2f})"
+    else:
+        nr_label = f"Needs Review (<{hi:.2f})"
+    return hc_label, nr_label
+
+
+def _report_storage_key(report: dict[str, Any]) -> str:
+    receipt = str(report.get("receipt_sha256") or "").strip()
+    if receipt:
+        return receipt
+    canon = json.dumps(report, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(canon.encode("utf-8")).hexdigest()
 
 
 # ---------------------------------------------------------------------------
@@ -97,44 +190,57 @@ CSV_COLUMNS = [
 ]
 
 
-def _write_csv(report: dict[str, Any], csv_path: Path) -> None:
+_CSV_NUMERIC_COLUMNS = {"exposure_usd", "confidence", "s1_probability", "citation_verified"}
+
+
+def _build_csv_text(report: dict[str, Any]) -> str:
     findings = report.get("findings") or []
-    with csv_path.open("w", encoding="utf-8", newline="") as fh:
-        writer = csv.DictWriter(fh, fieldnames=CSV_COLUMNS)
-        writer.writeheader()
-        for f in findings:
-            cit = f.get("citation") or {}
-            s1 = f.get("s1_receipt") or {}
-            pages = cit.get("pages") or []
-            writer.writerow(
-                {
-                    "finding_id": f.get("finding_id", ""),
-                    "severity": f.get("severity", ""),
-                    "bucket": f.get("bucket", ""),
-                    "category": f.get("category", ""),
-                    "rule_id": f.get("rule_id", ""),
-                    "rule_title": f.get("rule_title", ""),
-                    "record_id": f.get("record_id", ""),
-                    "source_table": f.get("source_table", ""),
-                    "source_file": f.get("source_file", ""),
-                    "source_row": "" if f.get("source_row") is None else f.get("source_row"),
-                    "exposure_usd": f"{float(f.get('overcharge_usd', 0.0)):.2f}",
-                    "confidence": f"{float(f.get('confidence', 0.0)):.4f}",
-                    "clause_ref": cit.get("clause_ref", ""),
-                    "doc_name": cit.get("doc", ""),
-                    "pdf_pages": ",".join(str(p) for p in pages),
-                    "citation_verified": "true" if cit.get("verified") else "false",
-                    "citation_status": cit.get("verification_status", ""),
-                    "verbatim_quote": cit.get("verified_quote") or cit.get("claimed_quote") or "",
-                    "formula": f.get("formula", ""),
-                    "summary": f.get("summary", ""),
-                    "s1_backend": s1.get("backend", ""),
-                    "s1_probability": (
-                        f"{float(s1['probability']):.4f}" if "probability" in s1 and s1["probability"] is not None else ""
-                    ),
-                    "review_status": "PENDING",
-                }
-            )
+    buf = io.StringIO(newline="")
+    writer = csv.DictWriter(buf, fieldnames=CSV_COLUMNS)
+    writer.writeheader()
+    for f in findings:
+        if not isinstance(f, dict):
+            continue
+        cit = f.get("citation") or {}
+        s1 = f.get("s1_receipt") or {}
+        pages = cit.get("pages") or []
+        prob = s1.get("probability") if isinstance(s1, dict) else None
+        row = {
+            "finding_id": f.get("finding_id", ""),
+            "severity": f.get("severity", ""),
+            "bucket": f.get("bucket", ""),
+            "category": f.get("category", ""),
+            "rule_id": f.get("rule_id", ""),
+            "rule_title": f.get("rule_title", ""),
+            "record_id": f.get("record_id", ""),
+            "source_table": f.get("source_table", ""),
+            "source_file": f.get("source_file", ""),
+            "source_row": "" if f.get("source_row") is None else f.get("source_row"),
+            "exposure_usd": f"{_safe_float(f.get('overcharge_usd')):.2f}",
+            "confidence": f"{_safe_float(f.get('confidence')):.4f}",
+            "clause_ref": cit.get("clause_ref", ""),
+            "doc_name": cit.get("doc", ""),
+            "pdf_pages": ",".join(str(p) for p in pages) if isinstance(pages, list) else str(pages),
+            "citation_verified": "true" if cit.get("verified") else "false",
+            "citation_status": cit.get("verification_status", ""),
+            "verbatim_quote": cit.get("verified_quote") or cit.get("claimed_quote") or "",
+            "formula": f.get("formula", ""),
+            "summary": f.get("summary", ""),
+            "s1_backend": s1.get("backend", "") if isinstance(s1, dict) else "",
+            "s1_probability": f"{_safe_float(prob):.4f}" if prob is not None else "",
+            "review_status": "PENDING",
+        }
+        # CWE-1236: neutralize formula-leading text cells (= + - @ TAB CR + fullwidth forms).
+        for key, val in list(row.items()):
+            if key in _CSV_NUMERIC_COLUMNS:
+                continue  # formatted numbers produced above (may legitimately start with "-")
+            row[key] = escape_csv_formula(val)
+        writer.writerow(row)
+    return buf.getvalue()
+
+
+def _write_csv(report: dict[str, Any], csv_path: Path) -> None:
+    atomic_write_text(csv_path, _build_csv_text(report))
 
 
 # ---------------------------------------------------------------------------
@@ -142,21 +248,517 @@ def _write_csv(report: dict[str, Any], csv_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
+# Static inline JS (no Python interpolation) so its SHA-256 can be pinned in the CSP.
+_INLINE_JS = r"""(function() {
+  "use strict";
+  const REPORT = JSON.parse(document.getElementById("audit-data").textContent || "{}");
+  const metaEl = document.getElementById("packet-meta");
+  let META = {};
+  try { META = JSON.parse((metaEl && metaEl.textContent) || "{}") || {}; } catch (_) { META = {}; }
+  const FINDINGS = Array.isArray(REPORT.findings) ? REPORT.findings : [];
+  const RULES = Array.isArray(REPORT.rule_summaries) ? REPORT.rule_summaries : [];
+  // Review state is keyed by the receipt SHA-256 (or a content hash) so two different
+  // packets never share/overwrite each other's local triage state.
+  const STORAGE_KEY = "proof_packet_review_" + (META.storage_key || REPORT.receipt_sha256 || REPORT.audit_id || "default");
+  const THEME_KEY = "proof_packet_theme";
+  const HC_LABEL = META.hc_label || "High Confidence";
+  const NR_LABEL = META.nr_label || "Needs Review";
+
+  let reviewState = {};
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    if (saved) reviewState = JSON.parse(saved) || {};
+  } catch (_) {}
+
+  function saveReview() {
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(reviewState)); } catch (_) {}
+  }
+
+  function getReview(fid) {
+    return reviewState[fid] || { status: "PENDING", note: "" };
+  }
+
+  function setReview(fid, status, note) {
+    const prev = getReview(fid);
+    reviewState[fid] = {
+      status: status !== undefined ? status : prev.status,
+      note: note !== undefined ? note : prev.note
+    };
+    saveReview();
+    updateStagedReadout();
+    renderTable();
+  }
+
+  // Theme
+  const themeBtn = document.getElementById("theme-btn");
+  function applyTheme(theme) {
+    document.documentElement.setAttribute("data-theme", theme);
+    themeBtn.textContent = theme === "dark" ? "Light" : "Dark";
+    try { localStorage.setItem(THEME_KEY, theme); } catch (_) {}
+  }
+  try {
+    const savedTheme = localStorage.getItem(THEME_KEY);
+    if (savedTheme === "dark" || savedTheme === "light") applyTheme(savedTheme);
+  } catch (_) {}
+  themeBtn.addEventListener("click", function() {
+    const cur = document.documentElement.getAttribute("data-theme") || "light";
+    applyTheme(cur === "dark" ? "light" : "dark");
+  });
+
+  // Copy SHA-256 hash (navigator.clipboard is unavailable on file:// in many browsers ->
+  // fall back to a hidden textarea + document.execCommand("copy"))
+  function copyTextFallback(text) {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.top = "-1000px";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+      return !!ok;
+    } catch (_) {
+      return false;
+    }
+  }
+  function copyText(text, onDone) {
+    const finish = function(ok) { if (onDone) onDone(ok); };
+    if (navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext) {
+      navigator.clipboard.writeText(text).then(function() { finish(true); }).catch(function() {
+        finish(copyTextFallback(text));
+      });
+    } else {
+      finish(copyTextFallback(text));
+    }
+  }
+  const copyHashEl = document.getElementById("copy-hash");
+  if (copyHashEl && REPORT.receipt_sha256) {
+    copyHashEl.addEventListener("click", function() {
+      const full = REPORT.receipt_sha256;
+      const orig = copyHashEl.textContent;
+      copyText(full, function(ok) {
+        copyHashEl.textContent = ok ? "Copied SHA-256" : "Copy failed - select manually";
+        setTimeout(function() { copyHashEl.textContent = orig; }, 1400);
+      });
+    });
+  }
+
+  // State
+  let bucketFilter = "ALL";
+  let categoryFilter = "ALL";
+  let statusFilter = "ALL";
+  let searchQuery = "";
+  let sortKey = "default";
+  let sortDir = 1;
+  const openDrawers = new Set();
+
+  function esc(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function fmtUsd(v) {
+    const n = Number(v || 0);
+    const abs = Math.abs(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    return (n < 0 ? "-$" : "$") + abs;
+  }
+
+  function fmtPages(pages) {
+    if (!Array.isArray(pages) || !pages.length) return "—";
+    return pages.length === 1 ? ("p." + pages[0]) : ("pp." + pages.join(","));
+  }
+
+  function updateStagedReadout() {
+    let cnt = 0;
+    let total = 0;
+    for (const f of FINDINGS) {
+      if (getReview(f.finding_id).status === "APPROVED") {
+        cnt += 1;
+        total += Number(f.overcharge_usd || 0);
+      }
+    }
+    document.getElementById("staged-readout").innerHTML =
+      "Approved: <strong>" + esc(fmtUsd(total)) + "</strong> (" + cnt + ")";
+  }
+
+  function buildFilterPills() {
+    const host = document.getElementById("filter-pills");
+    const hcCount = FINDINGS.filter(f => f.bucket === "HIGH_CONFIDENCE").length;
+    const nrCount = FINDINGS.filter(f => f.bucket === "NEEDS_REVIEW").length;
+    const catCounts = new Map();
+    for (const f of FINDINGS) {
+      const c = f.category || "general";
+      catCounts.set(c, (catCounts.get(c) || 0) + 1);
+    }
+
+    const parts = [];
+    parts.push(pillHtml("bucket", "ALL", "All Flagged (" + FINDINGS.length + ")", bucketFilter === "ALL"));
+    parts.push(pillHtml("bucket", "HIGH_CONFIDENCE", HC_LABEL + " (" + hcCount + ")", bucketFilter === "HIGH_CONFIDENCE"));
+    parts.push(pillHtml("bucket", "NEEDS_REVIEW", NR_LABEL + " (" + nrCount + ")", bucketFilter === "NEEDS_REVIEW"));
+
+    if (catCounts.size > 0) {
+      parts.push('<span class="pill-group-sep"></span>');
+      for (const [cat, cnt] of Array.from(catCounts.entries()).sort((a, b) => a[0].localeCompare(b[0]))) {
+        parts.push(pillHtml("category", cat, cat + " (" + cnt + ")", categoryFilter === cat));
+      }
+    }
+
+    parts.push('<span class="pill-group-sep"></span>');
+    parts.push(pillHtml("status", "ALL", "Any Status", statusFilter === "ALL"));
+    parts.push(pillHtml("status", "PENDING", "Pending", statusFilter === "PENDING"));
+    parts.push(pillHtml("status", "APPROVED", "Approved", statusFilter === "APPROVED"));
+    parts.push(pillHtml("status", "DISMISSED", "Dismissed", statusFilter === "DISMISSED"));
+
+    host.innerHTML = parts.join("");
+    host.querySelectorAll("button.pill").forEach(btn => {
+      btn.addEventListener("click", function() {
+        const kind = btn.getAttribute("data-kind");
+        const val = btn.getAttribute("data-val");
+        if (kind === "bucket") bucketFilter = val;
+        if (kind === "category") categoryFilter = (categoryFilter === val ? "ALL" : val);
+        if (kind === "status") statusFilter = val;
+        buildFilterPills();
+        renderTable();
+      });
+    });
+  }
+
+  function pillHtml(kind, val, label, active) {
+    return '<button type="button" class="pill' + (active ? ' active' : '') + '" data-kind="' + esc(kind) + '" data-val="' + esc(val) + '">' + esc(label) + '</button>';
+  }
+
+  function matchesSearch(f, q) {
+    if (!q) return true;
+    const cit = f.citation || {};
+    const hay = [
+      f.finding_id, f.rule_id, f.rule_title, f.category, f.record_id,
+      f.source_table, f.source_file, f.summary, f.formula,
+      cit.doc, cit.clause_ref, cit.verified_quote, cit.claimed_quote,
+      JSON.stringify(f.raw_record || {})
+    ].join(" ").toLowerCase();
+    return hay.includes(q);
+  }
+
+  function getVisibleFindings() {
+    const q = searchQuery.trim().toLowerCase();
+    const list = FINDINGS.filter(f => {
+      if (bucketFilter !== "ALL" && f.bucket !== bucketFilter) return false;
+      if (categoryFilter !== "ALL" && (f.category || "general") !== categoryFilter) return false;
+      if (statusFilter !== "ALL" && getReview(f.finding_id).status !== statusFilter) return false;
+      return matchesSearch(f, q);
+    });
+
+    if (sortKey !== "default") {
+      const sevOrder = { high: 0, medium: 1, low: 2 };
+      const bktOrder = { HIGH_CONFIDENCE: 0, NEEDS_REVIEW: 1 };
+      list.sort((a, b) => {
+        let cmp = 0;
+        if (sortKey === "overcharge_usd" || sortKey === "confidence") {
+          cmp = Number(a[sortKey] || 0) - Number(b[sortKey] || 0);
+        } else if (sortKey === "severity") {
+          cmp = (sevOrder[a.severity] ?? 9) - (sevOrder[b.severity] ?? 9);
+        } else if (sortKey === "bucket") {
+          cmp = (bktOrder[a.bucket] ?? 9) - (bktOrder[b.bucket] ?? 9);
+        } else {
+          cmp = String(a[sortKey] || "").localeCompare(String(b[sortKey] || ""));
+        }
+        return cmp * sortDir;
+      });
+    }
+    return list;
+  }
+
+  function renderDrawerHtml(f) {
+    const cit = f.citation || {};
+    const rev = getReview(f.finding_id);
+    const quoteText = cit.verified_quote || cit.claimed_quote || "(No verbatim quote recorded)";
+    const verifiedBadge = cit.verified
+      ? '<span class="badge st-approved">VERIFIED ON PDF</span>'
+      : '<span class="badge sev-medium">UNVERIFIED (' + esc(cit.verification_status || "unknown") + ')</span>';
+    const warnHtml = cit.warning ? '<div class="quote-warn">&#9888; ' + esc(cit.warning) + '</div>' : '';
+
+    const rawEntries = Object.entries(f.raw_record || {});
+    const kvHtml = rawEntries.length
+      ? rawEntries.map(([k, v]) =>
+          '<div class="kv-k">' + esc(k) + '</div><div class="kv-v">' +
+          esc(typeof v === "object" && v !== null ? JSON.stringify(v) : String(v)) + '</div>'
+        ).join("")
+      : '<div class="kv-k">record</div><div class="kv-v">(empty)</div>';
+
+    let s1Html = "";
+    if (f.s1_receipt) {
+      const r = f.s1_receipt;
+      const probsStr = r.probabilities ? " | probs=" + JSON.stringify(r.probabilities) : "";
+      const choiceStr = r.choice ? " | choice=" + r.choice : "";
+      s1Html =
+        '<div class="s1-box">' +
+        '<strong>System-1 Receipt:</strong> backend=' + esc(r.backend) +
+        ' (' + esc(r.model || r.backend) + ') | P=' + Number(r.probability || 0).toFixed(4) +
+        ' [' + esc(r.bucket) + ']' + esc(choiceStr) + esc(probsStr) +
+        ' | tokens~' + esc(r.input_tokens_est ?? 0) +
+        ' | est=$' + Number(r.est_cost_usd || 0).toFixed(6) +
+        '</div>';
+    }
+
+    const rowLabel = (f.source_row !== null && f.source_row !== undefined && f.source_row !== "")
+      ? (" · row " + f.source_row) : "";
+
+    return (
+      '<div class="drawer" data-fid="' + esc(f.finding_id) + '">' +
+        '<div class="drawer-header">' +
+          '<div class="drawer-title">' + esc(f.finding_id) + ' · ' + esc(f.rule_title || f.rule_id) +
+          ' <span style="color:var(--text-muted);font-weight:400;">(' + esc(f.rule_id) + ')</span></div>' +
+          '<div class="drawer-controls">' +
+            '<input type="text" class="note-input" data-action="note" value="' + esc(rev.note || "") + '" placeholder="Auditor note (optional)...">' +
+            '<button type="button" class="btn btn-approve' + (rev.status === "APPROVED" ? " active" : "") + '" data-action="approve">Stage / Approve</button>' +
+            '<button type="button" class="btn btn-dismiss' + (rev.status === "DISMISSED" ? " active" : "") + '" data-action="dismiss">Dismiss</button>' +
+            (rev.status !== "PENDING" ? '<button type="button" class="btn" data-action="reset">Reset</button>' : '') +
+          '</div>' +
+        '</div>' +
+        '<div class="drawer-grid">' +
+          '<div class="proof-card">' +
+            '<h4>1. Exact Math / Deterministic Formula</h4>' +
+            '<div class="formula-box">' + esc(f.formula || "") + '</div>' +
+            '<div><strong>Summary:</strong> ' + esc(f.summary || "") + '</div>' +
+          '</div>' +
+          '<div class="proof-card">' +
+            '<h4>2. Verbatim Document Proof ' + verifiedBadge + '</h4>' +
+            '<div class="quote-meta"><strong>Doc:</strong> ' + esc(cit.doc || "—") +
+              ' · <strong>Clause:</strong> ' + esc(cit.clause_ref || "—") +
+              ' · <strong>Page:</strong> ' + esc(fmtPages(cit.pages)) + '</div>' +
+            '<blockquote class="quote-block">' + esc(quoteText) + '</blockquote>' +
+            warnHtml +
+          '</div>' +
+          '<div class="proof-card">' +
+            '<h4>3. Raw Source Record &amp; Decision-2 Receipt</h4>' +
+            '<div class="raw-meta">source=' + esc(f.source_file || f.source_table || "ledger") +
+              ' (table: ' + esc(f.source_table || "—") + ')' + esc(rowLabel) +
+              ' · conf=' + (Number(f.confidence || 0) * 100).toFixed(1) + '%</div>' +
+            '<div class="kv-grid">' + kvHtml + '</div>' +
+            s1Html +
+          '</div>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  function renderTable() {
+    const tbody = document.getElementById("exc-tbody");
+    const emptyEl = document.getElementById("empty-state");
+    const visible = getVisibleFindings();
+    if (!visible.length) {
+      tbody.innerHTML = "";
+      emptyEl.style.display = "block";
+      return;
+    }
+    emptyEl.style.display = "none";
+
+    const rowsHtml = [];
+    for (const f of visible) {
+      const fid = f.finding_id;
+      const isOpen = openDrawers.has(fid);
+      const rev = getReview(fid);
+      const cit = f.citation || {};
+      const sevClass = f.severity === "high" ? "sev-high" : (f.severity === "low" ? "sev-low" : "sev-medium");
+      const bktClass = f.bucket === "HIGH_CONFIDENCE" ? "bkt-hc" : "bkt-nr";
+      const bktLabel = f.bucket === "HIGH_CONFIDENCE" ? "HIGH" : "REVIEW";
+      const stClass = rev.status === "APPROVED" ? "st-approved" : (rev.status === "DISMISSED" ? "st-dismissed" : "st-pending");
+      const citeDot = cit.verified ? '<span class="cite-dot cite-ok" title="Verified against indexed PDF"></span>' : '<span class="cite-dot cite-bad" title="Unverified citation"></span>';
+      const clauseLabel = (cit.clause_ref || "—") + " · " + fmtPages(cit.pages);
+
+      rowsHtml.push(
+        '<tr class="exc-row' + (isOpen ? " is-open" : "") + (rev.status === "DISMISSED" ? " is-dismissed" : "") + '" data-fid="' + esc(fid) + '" tabindex="0" aria-expanded="' + (isOpen ? "true" : "false") + '">' +
+          '<td><span class="caret">&#9654;</span><span class="badge ' + sevClass + '">' + esc(f.severity) + '</span></td>' +
+          '<td><span class="badge ' + bktClass + '">' + bktLabel + '</span></td>' +
+          '<td>' + esc(f.category || "general") + '</td>' +
+          '<td class="mono-id">' + esc(f.record_id) + '</td>' +
+          '<td class="num">' + esc(fmtUsd(f.overcharge_usd)) + '</td>' +
+          '<td class="num">' + (Number(f.confidence || 0) * 100).toFixed(0) + '%</td>' +
+          '<td class="clause-cell">' + citeDot + esc(clauseLabel) + '</td>' +
+          '<td class="summary-cell" title="' + esc(f.summary || "") + '">' + esc(f.summary || "") + '</td>' +
+          '<td><span class="badge ' + stClass + '">' + esc(rev.status) + '</span></td>' +
+        '</tr>'
+      );
+
+      if (isOpen) {
+        rowsHtml.push('<tr class="drawer-row" data-drawer-for="' + esc(fid) + '"><td colspan="9">' + renderDrawerHtml(f) + '</td></tr>');
+      }
+    }
+
+    tbody.innerHTML = rowsHtml.join("");
+
+    tbody.querySelectorAll("tr.exc-row").forEach(tr => {
+      const toggle = () => {
+        const fid = tr.getAttribute("data-fid");
+        if (openDrawers.has(fid)) openDrawers.delete(fid);
+        else openDrawers.add(fid);
+        renderTable();
+      };
+      tr.addEventListener("click", toggle);
+      tr.addEventListener("keydown", ev => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          toggle();
+        }
+      });
+    });
+
+    tbody.querySelectorAll(".drawer").forEach(drawer => {
+      const fid = drawer.getAttribute("data-fid");
+      const approveBtn = drawer.querySelector('[data-action="approve"]');
+      const dismissBtn = drawer.querySelector('[data-action="dismiss"]');
+      const resetBtn = drawer.querySelector('[data-action="reset"]');
+      const noteInput = drawer.querySelector('[data-action="note"]');
+
+      if (approveBtn) approveBtn.addEventListener("click", e => { e.stopPropagation(); setReview(fid, "APPROVED"); });
+      if (dismissBtn) dismissBtn.addEventListener("click", e => { e.stopPropagation(); setReview(fid, "DISMISSED"); });
+      if (resetBtn) resetBtn.addEventListener("click", e => { e.stopPropagation(); setReview(fid, "PENDING"); });
+      if (noteInput) {
+        noteInput.addEventListener("click", e => e.stopPropagation());
+        noteInput.addEventListener("change", e => {
+          const cur = getReview(fid);
+          reviewState[fid] = { status: cur.status, note: e.target.value };
+          saveReview();
+        });
+      }
+    });
+  }
+
+  function renderRulesFooter() {
+    const tbody = document.getElementById("rules-tbody");
+    const sumEl = document.getElementById("rules-summary");
+    sumEl.textContent = "Rule Execution & Citation Verification Audit Trail (" + RULES.length + " rules)";
+    tbody.innerHTML = RULES.map(r => {
+      const exp = Number(r.high_confidence_exposure_usd || 0) + Number(r.needs_review_exposure_usd || 0);
+      const citeCell = r.citation_verified
+        ? '<span class="badge st-approved">VERIFIED</span>'
+        : '<span class="badge sev-medium" title="' + esc(r.citation_warning || "") + '">' + esc(r.citation_status) + '</span>';
+      const errNote = r.error ? ' <span class="badge sev-high" title="' + esc(r.error) + '">ERROR</span>' : '';
+      return (
+        '<tr>' +
+          '<td class="mono-id">' + esc(r.rule_id) + errNote + '</td>' +
+          '<td>' + esc(r.check_type) + '</td>' +
+          '<td>' + esc(r.title) + '</td>' +
+          '<td class="num">' + Number(r.rows_scanned || 0).toLocaleString() + '</td>' +
+          '<td class="num">' + Number(r.high_confidence_count || 0) + '</td>' +
+          '<td class="num">' + Number(r.needs_review_count || 0) + '</td>' +
+          '<td class="num">' + Number(r.clean_count || 0).toLocaleString() + '</td>' +
+          '<td class="num">' + esc(fmtUsd(exp)) + '</td>' +
+          '<td>' + citeCell + '</td>' +
+          '<td class="num">' + Number(r.runtime_ms || 0).toFixed(1) + 'ms</td>' +
+        '</tr>'
+      );
+    }).join("");
+  }
+
+  // Sorting
+  document.querySelectorAll(".exc-table thead th.sortable").forEach(th => {
+    th.addEventListener("click", function() {
+      const k = th.getAttribute("data-sort");
+      if (sortKey === k) sortDir *= -1;
+      else { sortKey = k; sortDir = (k === "overcharge_usd" || k === "confidence") ? -1 : 1; }
+      renderTable();
+    });
+  });
+
+  // Search
+  document.getElementById("search-input").addEventListener("input", function(e) {
+    searchQuery = e.target.value || "";
+    renderTable();
+  });
+
+  // Export Reviewed CSV
+  // csvSafe(): neutralize spreadsheet formula injection (CWE-1236) on untrusted text cells
+  // by prefixing a single quote when a value (or its first non-space char) starts with
+  // = + - @ TAB CR or their fullwidth variants.
+  const CSV_FORMULA_RE = /^[=+\-@\t\r\uFF1D\uFF0B\uFF0D\uFF20]/;
+  function csvSafe(v) {
+    const s = String(v == null ? "" : v);
+    if (!s) return "";
+    if (CSV_FORMULA_RE.test(s) || CSV_FORMULA_RE.test(s.replace(/^ +/, ""))) return "'" + s;
+    return s;
+  }
+  function csvCell(v) {
+    const s = String(v == null ? "" : v);
+    return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  }
+  document.getElementById("export-csv-btn").addEventListener("click", function() {
+    const cols = [
+      "finding_id", "review_status", "reviewer_note", "severity", "bucket", "category",
+      "rule_id", "record_id", "source_file", "source_row", "exposure_usd", "confidence",
+      "clause_ref", "doc_name", "pdf_pages", "citation_verified", "verbatim_quote",
+      "formula", "summary", "receipt_sha256"
+    ];
+    const lines = [cols.map(csvCell).join(",")];
+    for (const f of FINDINGS) {
+      const rev = getReview(f.finding_id);
+      const cit = f.citation || {};
+      lines.push([
+        csvSafe(f.finding_id),
+        csvSafe(rev.status),
+        csvSafe(rev.note || ""),
+        csvSafe(f.severity),
+        csvSafe(f.bucket),
+        csvSafe(f.category),
+        csvSafe(f.rule_id),
+        csvSafe(f.record_id),
+        csvSafe(f.source_file || f.source_table || ""),
+        f.source_row == null ? "" : csvSafe(f.source_row),
+        Number(f.overcharge_usd || 0).toFixed(2),
+        Number(f.confidence || 0).toFixed(4),
+        csvSafe(cit.clause_ref || ""),
+        csvSafe(cit.doc || ""),
+        csvSafe(Array.isArray(cit.pages) ? cit.pages.join(",") : ""),
+        cit.verified ? "true" : "false",
+        csvSafe(cit.verified_quote || cit.claimed_quote || ""),
+        csvSafe(f.formula || ""),
+        csvSafe(f.summary || ""),
+        csvSafe(REPORT.receipt_sha256 || "")
+      ].map(csvCell).join(","));
+    }
+    const blob = new Blob([lines.join("\r\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = (REPORT.rulebook_id || "audit") + "_reviewed.csv";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+
+  buildFilterPills();
+  updateStagedReadout();
+  renderTable();
+  renderRulesFooter();
+})();
+"""
+_INLINE_JS_SHA256_B64 = base64.b64encode(hashlib.sha256(_INLINE_JS.encode("utf-8")).digest()).decode("ascii")
+
+
 def _build_html(report: dict[str, Any]) -> str:
     title = html.escape(str(report.get("title") or report.get("rulebook_id") or "Audit Proof Packet"))
     domain = html.escape(str(report.get("domain") or "general"))
-    hc_usd = _fmt_usd(float(report.get("total_high_confidence_exposure_usd") or 0.0))
-    nr_count = int(report.get("needs_review_count") or 0)
-    nr_usd = _fmt_usd(float(report.get("total_needs_review_exposure_usd") or 0.0))
-    hc_count = int(report.get("high_confidence_count") or 0)
-    scanned = f"{int(report.get('records_scanned') or 0):,}"
-    clean_count = f"{int(report.get('clean_count') or 0):,}"
-    runtime_str = _fmt_runtime(float(report.get("runtime_ms") or 0.0))
-    cost_str = _fmt_cost(float(report.get("s1_estimated_cost_usd") or 0.0))
+    hc_usd = _fmt_usd(report.get("total_high_confidence_exposure_usd"))
+    nr_count = _safe_int(report.get("needs_review_count"))
+    nr_usd = _fmt_usd(report.get("total_needs_review_exposure_usd"))
+    hc_count = _safe_int(report.get("high_confidence_count"))
+    scanned = f"{_safe_int(report.get('records_scanned')):,}"
+    clean_count = f"{_safe_int(report.get('clean_count')):,}"
+    runtime_str = _fmt_runtime(report.get("runtime_ms"))
+    cost_str = _fmt_cost(report.get("s1_estimated_cost_usd"))
     backend_str = html.escape(str(report.get("s1_backend") or "deterministic"))
     receipt_full = str(report.get("receipt_sha256") or "")
     receipt_short = html.escape(receipt_full[:12] if receipt_full else "n/a")
-    unverified_cnt = int(report.get("unverified_citations_count") or 0)
+    unverified_cnt = _safe_int(report.get("unverified_citations_count"))
+    failed_cnt = _failed_rules_count(report)
 
     unverified_badge = ""
     if unverified_cnt > 0:
@@ -166,12 +768,52 @@ def _build_html(report: dict[str, Any]) -> str:
             f'&#9888; {unverified_cnt} Unverified Citation{"s" if unverified_cnt != 1 else ""}</span>'
         )
 
+    error_badge = ""
+    error_banner = ""
+    if failed_cnt > 0:
+        errored = [
+            r for r in (report.get("rule_summaries") or []) if isinstance(r, dict) and r.get("error")
+        ]
+        error_badge = (
+            f'<span class="hdr-sep">·</span>'
+            f'<span class="pill-error" id="rules-errored-badge" title="One or more rules failed to execute; '
+            f'totals below are INCOMPLETE">&#10006; {failed_cnt} RULE(S) ERRORED</span>'
+        )
+        items = "".join(
+            f"<li><code>{html.escape(str(r.get('rule_id') or '?'))}</code>: "
+            f"{html.escape(str(r.get('error'))[:500])}</li>"
+            for r in errored[:25]
+        )
+        error_banner = (
+            f'<div class="error-banner" id="rules-error-banner" role="alert">'
+            f"<strong>&#10006; {failed_cnt} RULE(S) ERRORED — this audit is INCOMPLETE.</strong> "
+            f"Exposure totals exclude rules that failed to run."
+            + (f"<ul>{items}</ul>" if items else "")
+            + "</div>"
+        )
+
     embedded_json = _safe_json_for_script(report)
+    hc_label, nr_label = _threshold_labels(report)
+    meta_json = _safe_json_for_script(
+        {
+            "storage_key": _report_storage_key(report),
+            "hc_label": hc_label,
+            "nr_label": nr_label,
+            "failed_rules_count": failed_cnt,
+        }
+    )
+    csp = (
+        "default-src 'none'; "
+        f"script-src 'sha256-{_INLINE_JS_SHA256_B64}'; "
+        "style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+    )
 
     # Pre-render static noscript / initial rows summary for inspection even without JS execution
     findings = report.get("findings") or []
     noscript_rows: list[str] = []
     for f in findings:
+        if not isinstance(f, dict):
+            continue
         cit = f.get("citation") or {}
         clause = html.escape(str(cit.get("clause_ref") or "—"))
         pgs = html.escape(_fmt_pages(cit.get("pages")))
@@ -181,8 +823,8 @@ def _build_html(report: dict[str, Any]) -> str:
             f"<td>{html.escape(str(f.get('bucket', '')))}</td>"
             f"<td>{html.escape(str(f.get('category', '')))}</td>"
             f"<td>{html.escape(str(f.get('record_id', '')))}</td>"
-            f"<td>{html.escape(_fmt_usd(float(f.get('overcharge_usd', 0.0))))}</td>"
-            f"<td>{float(f.get('confidence', 0.0)) * 100:.0f}%</td>"
+            f"<td>{html.escape(_fmt_usd(f.get('overcharge_usd')))}</td>"
+            f"<td>{_safe_float(f.get('confidence')) * 100:.0f}%</td>"
             f"<td>{clause} ({pgs})</td>"
             f"<td>{html.escape(str(f.get('summary', '')))}</td>"
             f"</tr>"
@@ -201,6 +843,7 @@ def _build_html(report: dict[str, Any]) -> str:
 <html lang="en" data-theme="light">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="{csp}">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title} — Audit Proof Packet</title>
 <style>
@@ -705,6 +1348,30 @@ details.rules-footer summary {{
   font-variant-numeric: tabular-nums;
 }}
 .noscript-note {{ padding: 10px; color: var(--warn-fg); background: var(--warn-bg); margin-bottom: 8px; }}
+.pill-error {{
+  font-size: 11.5px;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: #b91c1c;
+  color: #ffffff;
+  letter-spacing: 0.02em;
+}}
+.error-banner {{
+  margin: 0;
+  padding: 10px 16px;
+  background: #b91c1c;
+  color: #ffffff;
+  font-size: 13px;
+  border-bottom: 2px solid #7f1d1d;
+}}
+.error-banner ul {{ margin: 6px 0 0 18px; padding: 0; font-size: 12px; }}
+.error-banner code {{ font-family: var(--mono); background: rgba(0,0,0,0.25); padding: 0 4px; border-radius: 3px; }}
+.local-note {{
+  margin-top: 10px;
+  font-size: 11.5px;
+  color: var(--text-faint);
+}}
 </style>
 </head>
 <body>
@@ -724,6 +1391,7 @@ details.rules-footer summary {{
     <span class="hdr-sep">·</span>
     <span class="hdr-hash" id="copy-hash" title="Click to copy full SHA-256 verification hash: {html.escape(receipt_full)}">sha256:{receipt_short}</span>
     {unverified_badge}
+    {error_badge}
   </div>
   <div class="hdr-actions">
     <span class="staged-readout" id="staged-readout">Approved: <strong>$0.00</strong> (0)</span>
@@ -731,6 +1399,7 @@ details.rules-footer summary {{
     <button class="btn" id="theme-btn" type="button" title="Toggle Dark/Light Theme">Dark</button>
   </div>
 </header>
+{error_banner}
 
 <section class="toolbar">
   <div class="pills" id="filter-pills"></div>
@@ -781,458 +1450,12 @@ details.rules-footer summary {{
       <tbody id="rules-tbody"></tbody>
     </table>
   </details>
+  <p class="local-note" id="local-review-note">Note: review decisions (Stage / Approve, Dismiss, notes) are saved only in this browser's local storage for this packet; they are not written back to the audit files. Use "Export Reviewed CSV" to keep them.</p>
 </main>
 
 <script type="application/json" id="audit-data">{embedded_json}</script>
-<script>
-(function() {{
-  "use strict";
-  const REPORT = JSON.parse(document.getElementById("audit-data").textContent || "{{}}");
-  const FINDINGS = Array.isArray(REPORT.findings) ? REPORT.findings : [];
-  const RULES = Array.isArray(REPORT.rule_summaries) ? REPORT.rule_summaries : [];
-  const STORAGE_KEY = "proof_packet_review_" + (REPORT.receipt_sha256 || REPORT.audit_id || "default");
-  const THEME_KEY = "proof_packet_theme";
-
-  let reviewState = {{}};
-  try {{
-    const saved = localStorage.getItem(STORAGE_KEY);
-    if (saved) reviewState = JSON.parse(saved) || {{}};
-  }} catch (_) {{}}
-
-  function saveReview() {{
-    try {{ localStorage.setItem(STORAGE_KEY, JSON.stringify(reviewState)); }} catch (_) {{}}
-  }}
-
-  function getReview(fid) {{
-    return reviewState[fid] || {{ status: "PENDING", note: "" }};
-  }}
-
-  function setReview(fid, status, note) {{
-    const prev = getReview(fid);
-    reviewState[fid] = {{
-      status: status !== undefined ? status : prev.status,
-      note: note !== undefined ? note : prev.note
-    }};
-    saveReview();
-    updateStagedReadout();
-    renderTable();
-  }}
-
-  // Theme
-  const themeBtn = document.getElementById("theme-btn");
-  function applyTheme(theme) {{
-    document.documentElement.setAttribute("data-theme", theme);
-    themeBtn.textContent = theme === "dark" ? "Light" : "Dark";
-    try {{ localStorage.setItem(THEME_KEY, theme); }} catch (_) {{}}
-  }}
-  try {{
-    const savedTheme = localStorage.getItem(THEME_KEY);
-    if (savedTheme === "dark" || savedTheme === "light") applyTheme(savedTheme);
-  }} catch (_) {{}}
-  themeBtn.addEventListener("click", function() {{
-    const cur = document.documentElement.getAttribute("data-theme") || "light";
-    applyTheme(cur === "dark" ? "light" : "dark");
-  }});
-
-  // Copy SHA-256 hash
-  const copyHashEl = document.getElementById("copy-hash");
-  if (copyHashEl && REPORT.receipt_sha256) {{
-    copyHashEl.addEventListener("click", function() {{
-      const full = REPORT.receipt_sha256;
-      if (navigator.clipboard && navigator.clipboard.writeText) {{
-        navigator.clipboard.writeText(full).then(function() {{
-          const orig = copyHashEl.textContent;
-          copyHashEl.textContent = "Copied SHA-256";
-          setTimeout(function() {{ copyHashEl.textContent = orig; }}, 1400);
-        }}).catch(function() {{}});
-      }}
-    }});
-  }}
-
-  // State
-  let bucketFilter = "ALL";
-  let categoryFilter = "ALL";
-  let statusFilter = "ALL";
-  let searchQuery = "";
-  let sortKey = "default";
-  let sortDir = 1;
-  const openDrawers = new Set();
-
-  function esc(s) {{
-    return String(s == null ? "" : s)
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#39;");
-  }}
-
-  function fmtUsd(v) {{
-    const n = Number(v || 0);
-    const abs = Math.abs(n).toLocaleString("en-US", {{ minimumFractionDigits: 2, maximumFractionDigits: 2 }});
-    return (n < 0 ? "-$" : "$") + abs;
-  }}
-
-  function fmtPages(pages) {{
-    if (!Array.isArray(pages) || !pages.length) return "—";
-    return pages.length === 1 ? ("p." + pages[0]) : ("pp." + pages.join(","));
-  }}
-
-  function updateStagedReadout() {{
-    let cnt = 0;
-    let total = 0;
-    for (const f of FINDINGS) {{
-      if (getReview(f.finding_id).status === "APPROVED") {{
-        cnt += 1;
-        total += Number(f.overcharge_usd || 0);
-      }}
-    }}
-    document.getElementById("staged-readout").innerHTML =
-      "Approved: <strong>" + esc(fmtUsd(total)) + "</strong> (" + cnt + ")";
-  }}
-
-  function buildFilterPills() {{
-    const host = document.getElementById("filter-pills");
-    const hcCount = FINDINGS.filter(f => f.bucket === "HIGH_CONFIDENCE").length;
-    const nrCount = FINDINGS.filter(f => f.bucket === "NEEDS_REVIEW").length;
-    const catCounts = new Map();
-    for (const f of FINDINGS) {{
-      const c = f.category || "general";
-      catCounts.set(c, (catCounts.get(c) || 0) + 1);
-    }}
-
-    const parts = [];
-    parts.push(pillHtml("bucket", "ALL", "All Flagged (" + FINDINGS.length + ")", bucketFilter === "ALL"));
-    parts.push(pillHtml("bucket", "HIGH_CONFIDENCE", "High Confidence (>=0.85) (" + hcCount + ")", bucketFilter === "HIGH_CONFIDENCE"));
-    parts.push(pillHtml("bucket", "NEEDS_REVIEW", "Needs Review (0.35–0.85) (" + nrCount + ")", bucketFilter === "NEEDS_REVIEW"));
-
-    if (catCounts.size > 0) {{
-      parts.push('<span class="pill-group-sep"></span>');
-      for (const [cat, cnt] of Array.from(catCounts.entries()).sort((a, b) => a[0].localeCompare(b[0]))) {{
-        parts.push(pillHtml("category", cat, cat + " (" + cnt + ")", categoryFilter === cat));
-      }}
-    }}
-
-    parts.push('<span class="pill-group-sep"></span>');
-    parts.push(pillHtml("status", "ALL", "Any Status", statusFilter === "ALL"));
-    parts.push(pillHtml("status", "PENDING", "Pending", statusFilter === "PENDING"));
-    parts.push(pillHtml("status", "APPROVED", "Approved", statusFilter === "APPROVED"));
-    parts.push(pillHtml("status", "DISMISSED", "Dismissed", statusFilter === "DISMISSED"));
-
-    host.innerHTML = parts.join("");
-    host.querySelectorAll("button.pill").forEach(btn => {{
-      btn.addEventListener("click", function() {{
-        const kind = btn.getAttribute("data-kind");
-        const val = btn.getAttribute("data-val");
-        if (kind === "bucket") bucketFilter = val;
-        if (kind === "category") categoryFilter = (categoryFilter === val ? "ALL" : val);
-        if (kind === "status") statusFilter = val;
-        buildFilterPills();
-        renderTable();
-      }});
-    }});
-  }}
-
-  function pillHtml(kind, val, label, active) {{
-    return '<button type="button" class="pill' + (active ? ' active' : '') + '" data-kind="' + esc(kind) + '" data-val="' + esc(val) + '">' + esc(label) + '</button>';
-  }}
-
-  function matchesSearch(f, q) {{
-    if (!q) return true;
-    const cit = f.citation || {{}};
-    const hay = [
-      f.finding_id, f.rule_id, f.rule_title, f.category, f.record_id,
-      f.source_table, f.source_file, f.summary, f.formula,
-      cit.doc, cit.clause_ref, cit.verified_quote, cit.claimed_quote,
-      JSON.stringify(f.raw_record || {{}})
-    ].join(" ").toLowerCase();
-    return hay.includes(q);
-  }}
-
-  function getVisibleFindings() {{
-    const q = searchQuery.trim().toLowerCase();
-    const list = FINDINGS.filter(f => {{
-      if (bucketFilter !== "ALL" && f.bucket !== bucketFilter) return false;
-      if (categoryFilter !== "ALL" && (f.category || "general") !== categoryFilter) return false;
-      if (statusFilter !== "ALL" && getReview(f.finding_id).status !== statusFilter) return false;
-      return matchesSearch(f, q);
-    }});
-
-    if (sortKey !== "default") {{
-      const sevOrder = {{ high: 0, medium: 1, low: 2 }};
-      const bktOrder = {{ HIGH_CONFIDENCE: 0, NEEDS_REVIEW: 1 }};
-      list.sort((a, b) => {{
-        let cmp = 0;
-        if (sortKey === "overcharge_usd" || sortKey === "confidence") {{
-          cmp = Number(a[sortKey] || 0) - Number(b[sortKey] || 0);
-        }} else if (sortKey === "severity") {{
-          cmp = (sevOrder[a.severity] ?? 9) - (sevOrder[b.severity] ?? 9);
-        }} else if (sortKey === "bucket") {{
-          cmp = (bktOrder[a.bucket] ?? 9) - (bktOrder[b.bucket] ?? 9);
-        }} else {{
-          cmp = String(a[sortKey] || "").localeCompare(String(b[sortKey] || ""));
-        }}
-        return cmp * sortDir;
-      }});
-    }}
-    return list;
-  }}
-
-  function renderDrawerHtml(f) {{
-    const cit = f.citation || {{}};
-    const rev = getReview(f.finding_id);
-    const quoteText = cit.verified_quote || cit.claimed_quote || "(No verbatim quote recorded)";
-    const verifiedBadge = cit.verified
-      ? '<span class="badge st-approved">VERIFIED ON PDF</span>'
-      : '<span class="badge sev-medium">UNVERIFIED (' + esc(cit.verification_status || "unknown") + ')</span>';
-    const warnHtml = cit.warning ? '<div class="quote-warn">&#9888; ' + esc(cit.warning) + '</div>' : '';
-
-    const rawEntries = Object.entries(f.raw_record || {{}});
-    const kvHtml = rawEntries.length
-      ? rawEntries.map(([k, v]) =>
-          '<div class="kv-k">' + esc(k) + '</div><div class="kv-v">' +
-          esc(typeof v === "object" && v !== null ? JSON.stringify(v) : String(v)) + '</div>'
-        ).join("")
-      : '<div class="kv-k">record</div><div class="kv-v">(empty)</div>';
-
-    let s1Html = "";
-    if (f.s1_receipt) {{
-      const r = f.s1_receipt;
-      const probsStr = r.probabilities ? " | probs=" + JSON.stringify(r.probabilities) : "";
-      const choiceStr = r.choice ? " | choice=" + r.choice : "";
-      s1Html =
-        '<div class="s1-box">' +
-        '<strong>System-1 Receipt:</strong> backend=' + esc(r.backend) +
-        ' (' + esc(r.model || r.backend) + ') | P=' + Number(r.probability || 0).toFixed(4) +
-        ' [' + esc(r.bucket) + ']' + esc(choiceStr) + esc(probsStr) +
-        ' | tokens~' + esc(r.input_tokens_est ?? 0) +
-        ' | est=$' + Number(r.est_cost_usd || 0).toFixed(6) +
-        '</div>';
-    }}
-
-    const rowLabel = (f.source_row !== null && f.source_row !== undefined && f.source_row !== "")
-      ? (" · row " + f.source_row) : "";
-
-    return (
-      '<div class="drawer" data-fid="' + esc(f.finding_id) + '">' +
-        '<div class="drawer-header">' +
-          '<div class="drawer-title">' + esc(f.finding_id) + ' · ' + esc(f.rule_title || f.rule_id) +
-          ' <span style="color:var(--text-muted);font-weight:400;">(' + esc(f.rule_id) + ')</span></div>' +
-          '<div class="drawer-controls">' +
-            '<input type="text" class="note-input" data-action="note" value="' + esc(rev.note || "") + '" placeholder="Auditor note (optional)...">' +
-            '<button type="button" class="btn btn-approve' + (rev.status === "APPROVED" ? " active" : "") + '" data-action="approve">Stage / Approve</button>' +
-            '<button type="button" class="btn btn-dismiss' + (rev.status === "DISMISSED" ? " active" : "") + '" data-action="dismiss">Dismiss</button>' +
-            (rev.status !== "PENDING" ? '<button type="button" class="btn" data-action="reset">Reset</button>' : '') +
-          '</div>' +
-        '</div>' +
-        '<div class="drawer-grid">' +
-          '<div class="proof-card">' +
-            '<h4>1. Exact Math / Deterministic Formula</h4>' +
-            '<div class="formula-box">' + esc(f.formula || "") + '</div>' +
-            '<div><strong>Summary:</strong> ' + esc(f.summary || "") + '</div>' +
-          '</div>' +
-          '<div class="proof-card">' +
-            '<h4>2. Verbatim Document Proof ' + verifiedBadge + '</h4>' +
-            '<div class="quote-meta"><strong>Doc:</strong> ' + esc(cit.doc || "—") +
-              ' · <strong>Clause:</strong> ' + esc(cit.clause_ref || "—") +
-              ' · <strong>Page:</strong> ' + esc(fmtPages(cit.pages)) + '</div>' +
-            '<blockquote class="quote-block">' + esc(quoteText) + '</blockquote>' +
-            warnHtml +
-          '</div>' +
-          '<div class="proof-card">' +
-            '<h4>3. Raw Source Record &amp; Decision-2 Receipt</h4>' +
-            '<div class="raw-meta">source=' + esc(f.source_file || f.source_table || "ledger") +
-              ' (table: ' + esc(f.source_table || "—") + ')' + esc(rowLabel) +
-              ' · conf=' + (Number(f.confidence || 0) * 100).toFixed(1) + '%</div>' +
-            '<div class="kv-grid">' + kvHtml + '</div>' +
-            s1Html +
-          '</div>' +
-        '</div>' +
-      '</div>'
-    );
-  }}
-
-  function renderTable() {{
-    const tbody = document.getElementById("exc-tbody");
-    const emptyEl = document.getElementById("empty-state");
-    const visible = getVisibleFindings();
-    if (!visible.length) {{
-      tbody.innerHTML = "";
-      emptyEl.style.display = "block";
-      return;
-    }}
-    emptyEl.style.display = "none";
-
-    const rowsHtml = [];
-    for (const f of visible) {{
-      const fid = f.finding_id;
-      const isOpen = openDrawers.has(fid);
-      const rev = getReview(fid);
-      const cit = f.citation || {{}};
-      const sevClass = f.severity === "high" ? "sev-high" : (f.severity === "low" ? "sev-low" : "sev-medium");
-      const bktClass = f.bucket === "HIGH_CONFIDENCE" ? "bkt-hc" : "bkt-nr";
-      const bktLabel = f.bucket === "HIGH_CONFIDENCE" ? "HIGH" : "REVIEW";
-      const stClass = rev.status === "APPROVED" ? "st-approved" : (rev.status === "DISMISSED" ? "st-dismissed" : "st-pending");
-      const citeDot = cit.verified ? '<span class="cite-dot cite-ok" title="Verified against indexed PDF"></span>' : '<span class="cite-dot cite-bad" title="Unverified citation"></span>';
-      const clauseLabel = (cit.clause_ref || "—") + " · " + fmtPages(cit.pages);
-
-      rowsHtml.push(
-        '<tr class="exc-row' + (isOpen ? " is-open" : "") + (rev.status === "DISMISSED" ? " is-dismissed" : "") + '" data-fid="' + esc(fid) + '" tabindex="0" aria-expanded="' + (isOpen ? "true" : "false") + '">' +
-          '<td><span class="caret">&#9654;</span><span class="badge ' + sevClass + '">' + esc(f.severity) + '</span></td>' +
-          '<td><span class="badge ' + bktClass + '">' + bktLabel + '</span></td>' +
-          '<td>' + esc(f.category || "general") + '</td>' +
-          '<td class="mono-id">' + esc(f.record_id) + '</td>' +
-          '<td class="num">' + esc(fmtUsd(f.overcharge_usd)) + '</td>' +
-          '<td class="num">' + (Number(f.confidence || 0) * 100).toFixed(0) + '%</td>' +
-          '<td class="clause-cell">' + citeDot + esc(clauseLabel) + '</td>' +
-          '<td class="summary-cell" title="' + esc(f.summary || "") + '">' + esc(f.summary || "") + '</td>' +
-          '<td><span class="badge ' + stClass + '">' + esc(rev.status) + '</span></td>' +
-        '</tr>'
-      );
-
-      if (isOpen) {{
-        rowsHtml.push('<tr class="drawer-row" data-drawer-for="' + esc(fid) + '"><td colspan="9">' + renderDrawerHtml(f) + '</td></tr>');
-      }}
-    }}
-
-    tbody.innerHTML = rowsHtml.join("");
-
-    tbody.querySelectorAll("tr.exc-row").forEach(tr => {{
-      const toggle = () => {{
-        const fid = tr.getAttribute("data-fid");
-        if (openDrawers.has(fid)) openDrawers.delete(fid);
-        else openDrawers.add(fid);
-        renderTable();
-      }};
-      tr.addEventListener("click", toggle);
-      tr.addEventListener("keydown", ev => {{
-        if (ev.key === "Enter" || ev.key === " ") {{
-          ev.preventDefault();
-          toggle();
-        }}
-      }});
-    }});
-
-    tbody.querySelectorAll(".drawer").forEach(drawer => {{
-      const fid = drawer.getAttribute("data-fid");
-      const approveBtn = drawer.querySelector('[data-action="approve"]');
-      const dismissBtn = drawer.querySelector('[data-action="dismiss"]');
-      const resetBtn = drawer.querySelector('[data-action="reset"]');
-      const noteInput = drawer.querySelector('[data-action="note"]');
-
-      if (approveBtn) approveBtn.addEventListener("click", e => {{ e.stopPropagation(); setReview(fid, "APPROVED"); }});
-      if (dismissBtn) dismissBtn.addEventListener("click", e => {{ e.stopPropagation(); setReview(fid, "DISMISSED"); }});
-      if (resetBtn) resetBtn.addEventListener("click", e => {{ e.stopPropagation(); setReview(fid, "PENDING"); }});
-      if (noteInput) {{
-        noteInput.addEventListener("click", e => e.stopPropagation());
-        noteInput.addEventListener("change", e => {{
-          const cur = getReview(fid);
-          reviewState[fid] = {{ status: cur.status, note: e.target.value }};
-          saveReview();
-        }});
-      }}
-    }});
-  }}
-
-  function renderRulesFooter() {{
-    const tbody = document.getElementById("rules-tbody");
-    const sumEl = document.getElementById("rules-summary");
-    sumEl.textContent = "Rule Execution & Citation Verification Audit Trail (" + RULES.length + " rules)";
-    tbody.innerHTML = RULES.map(r => {{
-      const exp = Number(r.high_confidence_exposure_usd || 0) + Number(r.needs_review_exposure_usd || 0);
-      const citeCell = r.citation_verified
-        ? '<span class="badge st-approved">VERIFIED</span>'
-        : '<span class="badge sev-medium" title="' + esc(r.citation_warning || "") + '">' + esc(r.citation_status) + '</span>';
-      const errNote = r.error ? ' <span class="badge sev-high" title="' + esc(r.error) + '">ERROR</span>' : '';
-      return (
-        '<tr>' +
-          '<td class="mono-id">' + esc(r.rule_id) + errNote + '</td>' +
-          '<td>' + esc(r.check_type) + '</td>' +
-          '<td>' + esc(r.title) + '</td>' +
-          '<td class="num">' + Number(r.rows_scanned || 0).toLocaleString() + '</td>' +
-          '<td class="num">' + Number(r.high_confidence_count || 0) + '</td>' +
-          '<td class="num">' + Number(r.needs_review_count || 0) + '</td>' +
-          '<td class="num">' + Number(r.clean_count || 0).toLocaleString() + '</td>' +
-          '<td class="num">' + esc(fmtUsd(exp)) + '</td>' +
-          '<td>' + citeCell + '</td>' +
-          '<td class="num">' + Number(r.runtime_ms || 0).toFixed(1) + 'ms</td>' +
-        '</tr>'
-      );
-    }}).join("");
-  }}
-
-  // Sorting
-  document.querySelectorAll(".exc-table thead th.sortable").forEach(th => {{
-    th.addEventListener("click", function() {{
-      const k = th.getAttribute("data-sort");
-      if (sortKey === k) sortDir *= -1;
-      else {{ sortKey = k; sortDir = (k === "overcharge_usd" || k === "confidence") ? -1 : 1; }}
-      renderTable();
-    }});
-  }});
-
-  // Search
-  document.getElementById("search-input").addEventListener("input", function(e) {{
-    searchQuery = e.target.value || "";
-    renderTable();
-  }});
-
-  // Export Reviewed CSV
-  function csvCell(v) {{
-    const s = String(v == null ? "" : v);
-    return /[",\\r\\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
-  }}
-  document.getElementById("export-csv-btn").addEventListener("click", function() {{
-    const cols = [
-      "finding_id", "review_status", "reviewer_note", "severity", "bucket", "category",
-      "rule_id", "record_id", "source_file", "source_row", "exposure_usd", "confidence",
-      "clause_ref", "doc_name", "pdf_pages", "citation_verified", "verbatim_quote",
-      "formula", "summary", "receipt_sha256"
-    ];
-    const lines = [cols.map(csvCell).join(",")];
-    for (const f of FINDINGS) {{
-      const rev = getReview(f.finding_id);
-      const cit = f.citation || {{}};
-      lines.push([
-        f.finding_id,
-        rev.status,
-        rev.note || "",
-        f.severity,
-        f.bucket,
-        f.category,
-        f.rule_id,
-        f.record_id,
-        f.source_file || f.source_table || "",
-        f.source_row == null ? "" : f.source_row,
-        Number(f.overcharge_usd || 0).toFixed(2),
-        Number(f.confidence || 0).toFixed(4),
-        cit.clause_ref || "",
-        cit.doc || "",
-        Array.isArray(cit.pages) ? cit.pages.join(",") : "",
-        cit.verified ? "true" : "false",
-        cit.verified_quote || cit.claimed_quote || "",
-        f.formula || "",
-        f.summary || "",
-        REPORT.receipt_sha256 || ""
-      ].map(csvCell).join(","));
-    }}
-    const blob = new Blob([lines.join("\\r\\n")], {{ type: "text/csv;charset=utf-8;" }});
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = (REPORT.rulebook_id || "audit") + "_reviewed.csv";
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }});
-
-  buildFilterPills();
-  updateStagedReadout();
-  renderTable();
-  renderRulesFooter();
-}})();
-</script>
+<script type="application/json" id="packet-meta">{meta_json}</script>
+<script>{_INLINE_JS}</script>
 </body>
 </html>
 """
@@ -1260,11 +1483,11 @@ def render_proof_packet(
     csv_path = out / "audit_export.csv"
     json_path = out / "audit_report.json"
 
-    html_path.write_text(_build_html(report_dict), encoding="utf-8")
+    atomic_write_text(html_path, _build_html(report_dict))
     _write_csv(report_dict, csv_path)
-    json_path.write_text(
-        json.dumps(report_dict, indent=2, ensure_ascii=False) + "\n",
-        encoding="utf-8",
+    atomic_write_text(
+        json_path,
+        json.dumps(report_dict, indent=2, ensure_ascii=False, default=str) + "\n",
     )
 
     return {

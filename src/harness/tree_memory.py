@@ -25,6 +25,8 @@ import sqlite3
 import time
 from typing import Any, TYPE_CHECKING
 
+from ._util import sqlite_readonly_uri
+
 if TYPE_CHECKING:
     from .system1 import System1Client
 
@@ -49,10 +51,12 @@ _RE_PATH_OR_SQL = re.compile(
 _RE_UPPER_KV = re.compile(
     r"\b[A-Z][A-Z0-9_]{2,}=(?:\[[^\]]{1,80}\]|\"[^\"]{1,80}\"|'[^']{1,80}'|[^\s,;)`\"']{1,80})"
 )
+# Generic lowercase `key=value` facts (e.g. `exact_val=V1`, `retry_limit=5`). Deliberately NOT keyed
+# to any benchmark-specific needle vocabulary. The negative lookbehind skips URL query strings and
+# CLI flags (`?a=b`, `--out=x`, `path/k=v`).
 _RE_LOWER_KV = re.compile(
-    r"\b(?:anomaly_code|listen_port|token_format|checksum|header|footer|backoff|forbidden)[a-z0-9_]*="
-    r"(?:\[[^\]]{1,80}\]|\"[^\"]{1,80}\"|'[^']{1,80}'|[^\s,;)`\"']{1,80})",
-    re.IGNORECASE,
+    r"(?<![\w./?&:-])[a-z][a-z0-9_]{1,40}="
+    r"(?:\[[^\]]{1,80}\]|\"[^\"]{1,80}\"|'[^']{1,80}'|[^\s,;)`\"'&]{1,80})"
 )
 _RE_HASH_DIGEST = re.compile(r"\b(?:sha256|sha512|sha1|md5):[0-9a-fA-F]{8,64}\b", re.IGNORECASE)
 _RE_HEADER_KV = re.compile(
@@ -111,18 +115,25 @@ def _dedupe_preserve(items: list[str], limit: int) -> list[str]:
     return out
 
 
-def _is_meta_or_deprecated_line(line: str) -> bool:
+def _is_harness_meta_line(line: str) -> bool:
+    """Return True only for harness-injected meta lines (loop nudges, System-1 notes, tool envelopes).
+
+    Legitimate workspace content such as "deprecated" or "do not use" lines is NEVER dropped: those
+    are often exactly the facts an agent must remember.
+    """
     low = line.lower()
     if (
-        "deprecated" in low
-        or "do not use" in low
-        or "loop detected:" in low
+        "loop detected:" in low
         or "[system-1" in low
         or '"name": "bash"' in low
         or '"tool": "bash"' in low
     ):
         return True
     return False
+
+
+# Backward-compatible alias (no longer filters "deprecated"/"do not use" content)
+_is_meta_or_deprecated_line = _is_harness_meta_line
 
 
 def _clean_leaf_text(role: str, content: str, tool_name: str | None = None) -> str:
@@ -153,7 +164,7 @@ def _clean_leaf_text(role: str, content: str, tool_name: str | None = None) -> s
         body_lines = lines[1:] if (lines and lines[0].startswith("[exit_code=")) else lines
         useful = [
             ln for ln in body_lines
-            if not ln.startswith("[stderr]") and not _is_meta_or_deprecated_line(ln)
+            if not ln.startswith("[stderr]") and not _is_harness_meta_line(ln)
         ]
         if not useful:
             return ""
@@ -174,8 +185,8 @@ def extract_deterministic_facts(text: str, extra_blobs: list[str] | None = None)
     clauses = _RE_CLAUSE_OR_PAGE.findall(text)
     paths_sql = _RE_PATH_OR_SQL.findall(text)
 
-    # Filter out deprecated/meta lines before extracting canonical key-value specs
-    clean_lines = [ln for ln in (text or "").splitlines() if not _is_meta_or_deprecated_line(ln)]
+    # Filter out harness meta lines before extracting canonical key-value specs
+    clean_lines = [ln for ln in (text or "").splitlines() if not _is_harness_meta_line(ln)]
     clean_text = "\n".join(clean_lines)
 
     kvs: list[str] = []
@@ -268,26 +279,62 @@ class TreeMemory:
                 self.conn.execute("PRAGMA journal_mode=WAL;")
             self.conn.execute("PRAGMA synchronous=NORMAL;")
             self._init_schema()
-        self._current_epoch = self._load_current_epoch()
-        self._blob_counter = self._load_blob_counter()
         self._branch_start_turn_id: int = 0
         self._branch_start_epoch: int = 0
+        self._load_branch_meta()
+        self._current_epoch = max(self._load_current_epoch(), self._branch_start_epoch)
+        self._blob_counter = self._load_blob_counter()
 
     @staticmethod
     def _connect_readonly(db_path: str) -> sqlite3.Connection:
-        """Open a SQLite TreeMemory DB read-only, falling back to immutable=1 inside ro bwrap mounts."""
+        """Open a SQLite TreeMemory DB strictly read-only via a properly URI-encoded `mode=ro` URI.
+
+        There is deliberately NO silent `immutable=1` fallback: immutable mode disables locking and
+        change detection, so a concurrently-written DB could be read torn/corrupt without error.
+        """
+        conn = sqlite3.connect(sqlite_readonly_uri(db_path), uri=True, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
         try:
-            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, check_same_thread=False)
-            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA query_only = ON")
             conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
-            return conn
+        except Exception:
+            conn.close()
+            raise
+        return conn
+
+    def _load_branch_meta(self) -> None:
+        """Load persisted fresh-branch boundaries from SQLite metadata (if present)."""
+        try:
+            rows = self.conn.execute(
+                "SELECT key, value FROM memory_meta WHERE key IN ('branch_start_turn_id', 'branch_start_epoch')"
+            ).fetchall()
         except sqlite3.OperationalError:
-            conn = sqlite3.connect(
-                f"file:{db_path}?mode=ro&immutable=1", uri=True, check_same_thread=False
-            )
-            conn.row_factory = sqlite3.Row
-            conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
-            return conn
+            return
+        for r in rows:
+            try:
+                val = int(r["value"])
+            except (TypeError, ValueError):
+                continue
+            if r["key"] == "branch_start_turn_id":
+                self._branch_start_turn_id = max(0, val)
+            elif r["key"] == "branch_start_epoch":
+                self._branch_start_epoch = max(0, val)
+
+    def _save_branch_meta(self) -> None:
+        if self.read_only:
+            return
+        self.conn.executemany(
+            "INSERT OR REPLACE INTO memory_meta (key, value) VALUES (?, ?)",
+            [
+                ("branch_start_turn_id", str(self._branch_start_turn_id)),
+                ("branch_start_epoch", str(self._branch_start_epoch)),
+            ],
+        )
+        self.conn.commit()
+
+    @property
+    def branch_start_turn_id(self) -> int:
+        return self._branch_start_turn_id
 
     def checkpoint(self) -> None:
         """Flush WAL frames into the main SQLite file so read-only bwrap readers see all writes."""
@@ -380,6 +427,11 @@ class TreeMemory:
                 page_number UNINDEXED,
                 printed_page UNINDEXED,
                 text
+            );
+
+            CREATE TABLE IF NOT EXISTS memory_meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
             );
             """
         )
@@ -609,15 +661,21 @@ class TreeMemory:
         return node_id
 
     def _cascade_rollups(self, level: int) -> None:
-        """Maintain O(log_B N) frontier: whenever B orphan nodes exist at `level`, merge to `level+1`."""
+        """Maintain O(log_B N) frontier: whenever B orphan nodes exist at `level`, merge to `level+1`.
+
+        Only nodes belonging to the ACTIVE branch (`start_turn >= branch_start_turn_id`) are
+        eligible. Pre-branch nodes stay sealed as archived history; mixing them into a new parent
+        would yield a node whose `start_turn` precedes the branch boundary, which the renderer then
+        filters out, silently dropping Branch-2 history from the prompt.
+        """
         while True:
             orphans = self.conn.execute(
                 """
                 SELECT * FROM tree_nodes
-                WHERE level = ? AND parent_id IS NULL
+                WHERE level = ? AND parent_id IS NULL AND start_turn >= ?
                 ORDER BY start_turn ASC
                 """,
-                (level,),
+                (level, self._branch_start_turn_id),
             ).fetchall()
             if len(orphans) < self.branch_factor:
                 break
@@ -727,6 +785,7 @@ class TreeMemory:
         self._current_epoch += 1
         self._branch_start_turn_id = next_turn_id
         self._branch_start_epoch = self._current_epoch
+        self._save_branch_meta()
         return next_turn_id
 
     def render_pinned_messages(
@@ -938,40 +997,96 @@ class TreeMemory:
         path: str | Path,
         doc_id: str | None = None,
     ) -> dict[str, Any]:
-        """Index a 1-indexed pages JSON file (e.g. `contract_pages.json`) into SQLite + FTS5 + TOC tree."""
+        """Index a 1-indexed pages JSON file (e.g. `contract_pages.json`) into SQLite + FTS5 + TOC tree.
+
+        Supports:
+        - single-doc: a bare list of pages, or `{"pages": [...]}` sharing one doc_id;
+        - multi-doc (`ingest.py` `documents_pages.json`): a `documents` array (each with `doc_id` and
+          `pages`) and/or a flat `pages` list whose pages carry their own `doc_id`.
+        Each document is indexed under its own doc_id, and duplicate `(doc_id, page_number)` pairs are
+        de-duplicated (first occurrence wins) so indexing never fails with `UNIQUE constraint failed`.
+        """
         p = Path(path)
         data = json.loads(p.read_text(encoding="utf-8"))
 
+        docs: list[tuple[str, str, list[dict[str, Any]], dict[str, Any]]] = []
         if isinstance(data, list):
-            pages = data
+            pages_list = [pg for pg in data if isinstance(pg, dict)]
             title = p.stem
-            metadata: dict[str, Any] = {}
+            base_meta: dict[str, Any] = {}
         elif isinstance(data, dict):
-            pages = data.get("pages") or []
+            pages_list = [pg for pg in (data.get("pages") or []) if isinstance(pg, dict)]
             title = str(data.get("document_title") or data.get("title") or p.stem)
-            metadata = {
-                k: v
-                for k, v in data.items()
-                if k not in ("pages",)
-            }
+            base_meta = {k: v for k, v in data.items() if k not in ("pages", "documents")}
         else:
             raise ValueError(f"Unsupported pages JSON format in {path}")
 
-        resolved_doc_id = doc_id or p.stem
+        doc_entries = data.get("documents") if isinstance(data, dict) else None
+        page_doc_ids = {str(pg["doc_id"]) for pg in pages_list if pg.get("doc_id") not in (None, "")}
+        is_multi = (isinstance(doc_entries, list) and len(doc_entries) > 0) or len(page_doc_ids) > 1
 
+        if not is_multi:
+            single_id = doc_id or (next(iter(page_doc_ids)) if page_doc_ids else None) or p.stem
+            docs.append((single_id, title, pages_list, base_meta))
+        else:
+            prefix = f"{doc_id}/" if doc_id else ""
+            seen_doc_ids: set[str] = set()
+            if isinstance(doc_entries, list):
+                for i, d in enumerate(doc_entries, start=1):
+                    if not isinstance(d, dict):
+                        continue
+                    sub_id = str(d.get("doc_id") or f"{p.stem}_{i}")
+                    d_pages = d.get("pages")
+                    if not isinstance(d_pages, list):
+                        d_pages = [pg for pg in pages_list if str(pg.get("doc_id") or "") == sub_id]
+                    d_title = str(
+                        d.get("title") or d.get("document_title") or d.get("source_file") or sub_id
+                    )
+                    d_meta = {k: v for k, v in d.items() if k != "pages"}
+                    docs.append((prefix + sub_id, d_title, [pg for pg in d_pages if isinstance(pg, dict)], d_meta))
+                    seen_doc_ids.add(sub_id)
+            # Flat pages whose doc_id was not covered by a `documents` entry
+            grouped: dict[str, list[dict[str, Any]]] = {}
+            for pg in pages_list:
+                sub_id = str(pg.get("doc_id") or p.stem)
+                if sub_id in seen_doc_ids:
+                    continue
+                grouped.setdefault(sub_id, []).append(pg)
+            for sub_id, g_pages in grouped.items():
+                g_title = str(g_pages[0].get("source_file") or sub_id) if g_pages else sub_id
+                docs.append((prefix + sub_id, g_title, g_pages, {"doc_id": sub_id}))
+
+        results = [
+            self._index_single_doc(d_id, d_title, p, d_pages, d_meta)
+            for d_id, d_title, d_pages, d_meta in docs
+        ]
+        self.conn.commit()
+        if len(results) == 1:
+            return results[0]
+        return {
+            "doc_id": results[0]["doc_id"] if results else None,
+            "doc_ids": [r["doc_id"] for r in results],
+            "doc_count": len(results),
+            "title": title,
+            "page_count": sum(r["page_count"] for r in results),
+            "articles": sum(r["articles"] for r in results),
+            "sections": sum(r["sections"] for r in results),
+            "documents": results,
+        }
+
+    def _index_single_doc(
+        self,
+        resolved_doc_id: str,
+        title: str,
+        p: Path,
+        pages: list[dict[str, Any]],
+        metadata: dict[str, Any],
+    ) -> dict[str, Any]:
         # Clear any existing index for this doc_id
         self.conn.execute("DELETE FROM contract_pages WHERE doc_id = ?", (resolved_doc_id,))
         self.conn.execute("DELETE FROM contract_sections WHERE doc_id = ?", (resolved_doc_id,))
         self.conn.execute("DELETE FROM contract_pages_fts WHERE doc_id = ?", (resolved_doc_id,))
         self.conn.execute("DELETE FROM contract_docs WHERE doc_id = ?", (resolved_doc_id,))
-
-        self.conn.execute(
-            """
-            INSERT INTO contract_docs (doc_id, title, source_path, page_count, metadata_json)
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            (resolved_doc_id, title, str(p), len(pages), json.dumps(metadata, ensure_ascii=False)),
-        )
 
         page_rows: list[tuple[Any, ...]] = []
         fts_rows: list[tuple[Any, ...]] = []
@@ -979,9 +1094,17 @@ class TreeMemory:
         subsections: list[dict[str, Any]] = []
         seen_articles: set[str] = set()
         seen_sections: set[str] = set()
+        seen_pages: set[int] = set()
 
         for idx, pg in enumerate(pages, start=1):
-            page_num = int(pg.get("page_number") or pg.get("page") or idx)
+            try:
+                page_num = int(pg.get("page_number") or pg.get("page") or idx)
+            except (TypeError, ValueError):
+                page_num = idx
+            if page_num in seen_pages:
+                # Duplicate (doc_id, page_number): keep the first occurrence, never crash indexing
+                continue
+            seen_pages.add(page_num)
             printed = pg.get("printed_page")
             printed_str = str(printed) if printed is not None else ""
             text = str(pg.get("text") or "")
@@ -1089,6 +1212,19 @@ class TreeMemory:
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             section_rows,
+        )
+        self.conn.execute(
+            """
+            INSERT INTO contract_docs (doc_id, title, source_path, page_count, metadata_json)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                resolved_doc_id,
+                title,
+                str(p),
+                len(page_rows),
+                json.dumps(metadata, ensure_ascii=False, default=str),
+            ),
         )
         self.conn.commit()
         return {

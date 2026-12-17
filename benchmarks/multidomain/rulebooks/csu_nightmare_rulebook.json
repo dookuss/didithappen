@@ -1,8 +1,9 @@
 {
+  "schema_version": "1.0",
   "rulebook_id": "csu_cmar_nightmare_folder_v1",
   "domain": "nightmare_folder",
   "title": "Multi-Format Nightmare Folder Audit \u2014 CSU CMAR GMP + Ragged CSV + Messy XLSX + DOCX + OCR Scan",
-  "description": "End-to-end 1-command audit over 5 chaotic formats using deterministic CSU Art. 6-8 math, _entity_clusters Walsh deduplication, Tesseract OCR extraction, and live gemini-decision-2 semantic scoring.",
+  "description": "End-to-end 1-command audit over 5 chaotic formats using deterministic CSU Art. 6-8 math, _entity_clusters vendor deduplication, Tesseract OCR extraction, and calibrated System-1 semantic scoring.",
   "contract_doc": "CSU_CMAR_Contract_Excerpt_Articles_6_to_8.pdf",
   "rules": [
     {
@@ -50,7 +51,7 @@
     {
       "rule_id": "NIGHTMARE_SPLIT_DIRECT_VOUCHERS",
       "category": "split_purchase_fragmenting",
-      "title": "Split-Purchase Direct Vouchers Just Below $10,000 Micro-Purchase Threshold",
+      "title": "Split-Purchase Direct Vouchers Within Rolling 7-Day Window Below $10,000 Threshold",
       "severity": "high",
       "check_type": "sql_assertion",
       "contract_citation": {
@@ -58,12 +59,12 @@
         "pages": [
           1
         ],
-        "clause_ref": "Field Memo \u00a74 (citing SCAG Manual \u00a73.H p.14) \u2014 Split-Purchase Prohibition",
+        "clause_ref": "Field Accounting Policy \u2014 Split-Purchase Fragmenting Prohibition",
         "verbatim_quote": "prohibiting splitting/fragmenting of purchases"
       },
       "params": {
         "source_table": "field_disbursements_ragged_bom",
-        "sql": "WITH dv_micro AS (  SELECT f.voucher_no, f.vendor_name, f.check_date, f.raw_amount,          f._source_file, f._source_row,          COALESCE(ec.cluster_id, LOWER(TRIM(f.vendor_name))) AS vendor_cluster,          COALESCE(ec.canonical_name, f.vendor_name) AS canonical_vendor   FROM field_disbursements_ragged_bom f   LEFT JOIN _entity_clusters ec ON f.vendor_name = ec.raw_variant   WHERE UPPER(COALESCE(f.contract_ref_raw, '')) = 'DV'     AND f.raw_amount > 0 AND f.raw_amount < 10000.0) SELECT MIN(voucher_no) AS record_id, canonical_vendor AS vendor_name,        COUNT(*) AS voucher_count, MIN(check_date) AS first_date, MAX(check_date) AS last_date,        CAST(JULIANDAY(MAX(check_date)) - JULIANDAY(MIN(check_date)) AS INTEGER) AS span_days,        ROUND(SUM(raw_amount), 2) AS overcharge_usd,        GROUP_CONCAT(voucher_no, ', ') AS vouchers_joined,        MIN(_source_file) AS _source_file, MIN(_source_row) AS _source_row FROM dv_micro GROUP BY vendor_cluster HAVING COUNT(*) >= 3 AND SUM(raw_amount) >= 10000.0    AND (JULIANDAY(MAX(check_date)) - JULIANDAY(MIN(check_date))) <= 7",
+        "sql": "WITH dv_micro AS (  SELECT f.voucher_no, f.vendor_name, f.check_date, f.raw_amount,          f._source_file, f._source_row,          COALESCE(ec.cluster_id, LOWER(TRIM(f.vendor_name))) AS vendor_cluster,          COALESCE(ec.canonical_name, f.vendor_name) AS canonical_vendor   FROM field_disbursements_ragged_bom f   LEFT JOIN _entity_clusters ec ON f.vendor_name = ec.raw_variant   WHERE UPPER(COALESCE(f.contract_ref_raw, '')) = 'DV'     AND f.raw_amount > 0 AND f.raw_amount < 10000.0     AND f.check_date IS NOT NULL), windows AS (  SELECT a.vendor_cluster,          a.canonical_vendor AS vendor_name,          a.check_date AS window_start,          COUNT(*) AS voucher_count,          MIN(b.voucher_no) AS record_id,          MIN(b.check_date) AS first_date,          MAX(b.check_date) AS last_date,          CAST(JULIANDAY(MAX(b.check_date)) - JULIANDAY(MIN(b.check_date)) AS INTEGER) AS span_days,          ROUND(SUM(b.raw_amount), 2) AS overcharge_usd,          GROUP_CONCAT(b.voucher_no, ', ') AS vouchers_joined,          MIN(b._source_file) AS _source_file,          MIN(b._source_row) AS _source_row   FROM (SELECT DISTINCT vendor_cluster, canonical_vendor, check_date FROM dv_micro) a   JOIN dv_micro b     ON b.vendor_cluster = a.vendor_cluster    AND JULIANDAY(b.check_date) >= JULIANDAY(a.check_date)    AND JULIANDAY(b.check_date) <= JULIANDAY(a.check_date) + 7   GROUP BY a.vendor_cluster, a.check_date   HAVING COUNT(*) >= 3 AND SUM(b.raw_amount) >= 10000.0) SELECT record_id, vendor_name, voucher_count, first_date, last_date,        span_days, overcharge_usd, vouchers_joined, _source_file, _source_row FROM windows WHERE window_start = (  SELECT MIN(w2.window_start) FROM windows w2 WHERE w2.vendor_cluster = windows.vendor_cluster)",
         "formula_template": "{voucher_count} Direct Vouchers ({vouchers_joined}) to {vendor_name} over {span_days}d ({first_date}..{last_date}) aggregate=${overcharge_usd:,.2f} >= $10,000",
         "summary_template": "{record_id} ({vendor_name}): {voucher_count} split Direct Vouchers ({vouchers_joined}) within {span_days} days totaling ${overcharge_usd:,.2f}."
       }
@@ -71,7 +72,7 @@
     {
       "rule_id": "CSU_OCR_RETENTION_WAIVER_S1",
       "category": "ocr_unwithheld_5pct_retention",
-      "title": "OCR Scanned Invoice Unwithheld 5% Mandatory Retention (Live S1)",
+      "title": "OCR Scanned Invoice Unwithheld 5% Mandatory Retention (Semantic S1)",
       "severity": "high",
       "check_type": "s1_semantic_filter",
       "contract_citation": {
@@ -88,7 +89,7 @@
         "amount_col": "unwithheld_retention_usd",
         "candidate_sql": "SELECT parsed_invoice_no, doc_id, source_file, page_number, ocr_used,        parsed_total_usd, parsed_retainage_pct,        ROUND(COALESCE(parsed_total_usd, 0.0) * 0.05, 2) AS unwithheld_retention_usd,        text, _source_file, _source_row FROM _document_pages WHERE ocr_used = 1 AND parsed_total_usd > 0",
         "item_template": "OCR Scanned Invoice {parsed_invoice_no} ({source_file} p.{page_number}, Total=${parsed_total_usd}):\n{text}",
-        "statement": "Does this OCR-extracted contractor invoice waive or fail to withhold the required 5% contractual retainage/retention (showing 0% or $0.00 retainage withheld)?",
+        "statement": "Under a construction contract requiring 5% mandatory retention on partial payment requests, does this OCR-extracted contractor invoice waive or fail to withhold the required 5% retainage/retention (showing 0% or $0.00 retainage withheld)?",
         "high_threshold": 0.85,
         "review_threshold": 0.4,
         "batch_size": 8,
@@ -98,16 +99,16 @@
     {
       "rule_id": "CSU_OCR_DUP_MOBILIZATION_S1",
       "category": "ocr_duplicate_mobilization",
-      "title": "OCR Scanned Invoice Duplicate Mobilization Cross-Matched to Pay Apps (Live S1)",
+      "title": "OCR Scanned Invoice Duplicate Mobilization Cross-Matched to Pay Apps (Semantic S1)",
       "severity": "high",
       "check_type": "s1_semantic_filter",
       "contract_citation": {
-        "doc": "SCAN_20250214_Walsh_Inv_90482_OCR_ONLY.pdf",
+        "doc": "CSU_CMAR_Contract_Excerpt_Articles_6_to_8.pdf",
         "pages": [
-          1
+          8
         ],
-        "clause_ref": "OCR Scanned Invoice INV-90482 Line 03 vs Pay App PA-027",
-        "verbatim_quote": "Site Mobilization and Temporary Field Trailer"
+        "clause_ref": "CSU CMAR Art. 8.05 (Excerpt p.8 / Contract p.55) \u2014 Partial Payments Based on Approved Schedule of Values",
+        "verbatim_quote": "base the partial payment request on the approved schedule of values for the cost of the Work completed"
       },
       "params": {
         "table": "pay_apps",
@@ -115,17 +116,17 @@
         "amount_col": "gross_amount",
         "candidate_sql": "SELECT pa.pay_app_id, pa.voucher_ref, pa.vendor_name_raw, pa.check_date, pa.gross_amount,        dp.parsed_invoice_no, dp.parsed_mobilization_usd, dp.text AS ocr_text,        pa._source_file, pa._source_row FROM pay_apps pa JOIN _document_pages dp ON dp.ocr_used = 1 WHERE (dp.parsed_pay_app_ref = pa.pay_app_id        OR (dp.parsed_mobilization_usd IS NOT NULL AND ABS(pa.gross_amount - dp.parsed_mobilization_usd) < 0.05))",
         "item_template": "Pay App Row: {pay_app_id} | Voucher: {voucher_ref} | Vendor: {vendor_name_raw} | Date: {check_date} | Gross: ${gross_amount}\nMatched OCR Scan ({parsed_invoice_no}):\n{ocr_text}",
-        "statement": "Does the scanned OCR invoice re-bill a Site Mobilization / Temporary Field Trailer charge that duplicates the matched Pay Application ledger entry for the same dollar amount and reference?",
+        "statement": "Under progress payment rules forbidding duplicate billing of previously billed Work, does this scanned invoice re-bill a mobilization, temporary facility, or lump-sum line item that duplicates the matched Pay Application ledger entry for the same dollar amount and billing reference?",
         "high_threshold": 0.85,
         "review_threshold": 0.4,
         "batch_size": 8,
-        "summary_template": "{pay_app_id} / {parsed_invoice_no} ({vendor_name_raw}): Duplicate mobilization billing of ${overcharge_usd:,.2f} cross-matched between OCR scan and Pay Apps (P={probability:.2f})."
+        "summary_template": "{pay_app_id} / {parsed_invoice_no} ({vendor_name_raw}): Duplicate billing of ${overcharge_usd:,.2f} cross-matched between OCR scan and Pay Apps (P={probability:.2f})."
       }
     },
     {
       "rule_id": "CSU_DOCX_NOC_30D_WAIVER_S1",
       "category": "csu_30d_noc_claim_waiver",
-      "title": "30-Day Post-Notice-of-Completion Claim Waiver in DOCX Field Memo (Live S1)",
+      "title": "30-Day Post-Notice-of-Completion Claim Waiver in Project Memo (Semantic S1)",
       "severity": "medium",
       "check_type": "s1_semantic_filter",
       "contract_citation": {
@@ -141,18 +142,18 @@
         "id_col": "section_id",
         "amount_col": "exposure_usd",
         "candidate_sql": "SELECT section_id, doc_id, source_file, page_number, section_num, section_title,        section_text, extracted_dates_json, date_span_days, 0.0 AS exposure_usd,        _source_file, _source_row FROM _document_sections WHERE file_type = 'docx'",
-        "item_template": "DOCX Memo Section {section_num} ({section_title}) | Extracted Dates: {extracted_dates_json} (Span: {date_span_days} days):\n{section_text}",
-        "statement": "Does this project memo section specifically describe a contractor supplemental delay claim submitted more than 30 calendar days after a County Recorder Notice of Completion recordation date (triggering a 30-day statutory claim waiver)?",
+        "item_template": "Project Memo Section {section_num} ({section_title}) | Extracted Dates: {extracted_dates_json} (Span: {date_span_days} days):\n{section_text}",
+        "statement": "Under a contractual claims-waiver clause barring claims filed more than 30 calendar days after recordation of a Notice of Completion, does this project memo section describe a contractor claim submitted after that 30-day statutory deadline?",
         "high_threshold": 0.85,
         "review_threshold": 0.45,
         "batch_size": 8,
-        "summary_template": "{section_id} ({source_file}): Late supplemental delay claim submitted {date_span_days} days after Notice of Completion (>30-day waiver in CSU Art. 7.01-f, P={probability:.2f})."
+        "summary_template": "{section_id} ({source_file}): Late supplemental claim submitted {date_span_days} days after Notice of Completion (>30-day waiver in CSU Art. 7.01-f, P={probability:.2f})."
       }
     },
     {
       "rule_id": "NIGHTMARE_VENDOR_INVOICES_CAPEX_CONTROL_S1",
       "category": "capex_negative_control",
-      "title": "Vendor Invoices Routine Maintenance CapEx Negative Control (Live S1)",
+      "title": "Vendor Invoices Routine Maintenance vs Excluded Capital Replacements (Semantic S1)",
       "severity": "medium",
       "check_type": "s1_semantic_filter",
       "contract_citation": {
@@ -160,7 +161,7 @@
         "pages": [
           1
         ],
-        "clause_ref": "Field Memo \u00a74 \u2014 Review Vendor_Invoices for Excluded Capital Replacements",
+        "clause_ref": "Field Accounting Policy \u2014 Separation of Excluded Capital Replacements",
         "verbatim_quote": "separate excluded capital replacement items"
       },
       "params": {
@@ -169,7 +170,7 @@
         "amount_col": "billed_amount",
         "candidate_sql": "SELECT invoice_no, vendor_name, account_bucket, invoice_date, billed_amount,        line_description, _source_file, _source_row FROM vendor_invoices WHERE billed_amount >= 500.0",
         "item_template": "Invoice: {invoice_no} | Vendor: {vendor_name} | Account: {account_bucket} | Amount: ${billed_amount} | Line: {line_description}",
-        "statement": "Is this invoice line item a major building capital replacement project (such as full roof replacement, central chiller replacement, elevator modernization, or structural renovation) rather than routine consumable maintenance supplies, refrigerant, filters, tools, or hourly repair labor?",
+        "statement": "Under capital project and operating-expense accounting rules, does this invoice line item represent a major capital replacement or structural building improvement project rather than routine consumable maintenance supplies, spare parts, or recurring service/repair labor?",
         "high_threshold": 0.85,
         "review_threshold": 0.45,
         "batch_size": 16

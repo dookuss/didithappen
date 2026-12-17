@@ -1,0 +1,17 @@
+include LICENSE
+include README.md
+include pyproject.toml
+include mcp_config.example.json
+include plugin.json
+include assets/logo.svg
+recursive-include skills *.md
+recursive-include src/harness *.py
+recursive-include examples/rulebooks *.json
+prune data
+prune results
+prune hf_export
+prune benchmarks
+prune training
+prune .venv
+prune .venv-bench
+global-exclude __pycache__ *.py[cod] *.sqlite *.db *.db-wal *.db-shm .env .env.*

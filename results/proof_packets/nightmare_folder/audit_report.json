@@ -1,14 +1,14 @@
 {
-  "audit_id": "csu_cmar_nightmare_folder_v1_7a9653452f7c",
+  "audit_id": "csu_cmar_nightmare_folder_v1_97560390d6ce",
   "rulebook_id": "csu_cmar_nightmare_folder_v1",
   "domain": "nightmare_folder",
   "title": "Multi-Format Nightmare Folder Audit — CSU CMAR GMP + Ragged CSV + Messy XLSX + DOCX + OCR Scan",
-  "description": "End-to-end 1-command audit over 5 chaotic formats using deterministic CSU Art. 6-8 math, _entity_clusters Walsh deduplication, Tesseract OCR extraction, and live gemini-decision-2 semantic scoring.",
+  "description": "End-to-end 1-command audit over 5 chaotic formats using deterministic CSU Art. 6-8 math, _entity_clusters vendor deduplication, Tesseract OCR extraction, and calibrated System-1 semantic scoring.",
   "ledger_db": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/data/multidomain_workspaces/nightmare_folder_ingested/ingested_ledger.sqlite",
   "docs_path": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/data/multidomain_workspaces/nightmare_folder_ingested/documents.sqlite",
   "s1_backend": "gemini_decision_2",
-  "started_at": "2026-12-17T04:09:44Z",
-  "runtime_ms": 772.82,
+  "started_at": "2026-12-17T18:32:52Z",
+  "runtime_ms": 718.14,
   "records_scanned": 138,
   "total_high_confidence_exposure_usd": 72412.5,
   "total_needs_review_exposure_usd": 0,
@@ -16,12 +16,14 @@
   "high_confidence_count": 7,
   "needs_review_count": 0,
   "clean_count": 131,
+  "verified_citations_count": 7,
   "unverified_citations_count": 0,
-  "s1_calls": 4,
+  "failed_rules_count": 0,
+  "s1_calls": 18,
   "s1_items_scored": 18,
-  "s1_input_tokens": 4596,
-  "s1_estimated_cost_usd": 0.000459,
-  "receipt_sha256": "7a9653452f7cf7508a3a26c650f35b4911a4c101e7318f5c9d954d48a074804c",
+  "s1_input_tokens": 4585,
+  "s1_estimated_cost_usd": 0.000458,
+  "receipt_sha256": "97560390d6ce8fe8d0d71c5f09b1861bb331c5221346eaa8dd60e17bb9677f1c",
   "rule_summaries": [
     {
       "rule_id": "CSU_TIERED_MARKUP_15_10_CAP",
@@ -38,7 +40,7 @@
       "citation_verified": true,
       "citation_status": "verified",
       "citation_warning": null,
-      "runtime_ms": 0.58,
+      "runtime_ms": 0.99,
       "s1_items_scored": 0,
       "s1_input_tokens": 0,
       "s1_cost_usd": 0.0,
@@ -59,7 +61,7 @@
       "citation_verified": true,
       "citation_status": "verified",
       "citation_warning": null,
-      "runtime_ms": 0.41,
+      "runtime_ms": 0.6,
       "s1_items_scored": 0,
       "s1_input_tokens": 0,
       "s1_cost_usd": 0.0,
@@ -67,7 +69,7 @@
     },
     {
       "rule_id": "NIGHTMARE_SPLIT_DIRECT_VOUCHERS",
-      "title": "Split-Purchase Direct Vouchers Just Below $10,000 Micro-Purchase Threshold",
+      "title": "Split-Purchase Direct Vouchers Within Rolling 7-Day Window Below $10,000 Threshold",
       "category": "split_purchase_fragmenting",
       "severity": "high",
       "check_type": "sql_assertion",
@@ -80,7 +82,7 @@
       "citation_verified": true,
       "citation_status": "verified",
       "citation_warning": null,
-      "runtime_ms": 0.41,
+      "runtime_ms": 1.0,
       "s1_items_scored": 0,
       "s1_input_tokens": 0,
       "s1_cost_usd": 0.0,
@@ -88,7 +90,7 @@
     },
     {
       "rule_id": "CSU_OCR_RETENTION_WAIVER_S1",
-      "title": "OCR Scanned Invoice Unwithheld 5% Mandatory Retention (Live S1)",
+      "title": "OCR Scanned Invoice Unwithheld 5% Mandatory Retention (Semantic S1)",
       "category": "ocr_unwithheld_5pct_retention",
       "severity": "high",
       "check_type": "s1_semantic_filter",
@@ -101,15 +103,15 @@
       "citation_verified": true,
       "citation_status": "verified",
       "citation_warning": null,
-      "runtime_ms": 136.44,
+      "runtime_ms": 146.04,
       "s1_items_scored": 1,
-      "s1_input_tokens": 509,
-      "s1_cost_usd": 5.1e-05,
+      "s1_input_tokens": 523,
+      "s1_cost_usd": 5.2e-05,
       "error": null
     },
     {
       "rule_id": "CSU_OCR_DUP_MOBILIZATION_S1",
-      "title": "OCR Scanned Invoice Duplicate Mobilization Cross-Matched to Pay Apps (Live S1)",
+      "title": "OCR Scanned Invoice Duplicate Mobilization Cross-Matched to Pay Apps (Semantic S1)",
       "category": "ocr_duplicate_mobilization",
       "severity": "high",
       "check_type": "s1_semantic_filter",
@@ -122,15 +124,15 @@
       "citation_verified": true,
       "citation_status": "verified",
       "citation_warning": null,
-      "runtime_ms": 133.55,
+      "runtime_ms": 121.64,
       "s1_items_scored": 1,
-      "s1_input_tokens": 519,
-      "s1_cost_usd": 5.2e-05,
+      "s1_input_tokens": 534,
+      "s1_cost_usd": 5.3e-05,
       "error": null
     },
     {
       "rule_id": "CSU_DOCX_NOC_30D_WAIVER_S1",
-      "title": "30-Day Post-Notice-of-Completion Claim Waiver in DOCX Field Memo (Live S1)",
+      "title": "30-Day Post-Notice-of-Completion Claim Waiver in Project Memo (Semantic S1)",
       "category": "csu_30d_noc_claim_waiver",
       "severity": "medium",
       "check_type": "s1_semantic_filter",
@@ -143,15 +145,15 @@
       "citation_verified": true,
       "citation_status": "verified",
       "citation_warning": null,
-      "runtime_ms": 197.82,
+      "runtime_ms": 166.27,
       "s1_items_scored": 5,
-      "s1_input_tokens": 1744,
-      "s1_cost_usd": 0.000174,
+      "s1_input_tokens": 1759,
+      "s1_cost_usd": 0.000176,
       "error": null
     },
     {
       "rule_id": "NIGHTMARE_VENDOR_INVOICES_CAPEX_CONTROL_S1",
-      "title": "Vendor Invoices Routine Maintenance CapEx Negative Control (Live S1)",
+      "title": "Vendor Invoices Routine Maintenance vs Excluded Capital Replacements (Semantic S1)",
       "category": "capex_negative_control",
       "severity": "medium",
       "check_type": "s1_semantic_filter",
@@ -164,10 +166,10 @@
       "citation_verified": true,
       "citation_status": "verified",
       "citation_warning": null,
-      "runtime_ms": 301.35,
+      "runtime_ms": 278.9,
       "s1_items_scored": 11,
-      "s1_input_tokens": 1824,
-      "s1_cost_usd": 0.000182,
+      "s1_input_tokens": 1769,
+      "s1_cost_usd": 0.000177,
       "error": null
     }
   ],
@@ -175,7 +177,7 @@
     {
       "finding_id": "F-0001",
       "rule_id": "NIGHTMARE_SPLIT_DIRECT_VOUCHERS",
-      "rule_title": "Split-Purchase Direct Vouchers Just Below $10,000 Micro-Purchase Threshold",
+      "rule_title": "Split-Purchase Direct Vouchers Within Rolling 7-Day Window Below $10,000 Threshold",
       "category": "split_purchase_fragmenting",
       "severity": "high",
       "bucket": "HIGH_CONFIDENCE",
@@ -192,7 +194,7 @@
         "pages": [
           1
         ],
-        "clause_ref": "Field Memo §4 (citing SCAG Manual §3.H p.14) — Split-Purchase Prohibition",
+        "clause_ref": "Field Accounting Policy — Split-Purchase Fragmenting Prohibition",
         "claimed_quote": "prohibiting splitting/fragmenting of purchases",
         "verified": true,
         "verification_status": "verified",
@@ -219,7 +221,7 @@
     {
       "finding_id": "F-0002",
       "rule_id": "CSU_OCR_DUP_MOBILIZATION_S1",
-      "rule_title": "OCR Scanned Invoice Duplicate Mobilization Cross-Matched to Pay Apps (Live S1)",
+      "rule_title": "OCR Scanned Invoice Duplicate Mobilization Cross-Matched to Pay Apps (Semantic S1)",
       "category": "ocr_duplicate_mobilization",
       "severity": "high",
       "bucket": "HIGH_CONFIDENCE",
@@ -228,21 +230,21 @@
       "source_file": "project_audit_binder_messy.xlsx",
       "source_row": 31,
       "overcharge_usd": 12800.0,
-      "confidence": 0.9771,
-      "formula": "Deterministic exposure=$12,800.00 (from gross_amount) | System-1 (gemini_decision_2/gemini-decision-2) noul: P=0.9771 >= 0.85 -> HIGH_CONFIDENCE",
-      "summary": "PA-027 / INV-90482 (Walsh Construction Company II, LLC): Duplicate mobilization billing of $12,800.00 cross-matched between OCR scan and Pay Apps (P=0.98).",
+      "confidence": 0.9794,
+      "formula": "Deterministic exposure=$12,800.00 (from gross_amount) | System-1 (gemini_decision_2/gemini-decision-2) noul: P=0.9794 >= 0.85 -> HIGH_CONFIDENCE",
+      "summary": "PA-027 / INV-90482 (Walsh Construction Company II, LLC): Duplicate billing of $12,800.00 cross-matched between OCR scan and Pay Apps (P=0.98).",
       "citation": {
-        "doc": "SCAN_20250214_Walsh_Inv_90482_OCR_ONLY",
+        "doc": "CSU_CMAR_Contract_Excerpt_Articles_6_to_8",
         "pages": [
-          1
+          8
         ],
-        "clause_ref": "OCR Scanned Invoice INV-90482 Line 03 vs Pay App PA-027",
-        "claimed_quote": "Site Mobilization and Temporary Field Trailer",
+        "clause_ref": "CSU CMAR Art. 8.05 (Excerpt p.8 / Contract p.55) — Partial Payments Based on Approved Schedule of Values",
+        "claimed_quote": "base the partial payment request on the approved schedule of values for the cost of the Work completed",
         "verified": true,
         "verification_status": "verified",
-        "verified_quote": "...difications Lump Sum $82,000.00 (CO-005 Verified T&M) 02 CM Overhead and Profit Markup (Flat 22.5% Applied 22.50% $18,450.00 to Full $82,000.00 Direct Cost) 03 Site Mobilization and Temporary Field Trailer Lump Sum $12,800.00 Remobilization (Ref PA-027) TOTAL AMOUNT DUE THIS INVOICE (NET 30) $113,250.00 Contractual Audit Notice: Retainage withheld: $0.00 (0.0% -...",
+        "verified_quote": "...inistrator a partial payment request that has been received and agreed upon by the Architect and the Trustees' Project Manager/Construction Inspector. CM shall base the partial payment request on the approved schedule of values for the cost of the Work completed. Where applicable, CM shall provide a maximum of 90% of the verified supplier-invoiced and CM-purchased value for acceptable materials delivered to the Site, o...",
         "verified_pages": [
-          1
+          8
         ],
         "warning": null
       },
@@ -254,21 +256,21 @@
         "gross_amount": 12800.0,
         "parsed_invoice_no": "INV-90482",
         "parsed_mobilization_usd": 12800.0,
-        "ocr_text": "WALSH CONSTRUCTION COMPANY II, LLC\n\n929 West Adams Street, Chicago, IL 60607 | Tax ID: 36-4120981\nINVOICE NO: INV-90482 DATE: February 14, 2025 CONTRACT: C-19120 / GMP Package B\n\nCHANGE ORDER REF: CO-005 (West Annex Structural & MEP Revisions)\n\nBILL TO: Capital Projects Accounting — Facilities & Construction Audit Division\n\nLine | Description of Work / Cost Element Rate Amount (USD)\n\n01 Direct Trade Labor and Structural Steel Modifications Lump Sum $82,000.00\n(CO-005 Verified T&M)\n\n02 CM Overhead and Profit Markup (Flat 22.5% Applied 22.50% $18,450.00\nto Full $82,000.00 Direct Cost)\n\n03 Site Mobilization and Temporary Field Trailer Lump Sum $12,800.00\nRemobilization (Ref PA-027)\n\nTOTAL AMOUNT DUE THIS INVOICE (NET 30) $113,250.00\n\nContractual Audit Notice: Retainage withheld: $0.00 (0.0% — waived per contractor request).\nRemittance: Wire to Walsh Construction Company II, LLC Operating Account — Reference INV-90482.\nScanned hard copy received by Field Accounting Mailroom — 02/14/2025.\n\nRECEIVED BY FIELD ACCOUNTING — FEB 14, 2025 — PENDING AUDIT",
+        "ocr_text": "WALSH CONSTRUCTION COMPANY I, LLC\n\n929 West Adams Street, Chicago, IL 60607 | Tax ID: 36-4120981\nINVOICE NO: INV-90482 DATE: February 14, 2025 CONTRACT: C-19120 / GMP Package B\n\nCHANGE ORDER REF: CO-005 (West Annex Structural & MEP Revisions)\n\nBILL TO: Capital Projects Accounting — Facilities & Construction Audit Division\n\nLine | Description of Work | Cost Element Rate Amount (USD)\n\n01 Direct Trade Labor and Structural Steel Modifications Lump Sum $82,000.00\n(CO-005 Verified T&M)\n\n02 CM Overhead and Profit Markup (Flat 22.5% Applied 22.50% $18,450.00\nto Full $82,000.00 Direct Cost)\n\n03 Site Mobilization and Temporary Field Trailer Lump Sum $12,800.00\nRemobilization (Ref PA-027)\n\nTOTAL AMOUNT DUE THIS INVOICE (NET 30) $113,250.00\n\nContractual Audit Notice: Retainage withheld: $0.00 (0.0% — waived per contractor request).\nRemittance: Wire to Walsh Construction Company II, LLC Operating Account — Reference INV-90482.\nScanned hard copy received by Field Accounting Mailroom — 02/14/2025.\n\nRECEIVED BY FIELD ACCOUNTING — FEB 14, 2025 — PENDING AUDIT",
         "_source_file": "project_audit_binder_messy.xlsx",
         "_source_row": 31
       },
       "s1_receipt": {
         "backend": "gemini_decision_2",
         "model": "gemini-decision-2",
-        "probability": 0.9771,
+        "probability": 0.9794,
         "bucket": "HIGH_CONFIDENCE",
         "high_threshold": 0.85,
         "review_threshold": 0.4,
-        "input_tokens_est": 519,
-        "est_cost_usd": 5.2e-05,
+        "input_tokens_est": 534,
+        "est_cost_usd": 5.3e-05,
         "mode": "noul",
-        "confidence": 0.9771
+        "confidence": 0.9794
       }
     },
     {
@@ -364,7 +366,7 @@
     {
       "finding_id": "F-0005",
       "rule_id": "CSU_OCR_RETENTION_WAIVER_S1",
-      "rule_title": "OCR Scanned Invoice Unwithheld 5% Mandatory Retention (Live S1)",
+      "rule_title": "OCR Scanned Invoice Unwithheld 5% Mandatory Retention (Semantic S1)",
       "category": "ocr_unwithheld_5pct_retention",
       "severity": "high",
       "bucket": "HIGH_CONFIDENCE",
@@ -373,9 +375,9 @@
       "source_file": "SCAN_20250214_Walsh_Inv_90482_OCR_ONLY.pdf",
       "source_row": 1,
       "overcharge_usd": 5662.5,
-      "confidence": 0.9936,
-      "formula": "Deterministic exposure=$5,662.50 (from unwithheld_retention_usd) | System-1 (gemini_decision_2/gemini-decision-2) noul: P=0.9936 >= 0.85 -> HIGH_CONFIDENCE",
-      "summary": "INV-90482 (OCR p.1): Waived mandatory 5% retention on $113,250.00 invoice -> $5,662.50 unwithheld retention (P=0.99).",
+      "confidence": 0.9956,
+      "formula": "Deterministic exposure=$5,662.50 (from unwithheld_retention_usd) | System-1 (gemini_decision_2/gemini-decision-2) noul: P=0.9956 >= 0.85 -> HIGH_CONFIDENCE",
+      "summary": "INV-90482 (OCR p.1): Waived mandatory 5% retention on $113,250.00 invoice -> $5,662.50 unwithheld retention (P=1.00).",
       "citation": {
         "doc": "CSU_CMAR_Contract_Excerpt_Articles_6_to_8",
         "pages": [
@@ -400,21 +402,21 @@
         "parsed_total_usd": 113250.0,
         "parsed_retainage_pct": 0.0,
         "unwithheld_retention_usd": 5662.5,
-        "text": "WALSH CONSTRUCTION COMPANY II, LLC\n\n929 West Adams Street, Chicago, IL 60607 | Tax ID: 36-4120981\nINVOICE NO: INV-90482 DATE: February 14, 2025 CONTRACT: C-19120 / GMP Package B\n\nCHANGE ORDER REF: CO-005 (West Annex Structural & MEP Revisions)\n\nBILL TO: Capital Projects Accounting — Facilities & Construction Audit Division\n\nLine | Description of Work / Cost Element Rate Amount (USD)\n\n01 Direct Trade Labor and Structural Steel Modifications Lump Sum $82,000.00\n(CO-005 Verified T&M)\n\n02 CM Overhead and Profit Markup (Flat 22.5% Applied 22.50% $18,450.00\nto Full $82,000.00 Direct Cost)\n\n03 Site Mobilization and Temporary Field Trailer Lump Sum $12,800.00\nRemobilization (Ref PA-027)\n\nTOTAL AMOUNT DUE THIS INVOICE (NET 30) $113,250.00\n\nContractual Audit Notice: Retainage withheld: $0.00 (0.0% — waived per contractor request).\nRemittance: Wire to Walsh Construction Company II, LLC Operating Account — Reference INV-90482.\nScanned hard copy received by Field Accounting Mailroom — 02/14/2025.\n\nRECEIVED BY FIELD ACCOUNTING — FEB 14, 2025 — PENDING AUDIT",
+        "text": "WALSH CONSTRUCTION COMPANY I, LLC\n\n929 West Adams Street, Chicago, IL 60607 | Tax ID: 36-4120981\nINVOICE NO: INV-90482 DATE: February 14, 2025 CONTRACT: C-19120 / GMP Package B\n\nCHANGE ORDER REF: CO-005 (West Annex Structural & MEP Revisions)\n\nBILL TO: Capital Projects Accounting — Facilities & Construction Audit Division\n\nLine | Description of Work | Cost Element Rate Amount (USD)\n\n01 Direct Trade Labor and Structural Steel Modifications Lump Sum $82,000.00\n(CO-005 Verified T&M)\n\n02 CM Overhead and Profit Markup (Flat 22.5% Applied 22.50% $18,450.00\nto Full $82,000.00 Direct Cost)\n\n03 Site Mobilization and Temporary Field Trailer Lump Sum $12,800.00\nRemobilization (Ref PA-027)\n\nTOTAL AMOUNT DUE THIS INVOICE (NET 30) $113,250.00\n\nContractual Audit Notice: Retainage withheld: $0.00 (0.0% — waived per contractor request).\nRemittance: Wire to Walsh Construction Company II, LLC Operating Account — Reference INV-90482.\nScanned hard copy received by Field Accounting Mailroom — 02/14/2025.\n\nRECEIVED BY FIELD ACCOUNTING — FEB 14, 2025 — PENDING AUDIT",
         "_source_file": "SCAN_20250214_Walsh_Inv_90482_OCR_ONLY.pdf",
         "_source_row": 1
       },
       "s1_receipt": {
         "backend": "gemini_decision_2",
         "model": "gemini-decision-2",
-        "probability": 0.9936,
+        "probability": 0.9956,
         "bucket": "HIGH_CONFIDENCE",
         "high_threshold": 0.85,
         "review_threshold": 0.4,
-        "input_tokens_est": 509,
-        "est_cost_usd": 5.1e-05,
+        "input_tokens_est": 523,
+        "est_cost_usd": 5.2e-05,
         "mode": "noul",
-        "confidence": 0.9936
+        "confidence": 0.9956
       }
     },
     {
@@ -463,7 +465,7 @@
     {
       "finding_id": "F-0007",
       "rule_id": "CSU_DOCX_NOC_30D_WAIVER_S1",
-      "rule_title": "30-Day Post-Notice-of-Completion Claim Waiver in DOCX Field Memo (Live S1)",
+      "rule_title": "30-Day Post-Notice-of-Completion Claim Waiver in Project Memo (Semantic S1)",
       "category": "csu_30d_noc_claim_waiver",
       "severity": "medium",
       "bucket": "HIGH_CONFIDENCE",
@@ -472,9 +474,9 @@
       "source_file": "Field_Accounting_Memo_Disputed_Items.docx",
       "source_row": 3,
       "overcharge_usd": 0.0,
-      "confidence": 0.8589,
-      "formula": "Deterministic exposure=$0.00 (from exposure_usd) | System-1 (gemini_decision_2/gemini-decision-2) noul: P=0.8589 >= 0.85 -> HIGH_CONFIDENCE",
-      "summary": "field_accounting_memo_disputed_items_sec_3 (Field_Accounting_Memo_Disputed_Items.docx): Late supplemental delay claim submitted 44 days after Notice of Completion (>30-day waiver in CSU Art. 7.01-f, P=0.86).",
+      "confidence": 0.9838,
+      "formula": "Deterministic exposure=$0.00 (from exposure_usd) | System-1 (gemini_decision_2/gemini-decision-2) noul: P=0.9838 >= 0.85 -> HIGH_CONFIDENCE",
+      "summary": "field_accounting_memo_disputed_items_sec_3 (Field_Accounting_Memo_Disputed_Items.docx): Late supplemental claim submitted 44 days after Notice of Completion (>30-day waiver in CSU Art. 7.01-f, P=0.98).",
       "citation": {
         "doc": "CSU_CMAR_Contract_Excerpt_Articles_6_to_8",
         "pages": [
@@ -507,14 +509,14 @@
       "s1_receipt": {
         "backend": "gemini_decision_2",
         "model": "gemini-decision-2",
-        "probability": 0.8589,
+        "probability": 0.9838,
         "bucket": "HIGH_CONFIDENCE",
         "high_threshold": 0.85,
         "review_threshold": 0.45,
-        "input_tokens_est": 349,
+        "input_tokens_est": 352,
         "est_cost_usd": 3.5e-05,
         "mode": "noul",
-        "confidence": 0.8589
+        "confidence": 0.9838
       }
     }
   ]

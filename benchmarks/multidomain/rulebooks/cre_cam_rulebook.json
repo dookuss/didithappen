@@ -1,8 +1,9 @@
 {
+  "schema_version": "1.0",
   "rulebook_id": "cre_ziprecruiter_cam_audit_v1",
   "domain": "cre_lease_cam",
   "title": "Commercial Real Estate Lease / CAM Audit \u2014 ZipRecruiter SEC Ex. 10.2 + L.A. Facilities Ledger",
-  "description": "Declarative CAM audit verifying CapEx exclusions (live gemini-decision-2), 3% Management Fee Cap, 5% Controllable OpEx Cap, 36.13% Pro-Rata Share, and Cross-Variant Duplicate Invoices.",
+  "description": "Declarative CAM audit verifying Capital Expenditure exclusions (calibrated System-1 semantic triage), 3% Management Fee Cap, 5% Controllable OpEx Cap, 36.13% Pro-Rata Share, and Cross-Variant Duplicate Invoices.",
   "contract_doc": "ziprecruiter_office_lease_ex10_2.pdf",
   "rules": [
     {
@@ -26,11 +27,11 @@
         "amount_col": "tenant_exposure_usd",
         "candidate_sql": "SELECT entry_id, vendor_name, account_name, transaction_date, dollar_amount, ROUND(dollar_amount * 0.3613, 2) AS tenant_exposure_usd, description, detailed_item_description, _source_file, _source_row FROM cam_expenses WHERE account_name IN ('MAINTENANCE MATERIALS, SUPPLIES & SERVICES', 'CONTRACTUAL SERVICES') AND dollar_amount >= 100000.0",
         "item_template": "Expense ID: {entry_id} | Vendor: {vendor_name} | Account: {account_name} | Amount: ${dollar_amount} | Desc: {description} | Detail: {detailed_item_description}",
-        "statement": "Is this facilities expense a major non-routine Capital Expenditure (CapEx) \u2014 such as full roof membrane replacement, new chiller plant installation, full structural lobby remodel, elevator hoist modernization, main electrical switchgear replacement, or structural concrete slab/seismic replacement \u2014 that should be excluded from routine annual CAM operating expenses, rather than ordinary recurring maintenance, janitorial, security, utility, or service-contract operating costs?",
+        "statement": "Under commercial office lease CAM exclusions and GAAP capitalization criteria, does this expenditure represent a non-routine Capital Expenditure (major building system replacement, structural improvement, or capital modernization extending useful life beyond one year) that should be excluded from routine annual operating expenses, rather than ordinary recurring maintenance, repairs, janitorial, security, utility, supplies, or ongoing service-contract operating costs?",
         "high_threshold": 0.85,
         "review_threshold": 0.45,
         "batch_size": 32,
-        "summary_template": "{entry_id} ({vendor_name}): Disguised CapEx ${dollar_amount:,.2f} in {account_name} (Tenant 36.13% share = ${overcharge_usd:,.2f}, P={probability:.2f})."
+        "summary_template": "{entry_id} ({vendor_name}): Capital expenditure candidate ${dollar_amount:,.2f} in {account_name} (Tenant 36.13% share = ${overcharge_usd:,.2f}, P={probability:.2f})."
       }
     },
     {
@@ -110,7 +111,7 @@
           38
         ],
         "clause_ref": "Article 4.6 \u2014 Tenant Audit Rights & Overcharge Reimbursement",
-        "verbatim_quote": "Audit Period"
+        "verbatim_quote": "make appropriate payments or reimbursements, as the case may be, to each other as are determined to be owing"
       },
       "params": {
         "table": "cam_vendor_invoices",

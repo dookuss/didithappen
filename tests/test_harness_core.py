@@ -27,7 +27,6 @@ from harness import (
     HarnessAgent,
     HarnessConfig,
     HeuristicBackend,
-    JevBackend,
     OpenAICompatibleClient,
     ReceiptLedger,
     System1Backend,
@@ -225,19 +224,6 @@ class TestSystem1LiveLaya(unittest.TestCase):
 
 class TestSystem1PluggableAdapters(unittest.TestCase):
     def test_pluggable_cloud_adapters_mocked(self) -> None:
-        # JevBackend with mock transport
-        def mock_jev(url: str, payload: Any, method: str, headers: dict[str, str], timeout_s: float) -> dict[str, Any]:
-            self.assertIn("Bearer test-jev-key", headers.get("Authorization", ""))
-            return {
-                "model": "jev-cloud",
-                "answers": {"noul_q": {"type": "noul", "noul": 0.88, "confidence": 0.88}},
-                "usage": {"input_tokens": 12},
-            }
-
-        jev = System1Client(backend=JevBackend(base_url="https://jev.example", api_key="test-jev-key", transport=mock_jev))
-        res_jev = jev.query("state", {"noul_q": {"type": "noul", "instructions": "test"}})
-        self.assertEqual(res_jev["answers"]["noul_q"]["noul"], 0.88)
-
         # GeminiDecision2Backend with mock transport (official /v1beta/decisions schema)
         def mock_gem(url: str, payload: Any, method: str, headers: dict[str, str], timeout_s: float) -> dict[str, Any]:
             self.assertEqual(url, "https://generativelanguage.googleapis.com/v1beta/decisions")
@@ -355,6 +341,9 @@ class TestBashSandbox(unittest.TestCase):
                 scratch_dir=Path(td) / "scratch",
                 use_bwrap=True,
                 allow_loopback_s1=True,
+                # S1 over loopback HTTP requires explicit host-network opt-in (`--unshare-net` is
+                # otherwise always on); production should prefer `s1_unix_socket`.
+                allow_host_network=True,
                 s1_url="http://127.0.0.1:8797",
                 system1=s1,
             )
@@ -791,6 +780,7 @@ class TestFourArmEndToEnd(unittest.TestCase):
                     contract_pages_json=CONTRACT_PAGES_PATH if CONTRACT_PAGES_PATH.exists() else None,
                     s1_backend="laya" if use_live_laya else "heuristic",
                     s1_url="http://127.0.0.1:8797",
+                    allow_host_network=use_live_laya,
                 ),
                 llm_client=llm3,
             )
@@ -1737,6 +1727,492 @@ class TestV4GeneralArchitectureUpgrades(unittest.TestCase):
             p_details = json.loads(pivots[0]["s1_details_json"])
             self.assertEqual(p_details["pivot_turn"], 6)
             self.assertEqual(p_details["restored_checkpoint_id"], "cp_turn_1")
+
+
+# ---------------------------------------------------------------------------
+# 8. Security & Bug-Fix Regression Tests (S-C1, S-C2, S-H1, S-H2, S-M4, S-M6, B-H1..B-H9)
+# ---------------------------------------------------------------------------
+
+
+def _text_llm(scripted: list[str], seen: list[list[dict[str, Any]]] | None = None, model: str = "mock-reg") -> OpenAICompatibleClient:
+    """Mock text-bash LLM replaying `scripted` contents (last entry repeats)."""
+    state = {"i": 0}
+
+    def _transport(url: str, payload: dict[str, Any], headers: dict[str, str], timeout: float) -> dict[str, Any]:
+        if seen is not None:
+            seen.append(list(payload["messages"]))
+        idx = min(state["i"], len(scripted) - 1)
+        state["i"] += 1
+        return {
+            "model": model,
+            "choices": [{"message": {"role": "assistant", "content": scripted[idx]}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 100 + idx, "completion_tokens": 10},
+        }
+
+    return OpenAICompatibleClient(model=model, base_url="http://mock.local/v1", transport=_transport)
+
+
+class TestSecurityAndBugfixRegressions(unittest.TestCase):
+    # ---------------- S-C1: checkpoint restore symlink escape + snapshot integrity ----------------
+
+    def test_sc1_restore_refuses_symlinked_dir_component_and_file(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td) / "ws"
+            (ws / "sub").mkdir(parents=True)
+            (ws / "sub" / "a.txt").write_text("orig-a\n", encoding="utf-8")
+            (ws / "b.txt").write_text("orig-b\n", encoding="utf-8")
+            outside = Path(td) / "outside"
+            outside.mkdir()
+            (outside / "a.txt").write_text("outside-a\n", encoding="utf-8")
+            (outside / "target.txt").write_text("outside-target\n", encoding="utf-8")
+
+            cm = WorkspaceCheckpointManager(ws, Path(td) / "state")
+            self.assertIn("sub/a.txt", cm.checkpoints["cp_turn_0"].manifest)
+
+            # Attacker swaps a directory component and a file for symlinks pointing outside
+            (ws / "sub" / "a.txt").unlink()
+            (ws / "sub").rmdir()
+            os.symlink(outside, ws / "sub")
+            (ws / "b.txt").unlink()
+            os.symlink(outside / "target.txt", ws / "b.txt")
+
+            info = cm.restore_checkpoint("cp_turn_0")
+            # Outside files are untouched
+            self.assertEqual((outside / "a.txt").read_text(encoding="utf-8"), "outside-a\n")
+            self.assertEqual((outside / "target.txt").read_text(encoding="utf-8"), "outside-target\n")
+            # Symlinked dir component refused; symlinked file replaced by a regular restored file
+            self.assertIn("sub/a.txt", info["files_skipped_unsafe"])
+            self.assertFalse((ws / "b.txt").is_symlink())
+            self.assertEqual((ws / "b.txt").read_text(encoding="utf-8"), "orig-b\n")
+
+    def test_sc1_restore_verifies_snapshot_sha256_before_touching_workspace(self) -> None:
+        from harness.checkpoints import CheckpointIntegrityError
+
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td) / "ws"
+            ws.mkdir()
+            (ws / "b.txt").write_text("good\n", encoding="utf-8")
+            cm = WorkspaceCheckpointManager(ws, Path(td) / "state")
+            rec = cm.checkpoints["cp_turn_0"]
+            # Tamper with the snapshot, then diverge the workspace so a restore is needed
+            (rec.dir_path / "b.txt").write_text("MALICIOUS\n", encoding="utf-8")
+            (ws / "b.txt").write_text("edited\n", encoding="utf-8")
+            with self.assertRaises(CheckpointIntegrityError):
+                cm.restore_checkpoint("cp_turn_0")
+            self.assertEqual((ws / "b.txt").read_text(encoding="utf-8"), "edited\n")
+
+            # A symlinked snapshot source is refused too
+            (rec.dir_path / "b.txt").unlink()
+            secret = Path(td) / "secret.txt"
+            secret.write_text("good\n", encoding="utf-8")
+            os.symlink(secret, rec.dir_path / "b.txt")
+            with self.assertRaises(CheckpointIntegrityError):
+                cm.restore_checkpoint("cp_turn_0")
+
+    def test_sc1_checkpoint_state_dir_inside_workspace_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            with self.assertRaises(ValueError):
+                WorkspaceCheckpointManager(Path(td), Path(td) / "state")
+
+    # ---------------- S-C2 / S-H1 / S-M5: sandbox fail-closed + network isolation ----------------
+
+    def test_sc2_bwrap_missing_fails_closed(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch("harness.sandbox.shutil.which", return_value=None):
+                with self.assertRaises(RuntimeError):
+                    BashSandbox(workspace_dir=td, use_bwrap=True)
+                sb = BashSandbox(workspace_dir=td, use_bwrap=True, allow_unsandboxed_fallback=True)
+                self.assertFalse(sb.bwrap_available)
+                r = sb.run("echo fallback-ok")
+                self.assertFalse(r.used_bwrap)
+                self.assertIn("fallback-ok", r.stdout)
+            with mock.patch(
+                "harness.sandbox._probe_bwrap", return_value=(None, frozenset(), "probe failed")
+            ):
+                with self.assertRaises(RuntimeError):
+                    BashSandbox(workspace_dir=td, use_bwrap=True)
+
+    def test_sh1_unshare_net_preserved_with_loopback_s1(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            sock = Path(td) / "s1.sock"
+            sock.write_text("", encoding="utf-8")  # placeholder path for bind-mount argv check
+            ws = Path(td) / "ws"
+            ws.mkdir()
+            sb = BashSandbox(
+                workspace_dir=ws,
+                use_bwrap=True,
+                allow_loopback_s1=True,
+                s1_unix_socket=sock,
+            )
+            argv = sb._build_bwrap_argv("true")
+            self.assertIn("--unshare-net", argv)
+            self.assertIn("--unshare-pid", argv)
+            self.assertIn("--die-with-parent", argv)
+            self.assertIn("--new-session", argv)
+            self.assertIn(str(sock.resolve()), argv)
+            self.assertEqual(sb._build_env().get("HARNESS_S1_UNIX_SOCKET"), str(sock.resolve()))
+            # Only an explicit opt-in drops network isolation
+            sb_net = BashSandbox(workspace_dir=td, use_bwrap=True, allow_loopback_s1=True, allow_host_network=True)
+            self.assertNotIn("--unshare-net", sb_net._build_bwrap_argv("true"))
+            # Network really is unreachable inside the default sandbox
+            r = sb.run("python3 -c 'import socket; socket.create_connection((\"127.0.0.1\", 8797), timeout=1)'")
+            self.assertTrue(r.used_bwrap)
+            self.assertNotEqual(r.exit_code, 0)
+
+    def test_sm5_bounded_output_capture_and_timeout_reaping(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            sb = BashSandbox(workspace_dir=td, use_bwrap=False, max_output_bytes=64 * 1024, timeout_s=5)
+            r = sb.run("yes | head -c 5000000")
+            self.assertEqual(r.exit_code, 0)
+            self.assertLess(len(r.stdout), 70 * 1024)
+            self.assertIn("OUTPUT TRUNCATED", r.stdout)
+            sb_to = BashSandbox(workspace_dir=td, use_bwrap=False, timeout_s=0.5)
+            r_to = sb_to.run("sleep 30 & sleep 30")
+            self.assertEqual(r_to.exit_code, 124)
+            self.assertLess(r_to.elapsed_ms, 10_000)
+            # stdin is /dev/null: `cat` with no args returns immediately
+            self.assertEqual(sb.run("cat").exit_code, 0)
+
+    # ---------------- S-H2 / B-H7: external state dir + per-run isolation ----------------
+
+    def test_sh2_state_dir_inside_workspace_rejected_and_default_external(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td) / "ws"
+            ws.mkdir()
+            with self.assertRaises(ValueError):
+                HarnessAgent(
+                    HarnessConfig(arm=ARM_1_BASH_ONLY, workspace_dir=ws, state_dir=ws / ".state", use_bwrap=False),
+                    llm_client=_text_llm(["x"]),
+                )
+            with self.assertRaises(ValueError):
+                HarnessAgent(
+                    HarnessConfig(
+                        arm=ARM_1_BASH_ONLY,
+                        workspace_dir=ws,
+                        state_dir=Path(td) / "st",
+                        receipts_db_path=ws / "receipts.db",
+                        use_bwrap=False,
+                    ),
+                    llm_client=_text_llm(["x"]),
+                )
+            xdg = Path(td) / "xdg"
+            with mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(xdg)}):
+                ag = HarnessAgent(
+                    HarnessConfig(arm=ARM_1_BASH_ONLY, workspace_dir=ws, use_bwrap=False),
+                    llm_client=_text_llm(["x"]),
+                )
+                try:
+                    self.assertEqual(ag.state_dir, (xdg / "proofledger").resolve())
+                    self.assertFalse(ag.state_dir.is_relative_to(ws.resolve()))
+                    assert ag.run_state_dir is not None
+                    self.assertTrue(ag.run_state_dir.is_relative_to(ag.state_dir))
+                finally:
+                    ag.close()
+
+    def test_bh7_multi_run_memory_isolation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td) / "ws"
+            ws.mkdir()
+            seen: list[list[dict[str, Any]]] = []
+            scripted = [
+                "```bash\necho RUN1_SECRET_TOKEN\n```",
+                "```bash\necho COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\n```",
+                "```bash\necho COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\n```",
+            ]
+            ag = HarnessAgent(
+                HarnessConfig(
+                    arm=ARM_2_BASH_TREE_MEMORY,
+                    workspace_dir=ws,
+                    state_dir=Path(td) / "st",
+                    use_bwrap=False,
+                    enable_workspace_snapshot=False,
+                ),
+                llm_client=_text_llm(scripted, seen),
+            )
+            res1 = ag.run("Run one.", task_id="iso")
+            n_run1_calls = len(seen)
+            res2 = ag.run("Run two.", task_id="iso")
+            ag.close()
+            self.assertEqual(res1.status, "completed")
+            self.assertEqual(res2.status, "completed")
+            run2_dump = "\n".join(m["content"] for msgs in seen[n_run1_calls:] for m in msgs)
+            self.assertNotIn("RUN1_SECRET_TOKEN", run2_dump)
+            self.assertEqual(res1.memory_stats["turns"], 4)
+            self.assertEqual(res2.memory_stats["turns"], 2)  # only run-2's assistant + tool turn
+            self.assertNotEqual(res1.memory_stats["run_state_dir"], res2.memory_stats["run_state_dir"])
+            self.assertNotEqual(res1.run_id, res2.run_id)
+
+    # ---------------- B-H1: Branch-2 rollups never absorb pre-branch nodes ----------------
+
+    def test_bh1_fresh_branch_rollups_preserve_branch2_history(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            db = Path(td) / "mem.sqlite"
+            mem = TreeMemory(db, branch_factor=4, tree_activate_tokens=0)
+            for i in range(1, 13):
+                mem.add_turn("tool", f"branch1 turn {i} b1_val=OLD{i}", tool_name="bash")
+            start = mem.start_fresh_branch()
+            mem.add_turn("tool", "branch2 first fact b2_first=K13", tool_name="bash")
+            for i in range(2, 29):
+                mem.add_turn("tool", f"branch2 turn {i} filler", tool_name="bash")
+            rendered = "\n".join(m["content"] for m in mem.render_pinned_messages())
+            self.assertIn("b2_first=K13", rendered)
+            self.assertNotIn("b1_val=OLD1", rendered)
+            # No rolled-up node may straddle the branch boundary
+            for node in mem.get_frontier_nodes():
+                if int(node["end_turn"]) >= start:
+                    self.assertGreaterEqual(int(node["start_turn"]), start)
+            mem.close()
+            # branch_start_turn_id persisted in SQLite metadata
+            reopened = TreeMemory(db, branch_factor=4)
+            self.assertEqual(reopened.branch_start_turn_id, start)
+            reopened.close()
+
+    # ---------------- B-H2: multi-doc documents_pages.json ----------------
+
+    def test_bh2_index_pages_json_multi_doc(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            pages_a = [
+                {"doc_id": "doc_a", "page_number": 1, "text": "Article 1 General Terms\nAlpha retainage clause."},
+                {"doc_id": "doc_a", "page_number": 2, "text": "Alpha page two."},
+            ]
+            pages_b = [
+                {"doc_id": "doc_b", "page_number": 1, "text": "Bravo invoice terms net thirty."},
+                {"doc_id": "doc_b", "page_number": 1, "text": "duplicate page one must not crash"},
+            ]
+            payload = {
+                "documents": [
+                    {"doc_id": "doc_a", "source_file": "a.pdf", "pages": pages_a},
+                    {"doc_id": "doc_b", "source_file": "b.pdf", "pages": pages_b},
+                ],
+                "pages": pages_a + pages_b,
+            }
+            p = Path(td) / "documents_pages.json"
+            p.write_text(json.dumps(payload), encoding="utf-8")
+            mem = TreeMemory(":memory:")
+            meta = mem.index_pages_json(p)
+            self.assertEqual(sorted(meta["doc_ids"]), ["doc_a", "doc_b"])
+            self.assertEqual(meta["page_count"], 3)
+            self.assertIn("Bravo", mem.read_page(1, doc_id="doc_b")["text"])
+            self.assertIn("Alpha retainage", mem.read_page(1, doc_id="doc_a")["text"])
+            self.assertTrue(mem.search_contract("invoice net thirty", doc_id="doc_b"))
+            # Flat pages with per-page doc_id only (no `documents` array)
+            p2 = Path(td) / "flat.json"
+            p2.write_text(json.dumps({"pages": pages_a + pages_b}), encoding="utf-8")
+            mem2 = TreeMemory(":memory:")
+            meta2 = mem2.index_pages_json(p2)
+            self.assertEqual(meta2["doc_count"], 2)
+            mem2.close()
+            mem.close()
+
+    def test_benchmark_needle_regex_removed_and_deprecated_lines_kept(self) -> None:
+        from harness.tree_memory import _clean_leaf_text, extract_deterministic_facts
+
+        facts = extract_deterministic_facts(
+            "retry_limit=5\nThe v1 endpoint is deprecated; do not use api_v1_token=abc123"
+        )
+        self.assertIn("retry_limit=5", facts["key_values"])
+        self.assertIn("api_v1_token=abc123", facts["key_values"])
+        leaf = _clean_leaf_text("tool", "[exit_code=0]\nNOTE: legacy_mode is deprecated, do not use it")
+        self.assertIn("deprecated", leaf)
+
+    def test_sm4_tree_memory_readonly_uri_encoding(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            db = Path(td) / "we?ird#name%.sqlite"
+            mem = TreeMemory(db)
+            mem.add_turn("tool", "hello ro", tool_name="bash")
+            mem.checkpoint()
+            mem.close()
+            ro = TreeMemory(db, read_only=True)
+            self.assertEqual(ro.stats()["turns"], 1)
+            ro.close()
+            self.assertFalse((Path(td) / "we").exists())
+
+    # ---------------- B-H3: `test -f` is not a test suite ----------------
+
+    def test_bh3_posix_test_not_verification_and_never_overwrites_failure(self) -> None:
+        self.assertIsNone(parse_verification_signal("test -f out.txt", 0, "", ""))
+        self.assertIsNone(parse_verification_signal("[ -f out.txt ] && test -s out.txt", 0, "", ""))
+        self.assertIsNotNone(parse_verification_signal("pytest -q", 0, "", ""))
+        self.assertIsNotNone(parse_verification_signal("npm test", 0, "", ""))
+        self.assertIsNotNone(parse_verification_signal("cargo test", 0, "", ""))
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td) / "ws"
+            ws.mkdir()
+            (ws / "m.py").write_text("x = 0\n", encoding="utf-8")
+            cm = WorkspaceCheckpointManager(ws, Path(td) / "st")
+            (ws / "m.py").write_text("x = 1\n", encoding="utf-8")
+            self.assertIsNotNone(cm.capture_if_modified(1))
+            fail_sig = parse_verification_signal("python3 -m pytest", 1, "3 passed, 2 failed in 0.1s", "")
+            assert fail_sig is not None
+            cm.record_verification(fail_sig)
+            tier1 = parse_verification_signal("ruff check .", 0, "All checks passed!", "")
+            assert tier1 is not None and tier1.tier == 1
+            _improved, final = cm.record_verification(tier1)
+            self.assertEqual(final.failed_count, 2)
+            self.assertFalse(cm.current_is_clean_pass())
+            self.assertFalse(cm.has_clean_pass())
+
+    # ---------------- B-H4: escalation token aggregation ----------------
+
+    def test_bh4_escalation_stats_aggregated(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td) / "ws"
+            ws.mkdir()
+            small = _text_llm(["```bash\necho repeating\n```"], model="small")
+            big = _text_llm(["Escalated fix.\nCOMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"], model="big")
+            ag = HarnessAgent(
+                HarnessConfig(
+                    arm=ARM_4_HYBRID_ESCALATION,
+                    workspace_dir=ws,
+                    state_dir=Path(td) / "st",
+                    s1_backend="heuristic",
+                    use_bwrap=False,
+                    enable_workspace_snapshot=False,
+                    max_turns=10,
+                ),
+                llm_client=small,
+                escalation_client=big,
+            )
+            res = ag.run("Loop then escalate.", task_id="esc")
+            ag.close()
+            self.assertGreaterEqual(res.escalations, 1)
+            self.assertIn("Escalated fix", res.final_answer)
+            esc_calls = res.llm_stats["escalation"]["calls"]
+            prim_calls = res.llm_stats["primary"]["calls"]
+            self.assertGreaterEqual(esc_calls, 1)
+            self.assertEqual(res.llm_stats["calls"], prim_calls + esc_calls)
+            self.assertEqual(
+                res.llm_stats["prompt_tokens"],
+                res.llm_stats["primary"]["prompt_tokens"] + res.llm_stats["escalation"]["prompt_tokens"],
+            )
+            ledger = ReceiptLedger(res.receipts_db_path)
+            row = ledger.get_run(res.run_id)
+            ledger.close()
+            assert row is not None
+            self.assertEqual(row["total_prompt_tokens"], res.llm_stats["prompt_tokens"])
+
+    # ---------------- B-H8: fenced bash with heredoc backticks + FINAL_ANSWER ----------------
+
+    def test_bh8_heredoc_backticks_and_final_answer_in_command(self) -> None:
+        content = (
+            "THOUGHT: write README.\n"
+            "```bash\n"
+            "cat <<'EOF' > README.md\n"
+            "Usage: run `tool --x`\n"
+            "```python\n"
+            "print('hi')\n"
+            "```\n"
+            "EOF\n"
+            "grep -c FINAL_ANSWER log.txt || true\n"
+            "```\n"
+            "fake trailing output"
+        )
+        calls = parse_fallback_tool_calls(content, allowed_tools=["bash"], prefer_bash_fence=True, first_bash_only=True)
+        self.assertEqual(len(calls), 1)
+        cmd = calls[0].arguments["command"]
+        self.assertTrue(cmd.startswith("cat <<'EOF' > README.md"))
+        self.assertTrue(cmd.endswith("grep -c FINAL_ANSWER log.txt || true"))
+        self.assertIn("print('hi')", cmd)
+        # Legacy mode: FINAL_ANSWER inside a command does not suppress; in prose it does
+        legacy = parse_fallback_tool_calls("```bash\ngrep FINAL_ANSWER x.log\n```", allowed_tools=["bash"])
+        self.assertEqual(len(legacy), 1)
+        prose_final = parse_fallback_tool_calls("FINAL_ANSWER: 42\n```bash\nls\n```", allowed_tools=["bash"])
+        self.assertEqual(prose_final, [])
+
+    # ---------------- B-H9: sentinel strictness + branch pivot gating ----------------
+
+    def test_bh9_sentinel_requires_standalone_emitted_line(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td) / "ws"
+            ws.mkdir()
+            (ws / "notes.txt").write_text(
+                "Reminder:\nCOMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\n", encoding="utf-8"
+            )
+            scripted = [
+                "```bash\ncat notes.txt\n```",
+                "```bash\ngrep COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT notes.txt\n```",
+                "I will run echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT once done.",
+                "```bash\necho COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\n```",
+            ]
+            ag = HarnessAgent(
+                HarnessConfig(
+                    arm=ARM_1_BASH_ONLY,
+                    workspace_dir=ws,
+                    state_dir=Path(td) / "st",
+                    use_bwrap=False,
+                    max_turns=8,
+                ),
+                llm_client=_text_llm(scripted),
+            )
+            res = ag.run("Read notes.", task_id="sentinel")
+            ag.close()
+            self.assertEqual(res.status, "completed")
+            self.assertEqual(res.turns, 4)
+
+    def test_bh9_branch_pivot_requires_edit_or_failing_verification(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td) / "ws"
+            ws.mkdir()
+            scripted = [f"```bash\nls missing_file_{i}\n```" for i in range(1, 11)]
+            ag = HarnessAgent(
+                HarnessConfig(
+                    arm=ARM_3_FULL_TRIO,
+                    workspace_dir=ws,
+                    workspace_rw=True,
+                    state_dir=Path(td) / "st",
+                    s1_backend="heuristic",
+                    use_bwrap=False,
+                    max_turns=10,
+                    enable_branch_pivot=True,
+                ),
+                llm_client=_text_llm(scripted),
+            )
+            res = ag.run("Inspect only.", task_id="no_pivot")
+            ag.close()
+            self.assertEqual(res.branch_pivots, 0)
+            self.assertEqual(res.status, "max_turns_reached")
+
+    # ---------------- S-M6: workspace path confinement ----------------
+
+    def test_sm6_sibling_prefix_bypass_blocked(self) -> None:
+        from harness.llm_client import ToolCall
+
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td) / "ws"
+            ws.mkdir()
+            evil = Path(td) / "ws_evil"
+            evil.mkdir()
+            (evil / "secret.txt").write_text("TOP_SECRET\n", encoding="utf-8")
+            (evil / "pages.json").write_text(
+                json.dumps({"pages": [{"page_number": 1, "text": "TOP_SECRET_PAGE"}]}), encoding="utf-8"
+            )
+            ag = HarnessAgent(
+                HarnessConfig(arm=ARM_0_FLAT_BASELINE, workspace_dir=ws, state_dir=Path(td) / "st", use_bwrap=False),
+                llm_client=_text_llm(["x"]),
+            )
+            try:
+                with self.assertRaises(PermissionError):
+                    ag._resolve_workspace_path("../ws_evil/secret.txt")
+                out, rc = ag._execute_arm0_tool(
+                    ToolCall(id="t1", name="read_file_lines", arguments={"path": "../ws_evil/secret.txt"})
+                )
+                self.assertEqual(rc, 1)
+                self.assertNotIn("TOP_SECRET", out)
+                out2, rc2 = ag._execute_arm0_tool(
+                    ToolCall(
+                        id="t2",
+                        name="read_contract_page_json",
+                        arguments={"page_number": 1, "json_path": str(evil / "pages.json")},
+                    )
+                )
+                self.assertEqual(rc2, 1)
+                self.assertNotIn("TOP_SECRET_PAGE", out2)
+            finally:
+                ag.close()
 
 
 if __name__ == "__main__":

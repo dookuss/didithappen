@@ -1,10 +1,10 @@
-"""Declarative Rulebook Audit Engine (100% Domain-General).
+"""Declarative Rulebook Audit Engine (100% Domain-General, ProofLedger Core).
 
 Works on ANY SQLite ledger + indexed PDF/document corpus (construction GMP,
 CRE lease/CAM, municipal procurement, dealership expenses, vendor AP, etc.).
 
 Zero required third-party dependencies (Python stdlib JSON + optional PyYAML
-with a built-in minimal YAML loader fallback).
+for `.yaml`/`.yml` rulebooks).
 
 Supported composable rule primitives (`check_type`):
 1. `sql_assertion`         -- Read-only deterministic SQL SELECT assertion
@@ -42,6 +42,14 @@ import sqlite3
 import time
 from typing import Any, Sequence
 
+from ._util import (
+    DEFAULT_SQLITE_QUERY_TIMEOUT_S,
+    open_readonly_sqlite,
+    parse_common_date,
+    parse_env_file,
+    set_query_deadline,
+    set_readonly_authorizer,
+)
 from .system1 import System1Backend, System1Client
 
 try:
@@ -58,6 +66,13 @@ BUCKET_HIGH_CONFIDENCE = "HIGH_CONFIDENCE"
 BUCKET_NEEDS_REVIEW = "NEEDS_REVIEW"
 BUCKET_CLEAN = "CLEAN"
 
+DEFAULT_SCHEMA_VERSION = "1.0"
+VALID_SCHEMA_VERSIONS = ("1.0",)
+
+DEFAULT_MAX_ROWS = 50_000
+DEFAULT_S1_MAX_ITEMS = 5_000
+DEFAULT_MIN_QUOTE_CHARS = 12
+
 VALID_SEVERITIES = ("high", "medium", "low")
 VALID_CHECK_TYPES = (
     "sql_assertion",
@@ -65,6 +80,133 @@ VALID_CHECK_TYPES = (
     "s1_semantic_filter",
     "cross_table_deadline",
 )
+
+ALLOWED_RULEBOOK_KEYS = frozenset({
+    "schema_version",
+    "rulebook_id",
+    "id",
+    "domain",
+    "title",
+    "description",
+    "contract_doc",
+    "metadata",
+    "rules",
+})
+ALLOWED_RULE_BASE_KEYS = frozenset({
+    "rule_id",
+    "id",
+    "category",
+    "title",
+    "severity",
+    "check_type",
+    "contract_citation",
+    "citation",
+    "description",
+    "enabled",
+    "params",
+})
+ALLOWED_CITATION_KEYS = frozenset({
+    "doc",
+    "document",
+    "pages",
+    "page",
+    "clause_ref",
+    "clause",
+    "verbatim_quote",
+    "quote",
+    "allow_short_quote",
+})
+ALLOWED_PARAMS_BY_CHECK_TYPE: dict[str, frozenset[str]] = {
+    "sql_assertion": frozenset({
+        "sql",
+        "query",
+        "sql_params",
+        "source_table",
+        "table",
+        "count_sql",
+        "formula_template",
+        "summary_template",
+        "max_rows",
+        "truncate_on_max_rows",
+        "query_timeout_s",
+    }),
+    "duplicate_detector": frozenset({
+        "table",
+        "id_col",
+        "vendor_col",
+        "amount_col",
+        "date_col",
+        "invoice_col",
+        "description_col",
+        "use_entity_clusters",
+        "entity_cluster_table",
+        "amount_tolerance_usd",
+        "amount_tolerance_pct",
+        "date_window_days",
+        "fuzzy_threshold",
+        "high_threshold",
+        "min_amount_usd",
+        "include_negative_amounts",
+        "where_sql",
+        "filters",
+        "max_rows",
+        "truncate_on_max_rows",
+        "query_timeout_s",
+    }),
+    "s1_semantic_filter": frozenset({
+        "candidate_sql",
+        "sql",
+        "table",
+        "source_table",
+        "count_sql",
+        "where_sql",
+        "filters",
+        "id_col",
+        "amount_col",
+        "item_template",
+        "text_cols",
+        "batch_size",
+        "high_threshold",
+        "review_threshold",
+        "s1_mode",
+        "choices",
+        "question",
+        "s1_question",
+        "statement",
+        "s1_statement",
+        "flag_choices",
+        "positive_choices",
+        "summary_template",
+        "max_items",
+        "max_rows",
+        "truncate_on_max_rows",
+        "query_timeout_s",
+    }),
+    "cross_table_deadline": frozenset({
+        "left_table",
+        "right_table",
+        "left_join_col",
+        "right_join_col",
+        "left_date_col",
+        "right_date_col",
+        "max_days",
+        "id_col",
+        "exposure_col",
+        "amount_col",
+        "offset_col",
+        "min_exposure_usd",
+        "direction",
+        "aggregate_right",
+        "flag_missing_date",
+        "left_where_sql",
+        "right_where_sql",
+        "left_filters",
+        "right_filters",
+        "max_rows",
+        "truncate_on_max_rows",
+        "query_timeout_s",
+    }),
+}
 
 # Gemini Decision 2 default pricing estimate ($ per 1M input tokens; 0 output tokens).
 DEFAULT_GEMINI_D2_COST_PER_1M_INPUT = 0.10
@@ -81,6 +223,7 @@ class ContractCitation:
     pages: list[int] = field(default_factory=list)
     clause_ref: str = ""
     verbatim_quote: str = ""
+    allow_short_quote: bool = False
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None, default_doc: str = "") -> "ContractCitation":
@@ -103,6 +246,7 @@ class ContractCitation:
             pages=pages,
             clause_ref=str(data.get("clause_ref") or data.get("clause") or "").strip(),
             verbatim_quote=str(data.get("verbatim_quote") or data.get("quote") or "").strip(),
+            allow_short_quote=bool(data.get("allow_short_quote", False)),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -111,6 +255,7 @@ class ContractCitation:
             "pages": list(self.pages),
             "clause_ref": self.clause_ref,
             "verbatim_quote": self.verbatim_quote,
+            "allow_short_quote": self.allow_short_quote,
         }
 
 
@@ -213,9 +358,16 @@ class Rulebook:
     rules: list[AuditRule]
     contract_doc: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    schema_version: str = DEFAULT_SCHEMA_VERSION
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "Rulebook":
+        schema_version = str(data.get("schema_version") or DEFAULT_SCHEMA_VERSION).strip()
+        if schema_version not in VALID_SCHEMA_VERSIONS:
+            raise ValueError(
+                f"Unsupported rulebook schema_version={schema_version!r}. "
+                f"Expected one of {VALID_SCHEMA_VERSIONS}."
+            )
         rulebook_id = str(data.get("rulebook_id") or data.get("id") or "rulebook").strip()
         domain = str(data.get("domain") or "general").strip()
         title = str(data.get("title") or rulebook_id).strip()
@@ -235,6 +387,7 @@ class Rulebook:
             rules=rules,
             contract_doc=default_doc or None,
             metadata=meta,
+            schema_version=schema_version,
         )
 
 
@@ -353,6 +506,8 @@ class AuditReport:
     receipt_sha256: str
     rule_summaries: list[RuleRunSummary] = field(default_factory=list)
     findings: list[AuditFinding] = field(default_factory=list)
+    failed_rules_count: int = 0
+    verified_citations_count: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -373,7 +528,9 @@ class AuditReport:
             "high_confidence_count": self.high_confidence_count,
             "needs_review_count": self.needs_review_count,
             "clean_count": self.clean_count,
+            "verified_citations_count": self.verified_citations_count,
             "unverified_citations_count": self.unverified_citations_count,
+            "failed_rules_count": self.failed_rules_count,
             "s1_calls": self.s1_calls,
             "s1_items_scored": self.s1_items_scored,
             "s1_input_tokens": self.s1_input_tokens,
@@ -385,183 +542,25 @@ class AuditReport:
 
 
 # ---------------------------------------------------------------------------
-# Zero-Dependency JSON / YAML Rulebook Loader
+# JSON / Optional PyYAML Rulebook Loader & Schema Validator
 # ---------------------------------------------------------------------------
 
 
-def _parse_yaml_scalar(val: str) -> Any:
-    s = val.strip()
-    if s == "" or s in ("null", "Null", "NULL", "~"):
-        return None
-    if s in ("true", "True", "TRUE"):
-        return True
-    if s in ("false", "False", "FALSE"):
-        return False
-    if (s.startswith('"') and s.endswith('"')) or (s.startswith("'") and s.endswith("'")):
-        if s.startswith('"'):
-            try:
-                return json.loads(s)
-            except Exception:
-                return s[1:-1]
-        return s[1:-1].replace("''", "'")
-    if (s.startswith("[") and s.endswith("]")) or (s.startswith("{") and s.endswith("}")):
-        try:
-            return json.loads(s)
-        except Exception:
-            if s.startswith("[") and s.endswith("]"):
-                inner = s[1:-1].strip()
-                if not inner:
-                    return []
-                return [_parse_yaml_scalar(p) for p in inner.split(",")]
-            return s
-    if re.fullmatch(r"[+-]?\d+", s):
-        return int(s)
-    if re.fullmatch(r"[+-]?(?:\d+\.\d*|\.\d+)(?:[eE][+-]?\d+)?", s):
-        return float(s)
-    return s
-
-
-def _strip_yaml_comment(line: str) -> str:
-    in_single = False
-    in_double = False
-    escaped = False
-    for idx, ch in enumerate(line):
-        if escaped:
-            escaped = False
-            continue
-        if ch == "\\" and in_double:
-            escaped = True
-            continue
-        if ch == "'" and not in_double:
-            in_single = not in_single
-        elif ch == '"' and not in_single:
-            in_double = not in_double
-        elif ch == "#" and not in_single and not in_double:
-            if idx == 0 or line[idx - 1].isspace():
-                return line[:idx].rstrip()
-    return line.rstrip()
-
-
-def _minimal_yaml_load(text: str) -> Any:
-    """Minimal indentation-based YAML subset parser (stdlib fallback if PyYAML missing)."""
-    raw_lines = text.splitlines()
-    tokens: list[tuple[int, str]] = []
-    idx = 0
-    while idx < len(raw_lines):
-        raw = raw_lines[idx]
-        stripped_no_comment = _strip_yaml_comment(raw)
-        if not stripped_no_comment.strip():
-            idx += 1
-            continue
-        indent = len(raw) - len(raw.lstrip(" "))
-        content = stripped_no_comment.lstrip(" ")
-        # Handle literal/folded block scalar `|` or `>` on key: |
-        if re.search(r":\s*[|>][-+]?\s*$", content):
-            key_part, indicator = content.rsplit(":", 1)
-            fold = indicator.strip().startswith(">")
-            block_lines: list[str] = []
-            idx += 1
-            block_indent: int | None = None
-            while idx < len(raw_lines):
-                nxt = raw_lines[idx]
-                if not nxt.strip():
-                    block_lines.append("")
-                    idx += 1
-                    continue
-                nxt_indent = len(nxt) - len(nxt.lstrip(" "))
-                if nxt_indent <= indent:
-                    break
-                if block_indent is None:
-                    block_indent = nxt_indent
-                block_lines.append(nxt[min(block_indent, nxt_indent) :])
-                idx += 1
-            joined = (" ".join(ln.strip() for ln in block_lines if ln.strip()) if fold else "\n".join(block_lines).rstrip())
-            tokens.append((indent, f"{key_part.strip()}: {json.dumps(joined)}"))
-            continue
-        tokens.append((indent, content))
-        idx += 1
-
-    if not tokens:
-        return {}
-
-    def parse_block(pos: int, base_indent: int) -> tuple[Any, int]:
-        if pos >= len(tokens):
-            return None, pos
-        first_indent, first_text = tokens[pos]
-        if first_text.startswith("- ") or first_text == "-":
-            arr: list[Any] = []
-            while pos < len(tokens):
-                ind, txt = tokens[pos]
-                if ind < base_indent:
-                    break
-                if ind > base_indent or not (txt.startswith("- ") or txt == "-"):
-                    break
-                rest = txt[2:].strip() if txt.startswith("- ") else ""
-                pos += 1
-                if not rest:
-                    if pos < len(tokens) and tokens[pos][0] > ind:
-                        val, pos = parse_block(pos, tokens[pos][0])
-                        arr.append(val)
-                    else:
-                        arr.append(None)
-                elif ":" in rest and not (rest.startswith('"') or rest.startswith("'") or rest.startswith("{") or rest.startswith("[")):
-                    k, v_str = rest.split(":", 1)
-                    item_dict: dict[str, Any] = {}
-                    v_str = v_str.strip()
-                    if v_str:
-                        item_dict[k.strip()] = _parse_yaml_scalar(v_str)
-                    elif pos < len(tokens) and tokens[pos][0] > ind + 2:
-                        item_dict[k.strip()], pos = parse_block(pos, tokens[pos][0])
-                    else:
-                        item_dict[k.strip()] = None
-                    if pos < len(tokens) and tokens[pos][0] > ind:
-                        sub, pos = parse_block(pos, tokens[pos][0])
-                        if isinstance(sub, dict):
-                            item_dict.update(sub)
-                    arr.append(item_dict)
-                else:
-                    arr.append(_parse_yaml_scalar(rest))
-            return arr, pos
-
-        obj: dict[str, Any] = {}
-        while pos < len(tokens):
-            ind, txt = tokens[pos]
-            if ind < base_indent:
-                break
-            if ind > base_indent:
-                break
-            if txt.startswith("- ") or txt == "-":
-                break
-            if ":" not in txt:
-                pos += 1
-                continue
-            k, v_str = txt.split(":", 1)
-            key = k.strip().strip('"').strip("'")
-            v_str = v_str.strip()
-            pos += 1
-            if v_str:
-                obj[key] = _parse_yaml_scalar(v_str)
-            elif pos < len(tokens) and tokens[pos][0] > ind:
-                val, pos = parse_block(pos, tokens[pos][0])
-                obj[key] = val
-            else:
-                obj[key] = None
-        return obj, pos
-
-    result, _ = parse_block(0, tokens[0][0])
-    return result
-
-
 def parse_rulebook_text(text: str, suffix: str = ".json") -> dict[str, Any]:
-    """Parse rulebook JSON or YAML text with zero mandatory third-party deps."""
-    suf = suffix.lower()
+    """Parse rulebook JSON (stdlib) or YAML (requires PyYAML `yaml.safe_load`)."""
+    suf = (suffix or "").lower()
     stripped = text.lstrip()
     if suf == ".json" or stripped.startswith("{"):
         data = json.loads(text)
-    elif _pyyaml is not None:
+    elif suf in (".yaml", ".yml") or suf == "":
+        if _pyyaml is None:
+            raise RuntimeError(
+                "PyYAML is required to load .yaml/.yml rulebooks (`pip install pyyaml`), "
+                "or convert your rulebook to .json (zero dependencies)."
+            )
         data = _pyyaml.safe_load(text)
     else:
-        data = _minimal_yaml_load(text)
+        raise ValueError(f"Unsupported rulebook file format {suffix!r}; expected .json, .yaml, or .yml.")
     if not isinstance(data, dict):
         raise ValueError(f"Rulebook root must be an object/mapping, got {type(data).__name__}.")
     return data
@@ -579,6 +578,292 @@ def load_rulebook(source: str | Path | dict[str, Any] | Rulebook) -> Rulebook:
     text = p.read_text(encoding="utf-8")
     data = parse_rulebook_text(text, suffix=p.suffix)
     return Rulebook.from_dict(data)
+
+
+def validate_rulebook(
+    rulebook: str | Path | dict[str, Any] | Rulebook,
+    ledger_db: str | Path | None = None,
+) -> list[str]:
+    """Validate rulebook schema, keys, check types, SQL safety, and optional ledger tables/columns.
+
+    Returns a list of human-readable error strings (empty list means valid).
+    """
+    errors: list[str] = []
+    raw_dict: dict[str, Any] | None = None
+
+    if isinstance(rulebook, Rulebook):
+        raw_dict = {
+            "schema_version": rulebook.schema_version,
+            "rulebook_id": rulebook.rulebook_id,
+            "domain": rulebook.domain,
+            "title": rulebook.title,
+            "description": rulebook.description,
+            "contract_doc": rulebook.contract_doc,
+            "metadata": rulebook.metadata,
+            "rules": [
+                {
+                    "rule_id": r.rule_id,
+                    "category": r.category,
+                    "title": r.title,
+                    "severity": r.severity,
+                    "check_type": r.check_type,
+                    "contract_citation": r.contract_citation.to_dict(),
+                    "description": r.description,
+                    "enabled": r.enabled,
+                    "params": dict(r.params),
+                }
+                for r in rulebook.rules
+            ],
+        }
+    elif isinstance(rulebook, dict):
+        raw_dict = rulebook
+    else:
+        p = Path(rulebook)
+        if not p.exists():
+            return [f"Rulebook file not found: {p}"]
+        try:
+            raw_dict = parse_rulebook_text(p.read_text(encoding="utf-8"), suffix=p.suffix)
+        except Exception as exc:
+            return [f"Failed to parse rulebook {p}: {exc}"]
+
+    # 1. Top-level schema checks
+    unknown_top = sorted(set(raw_dict.keys()) - ALLOWED_RULEBOOK_KEYS)
+    if unknown_top:
+        errors.append(f"Unknown top-level rulebook key(s): {unknown_top}")
+
+    sv = str(raw_dict.get("schema_version") or DEFAULT_SCHEMA_VERSION).strip()
+    if sv not in VALID_SCHEMA_VERSIONS:
+        errors.append(f"Unsupported schema_version={sv!r}; expected one of {VALID_SCHEMA_VERSIONS}.")
+
+    raw_rules = raw_dict.get("rules")
+    if not isinstance(raw_rules, list) or not raw_rules:
+        errors.append("Rulebook must contain a non-empty 'rules' list.")
+        return errors
+
+    conn: sqlite3.Connection | None = None
+    table_cols_cache: dict[str, set[str]] = {}
+    if ledger_db is not None:
+        lp = Path(ledger_db)
+        if not lp.exists():
+            errors.append(f"Ledger SQLite database not found: {lp}")
+        else:
+            try:
+                conn = open_readonly_sqlite(lp)
+            except Exception as exc:
+                errors.append(f"Failed to open ledger database {lp}: {exc}")
+
+    def _check_table(tbl: str, ctx: str) -> set[str] | None:
+        if conn is None:
+            return None
+        if tbl in table_cols_cache:
+            return table_cols_cache[tbl]
+        try:
+            cols = set(_get_table_columns(conn, tbl))
+            table_cols_cache[tbl] = cols
+            return cols
+        except Exception as exc:
+            errors.append(f"{ctx}: {exc}")
+            return None
+
+    try:
+        seen_ids: set[str] = set()
+        for idx, rdata in enumerate(raw_rules):
+            if not isinstance(rdata, dict):
+                errors.append(f"rules[{idx}] must be an object/mapping.")
+                continue
+            rid = str(rdata.get("rule_id") or rdata.get("id") or "").strip()
+            ctx = f"rule {rid!r}" if rid else f"rules[{idx}]"
+            if not rid:
+                errors.append(f"rules[{idx}]: missing non-empty 'rule_id'.")
+            elif rid in seen_ids:
+                errors.append(f"{ctx}: duplicate rule_id.")
+            else:
+                seen_ids.add(rid)
+
+            ctype = str(rdata.get("check_type") or "").strip().lower()
+            if ctype not in VALID_CHECK_TYPES:
+                errors.append(f"{ctx}: unsupported check_type={ctype!r}; expected one of {VALID_CHECK_TYPES}.")
+                continue
+
+            sev = rdata.get("severity")
+            if sev is not None and str(sev).strip().lower() not in VALID_SEVERITIES:
+                errors.append(f"{ctx}: invalid severity={sev!r}; expected one of {VALID_SEVERITIES}.")
+
+            cit_raw = rdata.get("contract_citation") or rdata.get("citation")
+            if cit_raw is not None:
+                if not isinstance(cit_raw, dict):
+                    errors.append(f"{ctx}: contract_citation must be an object/mapping.")
+                else:
+                    bad_cit_keys = sorted(set(cit_raw.keys()) - ALLOWED_CITATION_KEYS)
+                    if bad_cit_keys:
+                        errors.append(f"{ctx}: unknown contract_citation key(s): {bad_cit_keys}")
+
+            allowed_p = ALLOWED_PARAMS_BY_CHECK_TYPE[ctype]
+            nested_params = rdata.get("params")
+            if nested_params is not None and not isinstance(nested_params, dict):
+                errors.append(f"{ctx}: 'params' must be an object/mapping.")
+                continue
+
+            merged: dict[str, Any] = {}
+            unknown_rule_keys: list[str] = []
+            for k, v in rdata.items():
+                if k in ALLOWED_RULE_BASE_KEYS:
+                    continue
+                if k in allowed_p:
+                    merged[k] = v
+                else:
+                    unknown_rule_keys.append(k)
+            if isinstance(nested_params, dict):
+                for k, v in nested_params.items():
+                    if k not in allowed_p:
+                        unknown_rule_keys.append(f"params.{k}")
+                    else:
+                        merged[k] = v
+            if unknown_rule_keys:
+                errors.append(f"{ctx}: unknown key(s) for {ctype}: {sorted(set(unknown_rule_keys))}")
+
+            # Validate check-specific required parameters, SQL safety, and optional DB schema
+            if ctype == "sql_assertion":
+                sql_raw = str(merged.get("sql") or merged.get("query") or "").strip()
+                if not sql_raw:
+                    errors.append(f"{ctx}: sql_assertion requires non-empty 'sql'.")
+                else:
+                    try:
+                        sql_clean = _validate_readonly_select(sql_raw)
+                        if conn is not None and not merged.get("sql_params"):
+                            try:
+                                conn.execute(f"EXPLAIN QUERY PLAN {sql_clean}").fetchall()
+                            except Exception as exc:
+                                errors.append(f"{ctx}: SQL verification failed against ledger: {exc}")
+                    except Exception as exc:
+                        errors.append(f"{ctx}: invalid SQL: {exc}")
+                src_tbl = str(merged.get("source_table") or merged.get("table") or "").strip()
+                if src_tbl:
+                    _check_table(src_tbl, ctx)
+                if merged.get("count_sql"):
+                    try:
+                        csql = _validate_readonly_select(str(merged["count_sql"]))
+                        if conn is not None:
+                            conn.execute(f"EXPLAIN QUERY PLAN {csql}").fetchall()
+                    except Exception as exc:
+                        errors.append(f"{ctx}: invalid count_sql: {exc}")
+
+            elif ctype == "duplicate_detector":
+                tbl = str(merged.get("table") or "").strip()
+                if not tbl:
+                    errors.append(f"{ctx}: duplicate_detector requires 'table'.")
+                else:
+                    cols = _check_table(tbl, ctx)
+                    if cols is not None:
+                        for ckey in ("id_col", "vendor_col", "amount_col", "date_col", "invoice_col", "description_col"):
+                            cval = merged.get(ckey)
+                            if cval and str(cval) not in cols:
+                                errors.append(f"{ctx}: {ckey}={cval!r} not found in table {tbl!r}.")
+                        if merged.get("filters") is not None:
+                            try:
+                                _build_structured_filters(merged.get("filters"), cols)
+                            except Exception as exc:
+                                errors.append(f"{ctx}: invalid filters: {exc}")
+                if merged.get("where_sql"):
+                    try:
+                        _validate_where_fragment(str(merged["where_sql"]))
+                    except Exception as exc:
+                        errors.append(f"{ctx}: invalid where_sql: {exc}")
+
+            elif ctype == "s1_semantic_filter":
+                cand_sql = merged.get("candidate_sql") or merged.get("sql")
+                tbl = str(merged.get("table") or merged.get("source_table") or "").strip()
+                if not cand_sql and not tbl:
+                    errors.append(f"{ctx}: s1_semantic_filter requires 'candidate_sql' or 'table'.")
+                if cand_sql:
+                    try:
+                        csql_clean = _validate_readonly_select(str(cand_sql))
+                        if conn is not None:
+                            try:
+                                conn.execute(f"EXPLAIN QUERY PLAN {csql_clean}").fetchall()
+                            except Exception as exc:
+                                errors.append(f"{ctx}: candidate_sql verification failed against ledger: {exc}")
+                    except Exception as exc:
+                        errors.append(f"{ctx}: invalid candidate_sql: {exc}")
+                if tbl:
+                    cols = _check_table(tbl, ctx)
+                    if cols is not None:
+                        for ckey in ("id_col", "amount_col"):
+                            cval = merged.get(ckey)
+                            if cval and not cand_sql and str(cval) not in cols:
+                                errors.append(f"{ctx}: {ckey}={cval!r} not found in table {tbl!r}.")
+                        if isinstance(merged.get("text_cols"), list) and not cand_sql:
+                            for tc in merged["text_cols"]:
+                                if str(tc) not in cols:
+                                    errors.append(f"{ctx}: text_col {tc!r} not found in table {tbl!r}.")
+                        if merged.get("filters") is not None:
+                            try:
+                                _build_structured_filters(merged.get("filters"), cols)
+                            except Exception as exc:
+                                errors.append(f"{ctx}: invalid filters: {exc}")
+                if merged.get("where_sql"):
+                    try:
+                        _validate_where_fragment(str(merged["where_sql"]))
+                    except Exception as exc:
+                        errors.append(f"{ctx}: invalid where_sql: {exc}")
+                s1_mode = str(merged.get("s1_mode") or ("choice" if merged.get("choices") else "noul")).strip().lower()
+                if s1_mode not in ("noul", "choice"):
+                    errors.append(f"{ctx}: unsupported s1_mode={s1_mode!r}; expected 'noul' or 'choice'.")
+                if s1_mode == "choice":
+                    if not merged.get("choices"):
+                        errors.append(f"{ctx}: choice mode requires non-empty 'choices'.")
+                    fc = merged.get("flag_choices") or merged.get("positive_choices") or []
+                    if not isinstance(fc, (list, tuple, set)) or not [x for x in fc if str(x).strip()]:
+                        errors.append(f"{ctx}: choice mode requires non-empty 'flag_choices'.")
+
+            elif ctype == "cross_table_deadline":
+                req_keys = (
+                    "left_table",
+                    "right_table",
+                    "left_join_col",
+                    "right_join_col",
+                    "left_date_col",
+                    "right_date_col",
+                )
+                missing = [k for k in req_keys if not str(merged.get(k) or "").strip()]
+                if missing:
+                    errors.append(f"{ctx}: cross_table_deadline missing required key(s): {missing}")
+                else:
+                    ltbl = str(merged["left_table"]).strip()
+                    rtbl = str(merged["right_table"]).strip()
+                    lcols = _check_table(ltbl, ctx)
+                    rcols = _check_table(rtbl, ctx)
+                    if lcols is not None:
+                        for ck in ("left_join_col", "left_date_col", "id_col", "exposure_col", "amount_col", "offset_col"):
+                            cv = merged.get(ck)
+                            if cv and str(cv) not in lcols:
+                                errors.append(f"{ctx}: {ck}={cv!r} not found in left_table {ltbl!r}.")
+                        if merged.get("left_filters") is not None:
+                            try:
+                                _build_structured_filters(merged.get("left_filters"), lcols)
+                            except Exception as exc:
+                                errors.append(f"{ctx}: invalid left_filters: {exc}")
+                    if rcols is not None:
+                        for ck in ("right_join_col", "right_date_col"):
+                            cv = merged.get(ck)
+                            if cv and str(cv) not in rcols:
+                                errors.append(f"{ctx}: {ck}={cv!r} not found in right_table {rtbl!r}.")
+                        if merged.get("right_filters") is not None:
+                            try:
+                                _build_structured_filters(merged.get("right_filters"), rcols)
+                            except Exception as exc:
+                                errors.append(f"{ctx}: invalid right_filters: {exc}")
+                for wk in ("left_where_sql", "right_where_sql"):
+                    if merged.get(wk):
+                        try:
+                            _validate_where_fragment(str(merged[wk]))
+                        except Exception as exc:
+                            errors.append(f"{ctx}: invalid {wk}: {exc}")
+    finally:
+        if conn is not None:
+            conn.close()
+
+    return errors
 
 
 # ---------------------------------------------------------------------------
@@ -629,20 +914,29 @@ def _extract_verbatim_snippet(page_text: str, needle: str, context_chars: int = 
 
 
 def _quote_matches_text(quote: str, text: str) -> bool:
-    """Verify every non-empty ellipsis-separated segment of `quote` exists in order in `text`."""
+    """Verify every non-empty ellipsis-separated segment of `quote` exists in order in `text`
+    with word/numeric boundary enforcement (e.g. '1.3' does NOT match '11.3' or '$1.35')."""
     norm_q = _normalize_match_text(quote).lower()
     norm_t = _normalize_match_text(text).lower()
     if not norm_q or not norm_t:
         return False
-    segments = [seg.strip() for seg in re.split(r"\.\.\.|…", norm_q) if len(seg.strip()) >= 3]
+    segments = [seg.strip() for seg in re.split(r"\.\.\.|…", norm_q) if seg.strip()]
     if not segments:
-        return norm_q in norm_t
+        return False
     cursor = 0
     for seg in segments:
-        pos = norm_t.find(seg, cursor)
-        if pos < 0:
+        escaped = re.escape(seg)
+        if seg[0].isdigit():
+            prefix = r"(?<![a-z0-9$])"
+        elif seg[0].isalnum():
+            prefix = r"(?<![a-z0-9])"
+        else:
+            prefix = ""
+        suffix = r"(?![a-z0-9])" if seg[-1].isalnum() else ""
+        m = re.search(prefix + escaped + suffix, norm_t[cursor:])
+        if not m:
             return False
-        cursor = pos + len(seg)
+        cursor += m.end()
     return True
 
 
@@ -743,7 +1037,7 @@ class DocumentCorpus:
             doc_lookup: dict[str, tuple[str, str]] = {}
             for doc_tbl in ("documents", "docs", "files"):
                 if doc_tbl in tables:
-                    cols = {c["name"] for c in conn.execute(f"PRAGMA table_info({_qident(doc_tbl)})")}
+                    cols = set(_get_table_columns(conn, doc_tbl))
                     id_col = _pick_col(cols, ("doc_id", "id", "document_id"))
                     name_col = _pick_col(cols, ("filename", "doc_name", "title", "source_file", "path", "name"))
                     path_col = _pick_col(cols, ("source_path", "path", "file_path", "source_file"))
@@ -762,7 +1056,7 @@ class DocumentCorpus:
                 t for t in sorted(tables) if t not in preferred_page_tables and not t.startswith("sqlite_") and not t.endswith("_fts")
             ]
             for tbl in ordered_tables:
-                cols = {c["name"] for c in conn.execute(f"PRAGMA table_info({_qident(tbl)})")}
+                cols = set(_get_table_columns(conn, tbl))
                 pcol = _pick_col(cols, ("page_number", "page_num", "page", "page_no"))
                 tcol = _pick_col(cols, ("text", "content", "page_text", "body"))
                 if not pcol or not tcol:
@@ -907,10 +1201,20 @@ class DocumentCorpus:
             return matches[0]
         return None
 
-    def verify_citation(self, citation: ContractCitation, default_doc: str | None = None) -> VerifiedCitation:
+    def verify_citation(
+        self,
+        citation: ContractCitation,
+        default_doc: str | None = None,
+        *,
+        min_quote_chars: int = DEFAULT_MIN_QUOTE_CHARS,
+        allow_short_quote: bool = False,
+    ) -> VerifiedCitation:
         """Dynamically verify a rule citation against indexed PDF pages.
 
         Guarantees zero hallucinated citations silently pass as verified.
+        Requires a verbatim quote/clause match of at least `min_quote_chars`
+        (unless `allow_short_quote=True`) for `verification_status="verified"`.
+        Pages-only citations return `verification_status="page_only"` with `verified=False`.
         """
         doc_label = citation.doc or (default_doc or "")
         if not citation.pages and not citation.clause_ref and not citation.verbatim_quote:
@@ -1023,6 +1327,24 @@ class DocumentCorpus:
 
             anchor_text = pages_map[matched_pages[0]] if matched_pages else combined_cited_text
             snippet = _extract_verbatim_snippet(anchor_text, needle)
+            norm_needle = _normalize_match_text(needle)
+            effective_allow_short = bool(allow_short_quote or citation.allow_short_quote)
+            if len(norm_needle) < int(min_quote_chars) and not effective_allow_short:
+                return VerifiedCitation(
+                    doc=resolved_doc,
+                    pages=list(citation.pages),
+                    clause_ref=citation.clause_ref,
+                    claimed_quote=citation.verbatim_quote,
+                    verified=False,
+                    verification_status="quote_too_short",
+                    verified_quote=snippet,
+                    verified_pages=matched_pages or existing_pages,
+                    warning=(
+                        f"UNVERIFIED CITATION: Quote {norm_needle!r} ({len(norm_needle)} chars) is shorter than "
+                        f"minimum {min_quote_chars} chars required for verbatim verification "
+                        "(set allow_short_quote=True to allow)."
+                    ),
+                )
             return VerifiedCitation(
                 doc=resolved_doc,
                 pages=list(citation.pages),
@@ -1035,18 +1357,21 @@ class DocumentCorpus:
                 warning=None,
             )
 
-        # Page numbers verified, no quote/clause supplied
+        # Page numbers verified, but no verbatim quote/clause supplied -> distinct `page_only` status (NOT verified)
         snippet = _extract_verbatim_snippet(pages_map[existing_pages[0]], "")
         return VerifiedCitation(
             doc=resolved_doc,
             pages=list(citation.pages),
             clause_ref=citation.clause_ref,
             claimed_quote="",
-            verified=True,
-            verification_status="verified",
+            verified=False,
+            verification_status="page_only",
             verified_quote=snippet,
             verified_pages=existing_pages,
-            warning=None,
+            warning=(
+                f"PAGE-ONLY CITATION: Cited page(s) {existing_pages} exist in {resolved_doc!r}, "
+                "but no verbatim_quote or clause_ref was provided to verify text proof."
+            ),
         )
 
 
@@ -1055,18 +1380,12 @@ class DocumentCorpus:
 # ---------------------------------------------------------------------------
 
 
-def _open_readonly_sqlite(db_path: str | Path) -> sqlite3.Connection:
-    p = str(Path(db_path).resolve())
-    try:
-        conn = sqlite3.connect(f"file:{p}?mode=ro", uri=True, check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
-        return conn
-    except sqlite3.OperationalError:
-        conn = sqlite3.connect(f"file:{p}?mode=ro&immutable=1", uri=True, check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
-        return conn
+def _open_readonly_sqlite(
+    db_path: str | Path,
+    *,
+    timeout_s: float | None = DEFAULT_SQLITE_QUERY_TIMEOUT_S,
+) -> sqlite3.Connection:
+    return open_readonly_sqlite(db_path, timeout_s=timeout_s)
 
 
 def _qident(name: str) -> str:
@@ -1090,7 +1409,59 @@ def _get_table_columns(conn: sqlite3.Connection, table: str) -> list[str]:
     ).fetchone()
     if not exists:
         raise ValueError(f"Table or view {table!r} does not exist in ledger database.")
-    return [str(r["name"]) for r in conn.execute(f"PRAGMA table_info({_qident(table)})").fetchall()]
+    # Inspect schema via zero-row SELECT so zero PRAGMAs are required under strict read-only authorizers.
+    cur = conn.execute(f"SELECT * FROM {_qident(table)} LIMIT 0")
+    return [str(col[0]) for col in (cur.description or ())]
+
+
+def _table_has_rowid(conn: sqlite3.Connection, table: str) -> bool:
+    """Detect whether a SQLite relation exposes `rowid` (False for VIEWs and WITHOUT ROWID tables)."""
+    row = conn.execute(
+        "SELECT type, sql FROM sqlite_master WHERE type IN ('table', 'view') AND name = ?",
+        (table,),
+    ).fetchone()
+    if not row or str(row["type"]).lower() != "table":
+        return False
+    ddl = str(row["sql"] or "")
+    if re.search(r"\bWITHOUT\s+ROWID\b", ddl, re.IGNORECASE):
+        return False
+    try:
+        conn.execute(f"SELECT rowid FROM {_qident(table)} LIMIT 0").fetchall()
+        return True
+    except sqlite3.OperationalError:
+        return False
+
+
+def _select_all_sql(conn: sqlite3.Connection, table: str) -> str:
+    if _table_has_rowid(conn, table):
+        return f"SELECT rowid AS _rowid, * FROM {_qident(table)}"
+    return f"SELECT NULL AS _rowid, * FROM {_qident(table)}"
+
+
+def _fetch_bounded(
+    cursor: sqlite3.Cursor,
+    max_rows: int = DEFAULT_MAX_ROWS,
+    *,
+    truncate: bool = False,
+) -> list[sqlite3.Row]:
+    """Fetch rows with an explicit upper bound to prevent runaway memory usage."""
+    cap = max(1, int(max_rows))
+    rows = cursor.fetchmany(cap + 1)
+    if len(rows) > cap:
+        if truncate:
+            return rows[:cap]
+        raise RuntimeError(
+            f"SQL query returned more than max_rows ({cap:,}); add filters or raise max_rows."
+        )
+    return rows
+
+
+def _first_non_empty(*vals: Any, fallback: str) -> str:
+    """Return stringified first value that is neither None nor empty string (preserves 0 / False)."""
+    for v in vals:
+        if v is not None and v != "":
+            return str(v)
+    return fallback
 
 
 _RE_SQL_MUTATING = re.compile(
@@ -1100,11 +1471,53 @@ _RE_SQL_MUTATING = re.compile(
 
 
 def _strip_sql_comments_and_literals(sql: str) -> str:
-    # Remove -- comments, /* */ comments, and single-quoted literals for safety scanning
-    s = re.sub(r"--[^\n]*", " ", sql)
-    s = re.sub(r"/\*.*?\*/", " ", s, flags=re.DOTALL)
-    s = re.sub(r"'(?:''|[^'])*'", "''", s)
-    return s
+    """Single-pass SQL tokenizer replacing comments with spaces and quoted literals/idents cleanly.
+
+    Because strings and comments are tokenized in one left-to-right pass, patterns like
+    `WITH a AS (SELECT '--') DELETE FROM t` cannot mask `DELETE` inside a fake comment.
+    """
+    out: list[str] = []
+    i = 0
+    n = len(sql)
+    while i < n:
+        ch = sql[i]
+        if ch == "-" and i + 1 < n and sql[i + 1] == "-":
+            i += 2
+            while i < n and sql[i] != "\n":
+                i += 1
+            out.append(" ")
+        elif ch == "/" and i + 1 < n and sql[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (sql[i] == "*" and sql[i + 1] == "/"):
+                i += 1
+            i = min(n, i + 2)
+            out.append(" ")
+        elif ch == "'":
+            i += 1
+            while i < n:
+                if sql[i] == "'":
+                    if i + 1 < n and sql[i + 1] == "'":
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                i += 1
+            out.append("''")
+        elif ch == '"':
+            i += 1
+            while i < n:
+                if sql[i] == '"':
+                    if i + 1 < n and sql[i + 1] == '"':
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                i += 1
+            out.append('""')
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
 
 
 def _validate_readonly_select(sql: str) -> str:
@@ -1135,8 +1548,90 @@ def _validate_where_fragment(where_sql: str | None) -> str:
     return frag
 
 
+_STRUCTURED_FILTER_OPS: dict[str, str] = {
+    "=": "=",
+    "==": "=",
+    "eq": "=",
+    "!=": "!=",
+    "<>": "!=",
+    "ne": "!=",
+    "<": "<",
+    "lt": "<",
+    "<=": "<=",
+    "le": "<=",
+    "lte": "<=",
+    ">": ">",
+    "gt": ">",
+    ">=": ">=",
+    "ge": ">=",
+    "gte": ">=",
+    "like": "LIKE",
+    "not_like": "NOT LIKE",
+    "not like": "NOT LIKE",
+}
+
+
+def _build_structured_filters(
+    filters: Any,
+    valid_cols: set[str],
+) -> tuple[str, list[Any]]:
+    """Compile structured `filters: [{col, op, value}]` into parameterized SQL."""
+    if not filters:
+        return "", []
+    if not isinstance(filters, list):
+        raise ValueError("'filters' must be a list of {col, op, value} objects.")
+    clauses: list[str] = []
+    params: list[Any] = []
+    for idx, f in enumerate(filters):
+        if not isinstance(f, dict):
+            raise ValueError(f"filters[{idx}] must be an object with 'col' and 'op'.")
+        col = str(f.get("col") or "").strip()
+        if not col or col not in valid_cols:
+            raise ValueError(f"filters[{idx}]: unknown column {col!r}.")
+        op_raw = str(f.get("op") or "=").strip().lower()
+        qcol = _qident(col)
+        if op_raw in ("is_null", "is null"):
+            clauses.append(f"{qcol} IS NULL")
+        elif op_raw in ("is_not_null", "is not null"):
+            clauses.append(f"{qcol} IS NOT NULL")
+        elif op_raw in ("in", "not_in", "not in"):
+            vals = f.get("value")
+            if not isinstance(vals, (list, tuple)) or not vals:
+                raise ValueError(f"filters[{idx}]: operator {op_raw!r} requires a non-empty list 'value'.")
+            sql_op = "IN" if op_raw == "in" else "NOT IN"
+            placeholders = ", ".join("?" for _ in vals)
+            clauses.append(f"{qcol} {sql_op} ({placeholders})")
+            params.extend(vals)
+        elif op_raw in _STRUCTURED_FILTER_OPS:
+            if "value" not in f:
+                raise ValueError(f"filters[{idx}]: operator {op_raw!r} requires 'value'.")
+            clauses.append(f"{qcol} {_STRUCTURED_FILTER_OPS[op_raw]} ?")
+            params.append(f["value"])
+        else:
+            raise ValueError(f"filters[{idx}]: unsupported filter operator {op_raw!r}.")
+    return " AND ".join(clauses), params
+
+
+def _compose_where_clause(
+    filters: Any,
+    where_sql: str | None,
+    valid_cols: set[str],
+) -> tuple[str, list[Any], bool]:
+    """Return (where_clause_str, bound_params, used_raw_where_sql)."""
+    filter_sql, params = _build_structured_filters(filters, valid_cols)
+    where_frag = _validate_where_fragment(where_sql)
+    parts: list[str] = []
+    if filter_sql:
+        parts.append(f"({filter_sql})")
+    if where_frag:
+        parts.append(f"({where_frag})")
+    if not parts:
+        return "", params, False
+    return " WHERE " + " AND ".join(parts), params, bool(where_frag)
+
+
 def _safe_float(val: Any, default: float = 0.0) -> float:
-    if val is None or val == "":
+    if val is None or val == "" or isinstance(val, bool):
         return default
     if isinstance(val, (int, float)):
         return float(val)
@@ -1149,29 +1644,7 @@ def _safe_float(val: Any, default: float = 0.0) -> float:
         return default
 
 
-def _parse_date(val: Any) -> date | None:
-    if val is None:
-        return None
-    if isinstance(val, datetime):
-        return val.date()
-    if isinstance(val, date):
-        return val
-    s = str(val).strip()
-    if not s:
-        return None
-    # Fast ISO path: YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS...
-    m = re.match(r"^(\d{4})-(\d{1,2})-(\d{1,2})\b", s)
-    if m:
-        try:
-            return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
-        except ValueError:
-            return None
-    for fmt in ("%Y/%m/%d", "%m/%d/%Y", "%m-%d-%Y", "%d-%b-%Y", "%b %d, %Y"):
-        try:
-            return datetime.strptime(s[:20], fmt).date()
-        except ValueError:
-            continue
-    return None
+_parse_date = parse_common_date
 
 
 def _row_to_jsonable_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
@@ -1218,32 +1691,118 @@ def _format_template(template: str, values: dict[str, Any]) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Environment File & System-1 Factory Helpers
+# Environment File, S1 Cache & System-1 Factory Helpers
 # ---------------------------------------------------------------------------
 
 
-def _parse_env_file(env_file: str | Path | None) -> dict[str, str]:
-    if not env_file:
-        return {}
-    p = Path(env_file)
-    if not p.exists():
-        raise FileNotFoundError(f"Environment file not found: {p}")
-    env_vals: dict[str, str] = {}
-    for raw_line in p.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
-            continue
-        if line.startswith("export "):
-            line = line[len("export ") :].strip()
-        if "=" not in line:
-            continue
-        k, v = line.split("=", 1)
-        k = k.strip()
-        v = v.strip()
-        if len(v) >= 2 and ((v[0] == '"' and v[-1] == '"') or (v[0] == "'" and v[-1] == "'")):
-            v = v[1:-1]
-        env_vals[k] = v
-    return env_vals
+_parse_env_file = parse_env_file
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+class _S1ResultCache:
+    """Optional persistent SQLite cache for System 1 rulebook calls."""
+
+    def __init__(self, db_path: str | Path) -> None:
+        self.db_path = Path(db_path).expanduser().resolve()
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS s1_cache (
+                cache_key TEXT PRIMARY KEY,
+                backend TEXT NOT NULL,
+                model TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                result_json TEXT NOT NULL,
+                created_at REAL NOT NULL
+            )
+            """
+        )
+        self.conn.commit()
+
+    def close(self) -> None:
+        try:
+            self.conn.close()
+        except Exception:
+            pass
+
+    @staticmethod
+    def make_key(
+        backend: str,
+        model: str,
+        mode: str,
+        question: str,
+        item: str,
+        choices: Any = None,
+    ) -> str:
+        payload = json.dumps(
+            {
+                "backend": backend,
+                "model": model,
+                "mode": mode,
+                "question": question,
+                "choices": choices,
+                "item": item,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        )
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+    def get_many(self, keys: Sequence[str]) -> dict[str, tuple[float, dict[str, Any]]]:
+        if not keys:
+            return {}
+        found: dict[str, tuple[float, dict[str, Any]]] = {}
+        chunk = 400
+        key_list = list(dict.fromkeys(keys))
+        for i in range(0, len(key_list), chunk):
+            sub = key_list[i : i + chunk]
+            qmarks = ", ".join("?" for _ in sub)
+            cur = self.conn.execute(
+                f"SELECT cache_key, result_json FROM s1_cache WHERE cache_key IN ({qmarks})",
+                sub,
+            )
+            for k, raw in cur.fetchall():
+                try:
+                    parsed = json.loads(raw)
+                    found[str(k)] = (float(parsed["prob"]), dict(parsed["meta"]))
+                except Exception:
+                    continue
+        return found
+
+    def put_many(
+        self,
+        backend: str,
+        model: str,
+        mode: str,
+        entries: Sequence[tuple[str, float, dict[str, Any]]],
+    ) -> None:
+        if not entries:
+            return
+        now = time.time()
+        rows = [
+            (k, backend, model, mode, json.dumps({"prob": prob, "meta": meta}, ensure_ascii=False), now)
+            for k, prob, meta in entries
+        ]
+        self.conn.executemany(
+            """
+            INSERT OR REPLACE INTO s1_cache (cache_key, backend, model, mode, result_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            rows,
+        )
+        self.conn.commit()
 
 
 def _build_s1_client(
@@ -1256,7 +1815,7 @@ def _build_s1_client(
     if isinstance(s1_backend, System1Backend):
         return System1Client(backend=s1_backend)
 
-    env_map = _parse_env_file(env_file)
+    env_map = parse_env_file(env_file)
     bname = str(s1_backend or "gemini_decision_2").strip().lower()
 
     def _get(key: str) -> str | None:
@@ -1270,10 +1829,6 @@ def _build_s1_client(
         base_url = _get("HARNESS_S1_URL") or _get("LAYA_BASE_URL")
         api_key = _get("LAYA_API_KEY")
         return System1Client(backend="laya", base_url=base_url, api_key=api_key)
-    if bname == "jev":
-        base_url = _get("JEV_BASE_URL")
-        api_key = _get("JEV_API_KEY")
-        return System1Client(backend="jev", base_url=base_url, api_key=api_key)
     return System1Client(backend=bname)
 
 
@@ -1341,7 +1896,7 @@ def _load_entity_clusters(
     ).fetchone()
     if not exists:
         return {}
-    cols = {str(r["name"]) for r in conn.execute(f"PRAGMA table_info({_qident(cluster_table)})").fetchall()}
+    cols = set(_get_table_columns(conn, cluster_table))
     raw_col = _pick_col(
         cols,
         ("raw_variant", "raw_name", "raw_value", "variant", "entity_name", "original_name", "alias", "vendor", "name", "value"),
@@ -1384,11 +1939,15 @@ def _execute_sql_assertion(
     conn: sqlite3.Connection,
     rule: AuditRule,
     citation: VerifiedCitation,
+    *,
+    default_max_rows: int = DEFAULT_MAX_ROWS,
 ) -> tuple[list[AuditFinding], int, int]:
     p = rule.params
     sql = _validate_readonly_select(str(p.get("sql") or p.get("query") or ""))
     sql_params = p.get("sql_params")
     source_table = str(p.get("source_table") or p.get("table") or "").strip()
+    max_rows = max(1, int(p.get("max_rows") or default_max_rows))
+    truncate = bool(p.get("truncate_on_max_rows", False))
 
     # Determine rows_scanned accurately
     rows_scanned = 0
@@ -1402,11 +1961,12 @@ def _execute_sql_assertion(
         rows_scanned = int(c_row[0]) if c_row else 0
 
     if isinstance(sql_params, dict):
-        rows = conn.execute(sql, sql_params).fetchall()
+        cur = conn.execute(sql, sql_params)
     elif isinstance(sql_params, (list, tuple)):
-        rows = conn.execute(sql, tuple(sql_params)).fetchall()
+        cur = conn.execute(sql, tuple(sql_params))
     else:
-        rows = conn.execute(sql).fetchall()
+        cur = conn.execute(sql)
+    rows = _fetch_bounded(cur, max_rows=max_rows, truncate=truncate)
 
     if rows_scanned == 0:
         rows_scanned = len(rows)
@@ -1428,12 +1988,12 @@ def _execute_sql_assertion(
         elif isinstance(d.get("raw_json"), dict):
             raw_record = d["raw_json"]
 
-        rec_id = str(
-            d.get("record_id")
-            or d.get("id")
-            or raw_record.get("record_id")
-            or raw_record.get("id")
-            or f"{rule.rule_id}_row_{idx}"
+        rec_id = _first_non_empty(
+            d.get("record_id"),
+            d.get("id"),
+            raw_record.get("record_id"),
+            raw_record.get("id"),
+            fallback=f"{rule.rule_id}_row_{idx}",
         )
         overcharge = round(_safe_float(d.get("overcharge_usd", d.get("exposure_usd", 0.0))), 2)
         formula = str(d.get("formula") or "").strip()
@@ -1457,7 +2017,7 @@ def _execute_sql_assertion(
         sev = str(d.get("severity") or rule.severity).lower()
         if sev not in VALID_SEVERITIES:
             sev = rule.severity
-        conf = float(d.get("confidence", 1.0))
+        conf = _safe_float(d.get("confidence"), 1.0)
         bucket = str(d.get("bucket") or BUCKET_HIGH_CONFIDENCE).upper()
         if bucket not in (BUCKET_HIGH_CONFIDENCE, BUCKET_NEEDS_REVIEW):
             bucket = BUCKET_HIGH_CONFIDENCE
@@ -1492,6 +2052,8 @@ def _execute_duplicate_detector(
     conn: sqlite3.Connection,
     rule: AuditRule,
     citation: VerifiedCitation,
+    *,
+    default_max_rows: int = DEFAULT_MAX_ROWS,
 ) -> tuple[list[AuditFinding], int, int]:
     p = rule.params
     table = str(p.get("table") or "").strip()
@@ -1509,8 +2071,17 @@ def _execute_duplicate_detector(
 
     if not amount_col or amount_col not in col_set:
         raise ValueError(f"duplicate_detector rule {rule.rule_id!r}: amount_col {amount_col!r} not in {table!r}.")
-    if vendor_col and vendor_col not in col_set:
-        raise ValueError(f"duplicate_detector rule {rule.rule_id!r}: vendor_col {vendor_col!r} not in {table!r}.")
+    for cname_key, cname_val in (
+        ("id_col", p.get("id_col")),
+        ("vendor_col", vendor_col),
+        ("date_col", p.get("date_col")),
+        ("invoice_col", p.get("invoice_col")),
+        ("description_col", p.get("description_col")),
+    ):
+        if cname_val and cname_val not in col_set:
+            raise ValueError(
+                f"duplicate_detector rule {rule.rule_id!r}: {cname_key} {cname_val!r} not in {table!r}."
+            )
 
     use_clusters = bool(p.get("use_entity_clusters", True))
     cluster_table = str(p.get("entity_cluster_table") or "_entity_clusters")
@@ -1523,26 +2094,46 @@ def _execute_duplicate_detector(
     fuzzy_threshold = float(p.get("fuzzy_threshold", 0.80))
     high_threshold = float(p.get("high_threshold", 0.90))
     min_amount = float(p.get("min_amount_usd", 0.01))
+    include_negative = bool(p.get("include_negative_amounts", False))
+    max_rows = max(1, int(p.get("max_rows") or default_max_rows))
+    truncate = bool(p.get("truncate_on_max_rows", False))
 
-    where_frag = _validate_where_fragment(p.get("where_sql"))
-    where_clause = f" WHERE {where_frag}" if where_frag else ""
-    sql = f"SELECT rowid AS _rowid, * FROM {_qident(table)}{where_clause}"
-    raw_rows = [_row_to_jsonable_dict(r) for r in conn.execute(sql).fetchall()]
+    where_clause, where_params, used_raw_where = _compose_where_clause(
+        p.get("filters"), p.get("where_sql"), col_set
+    )
+    sql = _select_all_sql(conn, table) + where_clause
+    if used_raw_where:
+        set_readonly_authorizer(conn, allowed_tables={table})
+    try:
+        cur = conn.execute(sql, where_params)
+        raw_rows = [_row_to_jsonable_dict(r) for r in _fetch_bounded(cur, max_rows=max_rows, truncate=truncate)]
+    finally:
+        if used_raw_where:
+            set_readonly_authorizer(conn, allowed_tables=None)
     rows_scanned = len(raw_rows)
 
     # Prepare normalized record representations
     records: list[dict[str, Any]] = []
-    for r in raw_rows:
+    for idx, r in enumerate(raw_rows, start=1):
         amt = _safe_float(r.get(amount_col), 0.0)
-        if abs(amt) < min_amount:
-            continue
+        if include_negative:
+            if abs(amt) < min_amount:
+                continue
+        else:
+            # Skip negative credit memos / refunds by default so credits are never flagged as positive overcharges
+            if amt < min_amount:
+                continue
         raw_vendor = str(r.get(vendor_col) or "").strip() if vendor_col else ""
         cluster_key = cluster_map.get(raw_vendor.lower()) if raw_vendor else None
         norm_vendor = cluster_key if cluster_key else normalize_vendor_name(raw_vendor)
         inv_raw = str(r.get(invoice_col) or "").strip() if invoice_col and invoice_col in col_set else ""
         desc_raw = str(r.get(desc_col) or "").strip() if desc_col and desc_col in col_set else ""
         dt = _parse_date(r.get(date_col)) if date_col and date_col in col_set else None
-        rec_id = str(r.get(id_col) if id_col and r.get(id_col) is not None else r.get("_rowid"))
+        rec_id = _first_non_empty(
+            r.get(id_col) if id_col else None,
+            r.get("_rowid"),
+            fallback=f"{rule.rule_id}_row_{idx}",
+        )
         records.append(
             {
                 "rec_id": rec_id,
@@ -1584,7 +2175,10 @@ def _execute_duplicate_detector(
                     continue
 
                 day_diff: int | None = None
-                if date_window is not None and cand["date"] and orig["date"]:
+                if date_window is not None and date_col:
+                    # Do NOT bypass date_window when either date is NULL/unparseable
+                    if cand["date"] is None or orig["date"] is None:
+                        continue
                     day_diff = abs((cand["date"] - orig["date"]).days)
                     if day_diff > date_window:
                         continue
@@ -1649,7 +2243,8 @@ def _execute_duplicate_detector(
             score, match_kind, orig, details = best_match
             bucket = BUCKET_HIGH_CONFIDENCE if score >= high_threshold else BUCKET_NEEDS_REVIEW
             flagged_ids.add(cand["rec_id"])
-            overcharge = round(abs(cand["amount"]), 2)
+            # Preserve sign instead of turning negative credit memos into positive overcharges
+            overcharge = round(cand["amount"], 2)
             src_file, src_row = _extract_source_meta(cand["raw"], table)
             if src_row is None:
                 src_row = cand["source_rowid"]
@@ -1703,15 +2298,26 @@ def _execute_s1_semantic_filter(
     conn: sqlite3.Connection,
     rule: AuditRule,
     citation: VerifiedCitation,
-    s1_client: System1Client,
+    s1_client: System1Client | None,
+    *,
+    default_max_rows: int = DEFAULT_MAX_ROWS,
+    dry_run: bool = False,
+    max_cost_usd: float | None = None,
+    cumulative_cost_usd: float = 0.0,
+    s1_cache: _S1ResultCache | None = None,
+    backend_label: str = "gemini_decision_2",
 ) -> tuple[list[AuditFinding], int, int, int, int, float]:
     p = rule.params
     candidate_sql = p.get("candidate_sql") or p.get("sql")
     table = str(p.get("table") or p.get("source_table") or "").strip()
+    max_rows = max(1, int(p.get("max_rows") or default_max_rows))
+    truncate = bool(p.get("truncate_on_max_rows", False))
+    max_items = max(1, int(p.get("max_items", DEFAULT_S1_MAX_ITEMS)))
 
     if candidate_sql:
         sql = _validate_readonly_select(str(candidate_sql))
-        rows = [_row_to_jsonable_dict(r) for r in conn.execute(sql).fetchall()]
+        cur = conn.execute(sql)
+        rows = [_row_to_jsonable_dict(r) for r in _fetch_bounded(cur, max_rows=max_rows, truncate=truncate)]
         if table:
             _get_table_columns(conn, table)
             total_scanned = int(conn.execute(f"SELECT COUNT(*) FROM {_qident(table)}").fetchone()[0])
@@ -1720,19 +2326,31 @@ def _execute_s1_semantic_filter(
         else:
             total_scanned = len(rows)
     elif table:
-        _get_table_columns(conn, table)
-        where_frag = _validate_where_fragment(p.get("where_sql"))
-        where_clause = f" WHERE {where_frag}" if where_frag else ""
+        col_set = set(_get_table_columns(conn, table))
+        where_clause, where_params, used_raw_where = _compose_where_clause(
+            p.get("filters"), p.get("where_sql"), col_set
+        )
         total_scanned = int(conn.execute(f"SELECT COUNT(*) FROM {_qident(table)}").fetchone()[0])
-        rows = [
-            _row_to_jsonable_dict(r)
-            for r in conn.execute(f"SELECT rowid AS _rowid, * FROM {_qident(table)}{where_clause}").fetchall()
-        ]
+        sql = _select_all_sql(conn, table) + where_clause
+        if used_raw_where:
+            set_readonly_authorizer(conn, allowed_tables={table})
+        try:
+            cur = conn.execute(sql, where_params)
+            rows = [_row_to_jsonable_dict(r) for r in _fetch_bounded(cur, max_rows=max_rows, truncate=truncate)]
+        finally:
+            if used_raw_where:
+                set_readonly_authorizer(conn, allowed_tables=None)
     else:
         raise ValueError(f"s1_semantic_filter rule {rule.rule_id!r} requires 'candidate_sql' or 'table'.")
 
     if not rows:
         return [], total_scanned, total_scanned, 0, 0, 0.0
+
+    if len(rows) > max_items:
+        raise RuntimeError(
+            f"s1_semantic_filter rule {rule.rule_id!r} selected {len(rows):,} candidates, "
+            f"exceeding max_items={max_items:,}. Narrow candidate_sql/where_sql or raise max_items."
+        )
 
     id_col = p.get("id_col")
     amount_col = p.get("amount_col")
@@ -1742,6 +2360,22 @@ def _execute_s1_semantic_filter(
     high_threshold = float(p.get("high_threshold", 0.85))
     review_threshold = float(p.get("review_threshold", 0.35))
     s1_mode = str(p.get("s1_mode") or ("choice" if p.get("choices") else "noul")).strip().lower()
+
+    if s1_mode == "choice":
+        choices = p.get("choices")
+        if not choices:
+            raise ValueError(f"s1_semantic_filter choice rule {rule.rule_id!r} requires 'choices'.")
+        flag_choices_raw = p.get("flag_choices") or p.get("positive_choices") or []
+        flag_choices = {str(c) for c in flag_choices_raw if str(c).strip()}
+        if not flag_choices:
+            raise ValueError(
+                f"s1_semantic_filter choice rule {rule.rule_id!r} requires non-empty 'flag_choices' (or 'positive_choices')."
+            )
+        prompt_text = str(p.get("question") or p.get("s1_question") or p.get("statement") or rule.title)
+    else:
+        choices = None
+        flag_choices = set()
+        prompt_text = str(p.get("statement") or p.get("s1_statement") or p.get("question") or rule.title)
 
     items: list[str] = []
     for r in rows:
@@ -1758,59 +2392,105 @@ def _execute_s1_semantic_filter(
             ]
             items.append(" | ".join(parts))
 
+    backend_name = (
+        getattr(s1_client.backend, "name", backend_label) if s1_client is not None else backend_label
+    )
+    model_name = (
+        getattr(s1_client.backend, "model", backend_name) if s1_client is not None else backend_name
+    )
+
+    # Dry-run: validate query, candidate count, and budget cap with ZERO S1 API calls
+    if dry_run:
+        est_tokens = sum(max(32, (len(it) + len(prompt_text)) // 4 + 32) for it in items)
+        est_cost = _estimate_s1_cost_usd(backend_name, est_tokens)
+        if max_cost_usd is not None and (cumulative_cost_usd + est_cost > max_cost_usd + 1e-12):
+            raise RuntimeError(
+                f"S1 dry-run cost budget exceeded for rule {rule.rule_id!r}: "
+                f"estimated=${cumulative_cost_usd + est_cost:.6f} > max_cost_usd=${max_cost_usd:.6f}"
+            )
+        return [], total_scanned, total_scanned, 0, 0, 0.0
+
+    assert s1_client is not None
+
+    # Check optional SQLite S1 cache before sending paid API requests
+    cache_keys: list[str] = []
+    cached_map: dict[str, tuple[float, dict[str, Any]]] = {}
+    if s1_cache is not None:
+        cache_keys = [
+            s1_cache.make_key(backend_name, model_name, s1_mode, prompt_text, it, choices=choices)
+            for it in items
+        ]
+        cached_map = s1_cache.get_many(cache_keys)
+
+    miss_indices = [i for i in range(len(items)) if not cache_keys or cache_keys[i] not in cached_map]
+    miss_items = [items[i] for i in miss_indices]
+
+    if miss_items and max_cost_usd is not None:
+        est_miss_tokens = sum(max(32, (len(it) + len(prompt_text)) // 4 + 32) for it in miss_items)
+        est_miss_cost = _estimate_s1_cost_usd(backend_name, est_miss_tokens)
+        if cumulative_cost_usd > max_cost_usd + 1e-12 or (cumulative_cost_usd + est_miss_cost > max_cost_usd + 1e-12):
+            raise RuntimeError(
+                f"S1 cost budget exceeded for rule {rule.rule_id!r}: "
+                f"spent=${cumulative_cost_usd:.6f} + est=${est_miss_cost:.6f} > max_cost_usd=${max_cost_usd:.6f}"
+            )
+
     tokens_before = s1_client.stats.input_tokens
     scored_before = s1_client.stats.items_scored
 
-    backend_name = getattr(s1_client.backend, "name", "unknown")
-    model_name = getattr(s1_client.backend, "model", backend_name)
-
-    probs_and_meta: list[tuple[float, dict[str, Any]]] = []
-    if s1_mode == "choice":
-        choices = p.get("choices")
-        question = str(p.get("question") or p.get("s1_question") or p.get("statement") or rule.title)
-        flag_choices_raw = p.get("flag_choices") or p.get("positive_choices") or []
-        flag_choices = {str(c) for c in flag_choices_raw}
-        if not choices:
-            raise ValueError(f"s1_semantic_filter choice rule {rule.rule_id!r} requires 'choices'.")
-        results = s1_client.classify_batch(items, choices=choices, question=question, batch_size=batch_size)
-        for res in results:
-            if flag_choices:
+    miss_results: list[tuple[float, dict[str, Any]]] = []
+    if miss_items:
+        if s1_mode == "choice":
+            results = s1_client.classify_batch(miss_items, choices=choices, question=prompt_text, batch_size=batch_size)
+            for res in results:
                 if res.probabilities:
                     prob = min(1.0, sum(float(res.probabilities.get(fc, 0.0)) for fc in flag_choices))
                 else:
                     prob = res.answer_confidence if res.choice in flag_choices else 0.0
-            else:
-                prob = res.answer_confidence
-            probs_and_meta.append(
-                (
-                    round(float(prob), 4),
-                    {
-                        "mode": "choice",
-                        "choice": res.choice,
-                        "probabilities": res.probabilities,
-                        "answer_confidence": round(float(res.answer_confidence), 4),
-                    },
+                miss_results.append(
+                    (
+                        round(float(prob), 4),
+                        {
+                            "mode": "choice",
+                            "choice": res.choice,
+                            "probabilities": res.probabilities,
+                            "answer_confidence": round(float(res.answer_confidence), 4),
+                        },
+                    )
                 )
-            )
-    else:
-        statement = str(p.get("statement") or p.get("s1_statement") or p.get("question") or rule.title)
-        results_noul = s1_client.noul_batch(items, statement=statement, batch_size=batch_size)
-        for res in results_noul:
-            probs_and_meta.append(
-                (
-                    round(float(res.probability), 4),
-                    {
-                        "mode": "noul",
-                        "confidence": round(float(res.confidence), 4),
-                    },
+        else:
+            results_noul = s1_client.noul_batch(miss_items, statement=prompt_text, batch_size=batch_size)
+            for res in results_noul:
+                miss_results.append(
+                    (
+                        round(float(res.probability), 4),
+                        {
+                            "mode": "noul",
+                            "confidence": round(float(res.confidence), 4),
+                        },
+                    )
                 )
-            )
+
+        if s1_cache is not None:
+            to_store = [
+                (cache_keys[idx], prob, meta)
+                for idx, (prob, meta) in zip(miss_indices, miss_results)
+            ]
+            s1_cache.put_many(backend_name, model_name, s1_mode, to_store)
+
+    # Reassemble full ordered results from cache hits + misses
+    miss_lookup = {idx: val for idx, val in zip(miss_indices, miss_results)}
+    probs_and_meta: list[tuple[float, dict[str, Any]]] = []
+    for i in range(len(items)):
+        if i in miss_lookup:
+            probs_and_meta.append(miss_lookup[i])
+        else:
+            probs_and_meta.append(cached_map[cache_keys[i]])
 
     delta_tokens = max(0, s1_client.stats.input_tokens - tokens_before)
     delta_scored = max(0, s1_client.stats.items_scored - scored_before)
     rule_cost = _estimate_s1_cost_usd(backend_name, delta_tokens)
-    per_item_tokens = int(round(delta_tokens / max(1, len(rows))))
-    per_item_cost = round(rule_cost / max(1, len(rows)), 6)
+    per_item_tokens = int(round(delta_tokens / max(1, len(miss_items) or len(rows))))
+    per_item_cost = round(rule_cost / max(1, len(miss_items) or len(rows)), 6)
 
     findings: list[AuditFinding] = []
     clean_candidates = 0
@@ -1825,12 +2505,12 @@ def _execute_s1_semantic_filter(
             clean_candidates += 1
             continue
 
-        rec_id = str(
-            (r.get(id_col) if id_col else None)
-            or r.get("record_id")
-            or r.get("id")
-            or r.get("_rowid")
-            or f"{rule.rule_id}_cand_{idx}"
+        rec_id = _first_non_empty(
+            r.get(id_col) if id_col else None,
+            r.get("record_id"),
+            r.get("id"),
+            r.get("_rowid"),
+            fallback=f"{rule.rule_id}_cand_{idx}",
         )
         amt_val = 0.0
         if amount_col and amount_col in r:
@@ -1907,6 +2587,8 @@ def _execute_cross_table_deadline(
     conn: sqlite3.Connection,
     rule: AuditRule,
     citation: VerifiedCitation,
+    *,
+    default_max_rows: int = DEFAULT_MAX_ROWS,
 ) -> tuple[list[AuditFinding], int, int]:
     p = rule.params
     left_table = str(p.get("left_table") or "").strip()
@@ -1916,6 +2598,8 @@ def _execute_cross_table_deadline(
     left_date_col = str(p.get("left_date_col") or "").strip()
     right_date_col = str(p.get("right_date_col") or "").strip()
     max_days = float(p.get("max_days", 0))
+    max_rows = max(1, int(p.get("max_rows") or default_max_rows))
+    truncate = bool(p.get("truncate_on_max_rows", False))
 
     if not all([left_table, right_table, left_join_col, right_join_col, left_date_col, right_date_col]):
         raise ValueError(
@@ -1942,14 +2626,34 @@ def _execute_cross_table_deadline(
     aggregate_right = str(p.get("aggregate_right") or "earliest").strip().lower()
     flag_missing_date = bool(p.get("flag_missing_date", False))
 
-    left_where = _validate_where_fragment(p.get("left_where_sql"))
-    right_where = _validate_where_fragment(p.get("right_where_sql"))
+    l_where_clause, l_params, l_used_raw = _compose_where_clause(
+        p.get("left_filters"), p.get("left_where_sql"), left_cols
+    )
+    r_where_clause, r_params, r_used_raw = _compose_where_clause(
+        p.get("right_filters"), p.get("right_where_sql"), right_cols
+    )
 
-    l_sql = f"SELECT rowid AS _rowid, * FROM {_qident(left_table)}" + (f" WHERE {left_where}" if left_where else "")
-    r_sql = f"SELECT rowid AS _rowid, * FROM {_qident(right_table)}" + (f" WHERE {right_where}" if right_where else "")
+    l_sql = _select_all_sql(conn, left_table) + l_where_clause
+    r_sql = _select_all_sql(conn, right_table) + r_where_clause
 
-    left_rows = [_row_to_jsonable_dict(r) for r in conn.execute(l_sql).fetchall()]
-    right_rows = [_row_to_jsonable_dict(r) for r in conn.execute(r_sql).fetchall()]
+    if l_used_raw:
+        set_readonly_authorizer(conn, allowed_tables={left_table})
+    try:
+        l_cur = conn.execute(l_sql, l_params)
+        left_rows = [_row_to_jsonable_dict(r) for r in _fetch_bounded(l_cur, max_rows=max_rows, truncate=truncate)]
+    finally:
+        if l_used_raw:
+            set_readonly_authorizer(conn, allowed_tables=None)
+
+    if r_used_raw:
+        set_readonly_authorizer(conn, allowed_tables={right_table})
+    try:
+        r_cur = conn.execute(r_sql, r_params)
+        right_rows = [_row_to_jsonable_dict(r) for r in _fetch_bounded(r_cur, max_rows=max_rows, truncate=truncate)]
+    finally:
+        if r_used_raw:
+            set_readonly_authorizer(conn, allowed_tables=None)
+
     rows_scanned = len(left_rows)
 
     # Index right rows by normalized join key
@@ -1965,7 +2669,8 @@ def _execute_cross_table_deadline(
         lst.sort(key=lambda pair: pair[0])
 
     findings: list[AuditFinding] = []
-    for lr in left_rows:
+    flagged_left_indices: set[int] = set()
+    for left_idx, lr in enumerate(left_rows, start=1):
         jkey = str(lr.get(left_join_col) or "").strip()
         if not jkey or jkey not in right_by_key:
             continue
@@ -1978,7 +2683,11 @@ def _execute_cross_table_deadline(
             selected_right = candidates_right
 
         ldt = _parse_date(lr.get(left_date_col))
-        rec_id = str(lr.get(id_col) if id_col and lr.get(id_col) is not None else lr.get("_rowid"))
+        rec_id = _first_non_empty(
+            lr.get(id_col) if id_col else None,
+            lr.get("_rowid"),
+            fallback=f"{rule.rule_id}_row_{left_idx}",
+        )
 
         base_exp = _safe_float(lr.get(exposure_col), 0.0) if exposure_col else 0.0
         off_exp = _safe_float(lr.get(offset_col), 0.0) if offset_col else 0.0
@@ -2003,6 +2712,7 @@ def _execute_cross_table_deadline(
                 )
                 raw_snap = {k: v for k, v in lr.items() if k != "_rowid"}
                 raw_snap["_joined_right_record"] = {k: v for k, v in rr.items() if k != "_rowid"}
+                flagged_left_indices.add(left_idx)
                 findings.append(
                     AuditFinding(
                         finding_id="",
@@ -2045,19 +2755,38 @@ def _execute_cross_table_deadline(
                     if offset_col
                     else f"${overcharge:,.2f}"
                 )
+                if direction == "right_after_left":
+                    diff_expr = (
+                        f"{right_table}.{right_date_col} ({rdt.isoformat()}) - "
+                        f"{left_table}.{left_date_col} ({ldt.isoformat()})"
+                    )
+                    span_str = f"{ldt.isoformat()} -> {rdt.isoformat()}"
+                elif direction == "abs":
+                    diff_expr = (
+                        f"|{left_table}.{left_date_col} ({ldt.isoformat()}) - "
+                        f"{right_table}.{right_date_col} ({rdt.isoformat()})|"
+                    )
+                    span_str = f"{ldt.isoformat()} <-> {rdt.isoformat()}"
+                else:
+                    diff_expr = (
+                        f"{left_table}.{left_date_col} ({ldt.isoformat()}) - "
+                        f"{right_table}.{right_date_col} ({rdt.isoformat()})"
+                    )
+                    span_str = f"{rdt.isoformat()} -> {ldt.isoformat()}"
+
                 formula = (
-                    f"{left_table}.{left_date_col} ({ldt.isoformat()}) - "
-                    f"{right_table}.{right_date_col} ({rdt.isoformat()}) = {lag_days} days > "
+                    f"{diff_expr} = {lag_days} days > "
                     f"max_days ({max_days:g}) [{over_by:g} days late, ref={jkey}]; exposure = {exp_calc}"
                 )
                 summary = (
-                    f"{rec_id} (ref {jkey}): {lag_days}-day lag ({rdt.isoformat()} -> {ldt.isoformat()}) "
+                    f"{rec_id} (ref {jkey}): {lag_days}-day lag ({span_str}) "
                     f"exceeds {max_days:g}-day deadline by {over_by:g} days; exposure ${overcharge:,.2f}."
                 )
                 raw_snap = {k: v for k, v in lr.items() if k != "_rowid"}
                 raw_snap["_joined_right_record"] = {k: v for k, v in rr.items() if k != "_rowid"}
                 raw_snap["_deadline_lag_days"] = lag_days
                 raw_snap["_deadline_max_days"] = max_days
+                flagged_left_indices.add(left_idx)
                 findings.append(
                     AuditFinding(
                         finding_id="",
@@ -2082,7 +2811,7 @@ def _execute_cross_table_deadline(
                 if aggregate_right != "all":
                     break
 
-    clean_count = max(0, rows_scanned - len(findings))
+    clean_count = max(0, rows_scanned - len(flagged_left_indices))
     return findings, rows_scanned, clean_count
 
 
@@ -2098,14 +2827,30 @@ def _compute_receipt_sha256(
     totals: dict[str, Any],
     rule_summaries: list[RuleRunSummary],
     findings: list[AuditFinding],
+    *,
+    ledger_sha256: str = "",
 ) -> str:
     canonical = {
+        "schema_version": rulebook.schema_version,
         "rulebook_id": rulebook.rulebook_id,
         "domain": rulebook.domain,
         "title": rulebook.title,
+        "ledger_sha256": ledger_sha256,
         "s1_backend": s1_backend,
         "records_scanned": records_scanned,
         "totals": totals,
+        "rulebook_definitions": [
+            {
+                "rule_id": r.rule_id,
+                "category": r.category,
+                "severity": r.severity,
+                "check_type": r.check_type,
+                "enabled": r.enabled,
+                "params": r.params,
+                "contract_citation": r.contract_citation.to_dict(),
+            }
+            for r in rulebook.rules
+        ],
         "rules": [
             {
                 k: v
@@ -2127,6 +2872,12 @@ def run_rulebook_audit(
     s1_backend: str | System1Backend = "gemini_decision_2",
     env_file: str | Path | None = None,
     s1_client: System1Client | None = None,
+    *,
+    max_rows: int = DEFAULT_MAX_ROWS,
+    query_timeout_s: float = DEFAULT_SQLITE_QUERY_TIMEOUT_S,
+    max_cost_usd: float | None = None,
+    dry_run: bool = False,
+    s1_cache_db: str | Path | None = None,
 ) -> AuditReport:
     """Execute a declarative rulebook deterministically over a SQLite ledger + PDF corpus.
 
@@ -2136,13 +2887,18 @@ def run_rulebook_audit(
         docs_path: Optional path to `documents.sqlite`, `documents_pages.json`,
                    `contract_pages.json`, or a directory containing them.
         s1_backend: System-1 backend (`"gemini_decision_2"` default, `"laya"` offline,
-                    `"jev"`, `"heuristic"`, or a `System1Backend` instance).
+                    `"heuristic"`, or a `System1Backend` instance).
         env_file: Optional `.env` file providing `GEMINI_API_KEY` / `LAYA_BASE_URL`, etc.
         s1_client: Optional pre-built or mocked `System1Client` (overrides `s1_backend`).
+        max_rows: Per-query row cap (default 50,000; configurable per rule via `max_rows`).
+        query_timeout_s: Per-rule SQLite progress-handler deadline in seconds (default 15.0).
+        max_cost_usd: Optional global System-1 USD budget cap across all semantic rules.
+        dry_run: If True, execute SQL & citation verification + cost estimation with 0 S1 API calls.
+        s1_cache_db: Optional path to a SQLite cache for System-1 rulebook scoring results.
 
     Returns:
         `AuditReport` with verified citations, exact math, 3-bucket triage counts,
-        System-1 cost accounting, and an auditable SHA-256 receipt hash.
+        System-1 cost accounting, failed_rules_count, and an auditable SHA-256 receipt hash.
     """
     t0 = time.perf_counter()
     started_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -2152,14 +2908,17 @@ def run_rulebook_audit(
     if not ledger_path.exists():
         raise FileNotFoundError(f"Ledger SQLite database not found: {ledger_path}")
 
+    ledger_sha256 = _sha256_file(ledger_path)
     corpus = DocumentCorpus.load(docs_path)
-    conn = _open_readonly_sqlite(ledger_path)
+    conn = open_readonly_sqlite(ledger_path, timeout_s=query_timeout_s)
 
     active_rules = [r for r in rulebook.rules if r.enabled]
     needs_s1 = any(r.check_type == "s1_semantic_filter" for r in active_rules)
     client: System1Client | None = None
-    if needs_s1 or s1_client is not None:
+    if not dry_run and (needs_s1 or s1_client is not None):
         client = _build_s1_client(s1_backend, env_file=env_file, s1_client=s1_client)
+    elif s1_client is not None:
+        client = s1_client
 
     resolved_backend_name = (
         client.backend.name
@@ -2167,17 +2926,23 @@ def run_rulebook_audit(
         else (s1_backend.name if isinstance(s1_backend, System1Backend) else str(s1_backend))
     )
 
+    s1_cache: _S1ResultCache | None = _S1ResultCache(s1_cache_db) if s1_cache_db else None
+
     all_findings: list[AuditFinding] = []
     rule_summaries: list[RuleRunSummary] = []
     total_records_scanned = 0
     total_clean = 0
+    verified_citations = 0
     unverified_citations = 0
+    cumulative_s1_cost = 0.0
 
     try:
         for rule in active_rules:
             rt0 = time.perf_counter()
             verified_cit = corpus.verify_citation(rule.contract_citation, default_doc=rulebook.contract_doc)
-            if not verified_cit.verified:
+            if verified_cit.verified and verified_cit.verification_status == "verified":
+                verified_citations += 1
+            else:
                 unverified_citations += 1
 
             r_findings: list[AuditFinding] = []
@@ -2188,13 +2953,20 @@ def run_rulebook_audit(
             r_s1_cost = 0.0
             r_error: str | None = None
 
+            rule_timeout = _safe_float(rule.params.get("query_timeout_s"), float(query_timeout_s))
+            set_readonly_authorizer(conn, allowed_tables=None)
+            set_query_deadline(conn, rule_timeout)
+
             try:
                 if rule.check_type == "sql_assertion":
-                    r_findings, r_scanned, r_clean = _execute_sql_assertion(conn, rule, verified_cit)
+                    r_findings, r_scanned, r_clean = _execute_sql_assertion(
+                        conn, rule, verified_cit, default_max_rows=max_rows
+                    )
                 elif rule.check_type == "duplicate_detector":
-                    r_findings, r_scanned, r_clean = _execute_duplicate_detector(conn, rule, verified_cit)
+                    r_findings, r_scanned, r_clean = _execute_duplicate_detector(
+                        conn, rule, verified_cit, default_max_rows=max_rows
+                    )
                 elif rule.check_type == "s1_semantic_filter":
-                    assert client is not None
                     (
                         r_findings,
                         r_scanned,
@@ -2202,13 +2974,29 @@ def run_rulebook_audit(
                         r_s1_scored,
                         r_s1_tokens,
                         r_s1_cost,
-                    ) = _execute_s1_semantic_filter(conn, rule, verified_cit, client)
+                    ) = _execute_s1_semantic_filter(
+                        conn,
+                        rule,
+                        verified_cit,
+                        client,
+                        default_max_rows=max_rows,
+                        dry_run=dry_run,
+                        max_cost_usd=max_cost_usd,
+                        cumulative_cost_usd=cumulative_s1_cost,
+                        s1_cache=s1_cache,
+                        backend_label=resolved_backend_name,
+                    )
+                    cumulative_s1_cost += r_s1_cost
                 elif rule.check_type == "cross_table_deadline":
-                    r_findings, r_scanned, r_clean = _execute_cross_table_deadline(conn, rule, verified_cit)
+                    r_findings, r_scanned, r_clean = _execute_cross_table_deadline(
+                        conn, rule, verified_cit, default_max_rows=max_rows
+                    )
                 else:
                     raise ValueError(f"Unsupported check_type: {rule.check_type!r}")
             except Exception as exc:
                 r_error = f"{type(exc).__name__}: {exc}"
+            finally:
+                set_readonly_authorizer(conn, allowed_tables=None)
 
             rt_ms = (time.perf_counter() - rt0) * 1000.0
             hc = [f for f in r_findings if f.bucket == BUCKET_HIGH_CONFIDENCE]
@@ -2244,6 +3032,8 @@ def run_rulebook_audit(
             total_clean += r_clean
     finally:
         conn.close()
+        if s1_cache is not None:
+            s1_cache.close()
 
     # Sort findings deterministically: HIGH_CONFIDENCE first, then severity, then exposure desc
     sev_rank = {"high": 0, "medium": 1, "low": 2}
@@ -2265,8 +3055,9 @@ def run_rulebook_audit(
     total_hc_exp = round(sum(f.overcharge_usd for f in hc_all), 2)
     total_nr_exp = round(sum(f.overcharge_usd for f in nr_all), 2)
     total_flagged_exp = round(total_hc_exp + total_nr_exp, 2)
+    failed_rules_count = sum(1 for rs in rule_summaries if rs.error is not None)
 
-    s1_calls = client.stats.calls if client is not None else 0
+    s1_calls = client.stats.calls if (client is not None and not dry_run) else 0
     s1_items_scored = sum(rs.s1_items_scored for rs in rule_summaries)
     s1_input_tokens = sum(rs.s1_input_tokens for rs in rule_summaries)
     s1_cost = round(sum(rs.s1_cost_usd for rs in rule_summaries), 6)
@@ -2278,7 +3069,9 @@ def run_rulebook_audit(
         "high_confidence_count": len(hc_all),
         "needs_review_count": len(nr_all),
         "clean_count": total_clean,
+        "verified_citations_count": verified_citations,
         "unverified_citations_count": unverified_citations,
+        "failed_rules_count": failed_rules_count,
     }
     receipt_sha256 = _compute_receipt_sha256(
         rulebook=rulebook,
@@ -2287,6 +3080,7 @@ def run_rulebook_audit(
         totals=totals_block,
         rule_summaries=rule_summaries,
         findings=all_findings,
+        ledger_sha256=ledger_sha256,
     )
     audit_id = f"{rulebook.rulebook_id}_{receipt_sha256[:12]}"
     runtime_ms = (time.perf_counter() - t0) * 1000.0
@@ -2309,7 +3103,9 @@ def run_rulebook_audit(
         high_confidence_count=len(hc_all),
         needs_review_count=len(nr_all),
         clean_count=total_clean,
+        verified_citations_count=verified_citations,
         unverified_citations_count=unverified_citations,
+        failed_rules_count=failed_rules_count,
         s1_calls=s1_calls,
         s1_items_scored=s1_items_scored,
         s1_input_tokens=s1_input_tokens,

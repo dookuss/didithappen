@@ -1,7 +1,8 @@
-"""3-Pillar Local System-1 Harness:
+"""ProofLedger / 3-Pillar Local System-1 Harness:
 1. Sandboxed 1-tool `bash` Code Mode (`sandbox.py`)
 2. Epoch-pinned O(log N) Lossless Tree Memory + Contract Page Index (`tree_memory.py`)
-3. Local CUDA System 1 (`Laya` / `Jev` / `Gemini Decision 2`) (`system1.py`, `s1_cli.py`)
+3. Local CUDA System 1 (`Laya`) & Google Gemini Decision 2 (`system1.py`, `s1_cli.py`)
+4. Declarative Rulebook Audit Engine + Clickable Proof Packet (`rulebook.py`, `proof_packet.py`, `ingest.py`)
 """
 
 from .agent import (
@@ -17,7 +18,11 @@ from .agent import (
     RunResult,
     build_arm0_bloated_tools,
 )
-from .bigacr_engine import collect_page_proofs, run_bigacr_audit
+from .bigacr_engine import (
+    collect_page_proofs,
+    run_bigacr_audit,
+    run_construction_gmp_audit,
+)
 from .checkpoints import (
     CheckpointRecord,
     VerificationSignal,
@@ -39,13 +44,12 @@ from .llm_client import (
 )
 from .mcp_server import LocalHarnessMCPServer, MCP_TOOLS
 from .proof_packet import render_proof_packet
-from .rulebook import AuditReport, load_rulebook, run_rulebook_audit
+from .rulebook import AuditReport, load_rulebook, run_rulebook_audit, validate_rulebook
 from .sandbox import BashSandbox, ExecResult
 from .system1 import (
     ChoiceResult,
     GeminiDecision2Backend,
     HeuristicBackend,
-    JevBackend,
     LayaBackend,
     LoopVerdict,
     NoulResult,
@@ -74,7 +78,6 @@ __all__ = [
     "HarnessConfig",
     "HeuristicBackend",
     "IngestReport",
-    "JevBackend",
     "LLMResponse",
     "LLMStats",
     "LayaBackend",
@@ -108,5 +111,7 @@ __all__ = [
     "parse_verification_signal",
     "render_proof_packet",
     "run_bigacr_audit",
+    "run_construction_gmp_audit",
     "run_rulebook_audit",
+    "validate_rulebook",
 ]

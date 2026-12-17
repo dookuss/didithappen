@@ -16,11 +16,14 @@ from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import sqlite3
 import time
 import uuid
 from typing import Any, Sequence
 
+from ._util import atomic_write_text, default_external_state_dir, open_readonly_sqlite
 from .checkpoints import (
     VerificationSignal,
     WorkspaceCheckpointManager,
@@ -31,7 +34,8 @@ from .llm_client import (
     LLMResponse,
     OpenAICompatibleClient,
     ToolCall,
-    _RE_FENCED_BASH,
+    _RE_FENCED_BASH,  # noqa: F401  (re-exported for backward compatibility)
+    find_bash_fences,
     parse_fallback_tool_calls,
 )
 from .sandbox import BashSandbox, ExecResult
@@ -65,6 +69,74 @@ SUBMIT_CRITIC_NUDGE = (
     "Verification check: recent output shows unresolved errors or unverified edits. "
     "Inspect the failure, fix it, and re-verify before submitting."
 )
+
+# The sentinel only counts when the agent explicitly EMITS it (echo/printf) and it appears as a
+# standalone stdout line: `cat`/`grep` of a file that merely mentions it must never end the run.
+_RE_SENTINEL_EMIT_CMD = re.compile(
+    r"\b(?:echo|printf)\b[^\n;&|]*\b" + re.escape(COMPLETION_SENTINEL) + r"\b"
+)
+
+
+def _stdout_has_sentinel_line(stdout: str) -> bool:
+    return any(ln.strip() == COMPLETION_SENTINEL for ln in (stdout or "").splitlines())
+
+
+def _command_emits_sentinel(command: str) -> bool:
+    return bool(_RE_SENTINEL_EMIT_CMD.search(command or ""))
+
+
+def _prose_has_sentinel_line(content: str) -> bool:
+    """True only when the sentinel stands alone on a line (not embedded in a sentence)."""
+    for ln in (content or "").splitlines():
+        if ln.strip().strip("`*_\"'").strip() == COMPLETION_SENTINEL:
+            return True
+    return False
+
+
+def _safe_path_component(raw: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", str(raw or "")).strip("._") or "run"
+
+
+def _reject_inside_workspace(label: str, path: Path, workspace: Path) -> None:
+    if path.is_relative_to(workspace):
+        raise ValueError(
+            f"{label}={path} is inside workspace_dir={workspace}. Harness state (memory, checkpoints, "
+            "receipts) must live OUTSIDE the agent-writable workspace; choose a sibling directory or "
+            "leave it unset to use the external XDG state directory."
+        )
+
+
+def _aggregate_llm_stats(clients: Sequence[OpenAICompatibleClient | None]) -> dict[str, Any]:
+    """Aggregate LLMStats across the primary and (optional) escalation clients."""
+    uniq: list[OpenAICompatibleClient] = []
+    seen: set[int] = set()
+    for c in clients:
+        if c is not None and id(c) not in seen:
+            seen.add(id(c))
+            uniq.append(c)
+    ratios: list[float] = []
+    agg: dict[str, Any] = {
+        "calls": 0,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "cached_prompt_tokens": 0,
+        "peak_context_tokens": 0,
+        "peak_prompt_chars": 0,
+        "total_latency_ms": 0.0,
+    }
+    for c in uniq:
+        st = c.stats
+        agg["calls"] += st.calls
+        agg["prompt_tokens"] += st.prompt_tokens
+        agg["completion_tokens"] += st.completion_tokens
+        agg["cached_prompt_tokens"] += st.cached_prompt_tokens
+        agg["peak_context_tokens"] = max(agg["peak_context_tokens"], st.peak_context_tokens)
+        agg["peak_prompt_chars"] = max(agg["peak_prompt_chars"], st.peak_prompt_chars)
+        agg["total_latency_ms"] += st.total_latency_ms
+        ratios.extend(st.prefix_match_ratios)
+    agg["mean_prefix_match_ratio"] = round(sum(ratios) / len(ratios), 4) if ratios else 0.0
+    agg["total_latency_ms"] = round(agg["total_latency_ms"], 2)
+    return agg
 
 
 # ---------------------------------------------------------------------------
@@ -527,7 +599,9 @@ class HarnessConfig:
     arm: str = ARM_3_FULL_TRIO
     workspace_dir: str | Path = "."
     workspace_rw: bool = False
-    state_dir: str | Path = "./results/run_state"
+    # None -> external XDG state dir (`~/.local/state/proofledger`). Must be OUTSIDE workspace_dir.
+    # Per-run memory.sqlite / checkpoints / scratch live under `state_dir / <run_id>`.
+    state_dir: str | Path | None = None
     receipts_db_path: str | Path | None = None
     memory_db_path: str | Path | None = None
     contract_pages_json: str | Path | None = None
@@ -538,7 +612,13 @@ class HarnessConfig:
     max_inline_chars: int = 8000
     command_timeout_s: float = 30.0
     use_bwrap: bool = True
-    s1_url: str = "http://127.0.0.1:8797"
+    # Fail closed by default: never silently run agent commands on the host when bwrap is missing.
+    allow_unsandboxed_fallback: bool = False
+    # `--unshare-net` stays ON unless explicitly opted out. Prefer `s1_unix_socket` for local S1.
+    allow_host_network: bool = False
+    s1_unix_socket: str | Path | None = None
+    # None -> backend default (LayaBackend uses LAYA_BASE_URL / loopback; cloud backends their own).
+    s1_url: str | None = None
     s1_backend: str = "laya"
     safety_threshold: float = 0.72
     loop_threshold: float = 0.78
@@ -689,11 +769,20 @@ class HarnessAgent:
         self.config = config
         self.llm = llm_client
         self.escalation_client = escalation_client
+        self.workspace_dir = Path(config.workspace_dir).expanduser().resolve()
 
-        self.state_dir = Path(config.state_dir).resolve()
+        # Harness state MUST live outside the agent-writable workspace (S-H2): otherwise a workspace_rw
+        # agent could tamper with memory.sqlite, checkpoint snapshots, or the receipts ledger.
+        raw_state = config.state_dir if config.state_dir is not None else default_external_state_dir()
+        self.state_dir = Path(raw_state).expanduser().resolve()
+        _reject_inside_workspace("state_dir", self.state_dir, self.workspace_dir)
+        for label, raw in (
+            ("receipts_db_path", config.receipts_db_path),
+            ("memory_db_path", config.memory_db_path),
+        ):
+            if raw is not None and str(raw) != ":memory:":
+                _reject_inside_workspace(label, Path(raw).expanduser().resolve(), self.workspace_dir)
         self.state_dir.mkdir(parents=True, exist_ok=True)
-        self.scratch_dir = self.state_dir / "scratch"
-        self.scratch_dir.mkdir(parents=True, exist_ok=True)
 
         self.receipts_db_path = (
             Path(config.receipts_db_path).resolve()
@@ -702,12 +791,13 @@ class HarnessAgent:
         )
         self.ledger = ReceiptLedger(self.receipts_db_path)
 
-        # System 1 enabled in Arm 3 & Arm 4
+        # System 1 enabled in Arm 3 & Arm 4. `base_url` is only forwarded when explicitly configured
+        # so cloud backends (e.g. gemini_decision_2) never receive a loopback Laya URL (B-C1).
         self.s1_enabled = config.arm in (ARM_3_FULL_TRIO, ARM_4_HYBRID_ESCALATION)
         if self.s1_enabled:
             self.system1 = system1 or System1Client(
                 backend=config.s1_backend,
-                base_url=config.s1_url,
+                base_url=config.s1_url or None,
                 fail_open_on_error=False,
             )
         else:
@@ -719,10 +809,54 @@ class HarnessAgent:
             ARM_3_FULL_TRIO,
             ARM_4_HYBRID_ESCALATION,
         )
+
+        # Per-run resources (memory.sqlite, checkpoints, scratch, sandbox) are isolated under
+        # `state_dir / <run_id>` so a second run never inherits Run-1 memory (B-H7).
+        self.memory: TreeMemory | None = None  # type: ignore[assignment]
+        self.sandbox: BashSandbox | None = None  # type: ignore[assignment]
+        self.run_state_dir: Path | None = None
+        self.scratch_dir: Path | None = None
+        self.has_contract_index = False
+        self._run_key: str | None = None
+        self._run_resources_used = False
+        self._prepare_run_resources(self._new_run_id())
+
+    def _new_run_id(self) -> str:
+        return f"{self.config.arm}_{uuid.uuid4().hex[:10]}"
+
+    def _sandbox_s1_url(self) -> str | None:
+        if self.config.s1_url:
+            return self.config.s1_url
+        if str(self.config.s1_backend).strip().lower() == "laya":
+            return os.environ.get("LAYA_BASE_URL") or os.environ.get("HARNESS_S1_URL") or None
+        return None
+
+    def _prepare_run_resources(self, run_id: str) -> None:
+        """Create isolated per-run memory, checkpoint/scratch dirs, and sandbox under state_dir/run_id."""
+        config = self.config
+        prev_dir = self.run_state_dir
+        prev_unused = self.memory is not None and not self._run_resources_used
+        if self.memory is not None:
+            self.memory.close()
+
+        base = _safe_path_component(run_id)
+        run_dir = self.state_dir / base
+        suffix = 1
+        while run_dir.exists():
+            # Never reuse (and never silently delete) an existing run directory
+            run_dir = self.state_dir / f"{base}_{suffix}"
+            suffix += 1
+        run_dir.mkdir(parents=True, exist_ok=False)
+
+        if prev_unused and prev_dir is not None and prev_dir != run_dir and prev_dir.is_relative_to(self.state_dir):
+            shutil.rmtree(prev_dir, ignore_errors=True)
+
+        self.run_state_dir = run_dir
+        self.scratch_dir = run_dir / "scratch"
+        self.scratch_dir.mkdir(parents=True, exist_ok=True)
+
         memory_path: str | Path = (
-            config.memory_db_path
-            if config.memory_db_path is not None
-            else (self.state_dir / "memory.sqlite")
+            config.memory_db_path if config.memory_db_path is not None else (run_dir / "memory.sqlite")
         )
         self.memory = TreeMemory(
             db_path=memory_path,
@@ -745,17 +879,23 @@ class HarnessAgent:
             max_inline_chars=config.max_inline_chars,
             use_bwrap=config.use_bwrap,
             allow_loopback_s1=self.s1_enabled,
-            s1_url=config.s1_url,
+            s1_url=self._sandbox_s1_url(),
             system1=self.system1,
             memory=self.memory if self.tree_memory_enabled else None,
             offload_blobs=self.tree_memory_enabled,
             safety_threshold=config.safety_threshold,
             single_tool_memory_cli=bool(self.tree_memory_enabled and config.pure_single_tool),
             contract_pages_json=config.contract_pages_json,
+            allow_unsandboxed_fallback=config.allow_unsandboxed_fallback,
+            allow_host_network=config.allow_host_network,
+            s1_unix_socket=config.s1_unix_socket,
         )
+        self._run_key = run_id
+        self._run_resources_used = False
 
     def close(self) -> None:
-        self.memory.close()
+        if self.memory is not None:
+            self.memory.close()
         self.ledger.close()
 
     def _is_text_based_bash(self) -> bool:
@@ -781,24 +921,30 @@ class HarnessAgent:
     def _resolve_workspace_path(self, rel_path: str) -> Path:
         ws = Path(self.config.workspace_dir).resolve()
         target = (ws / rel_path).resolve()
-        if not str(target).startswith(str(ws)):
+        # Component-wise containment: `startswith` would accept a sibling like `/ws_evil` for `/ws`.
+        if not target.is_relative_to(ws):
             raise PermissionError(f"Path escapes workspace: {rel_path}")
         return target
 
     def _arm0_contract_json_path(self, raw_path: Any = None) -> Path | None:
         ws = Path(self.config.workspace_dir).resolve()
+        configured = (
+            Path(self.config.contract_pages_json).resolve()
+            if self.config.contract_pages_json and Path(self.config.contract_pages_json).exists()
+            else None
+        )
         if raw_path:
             p = Path(str(raw_path))
-            if not p.is_absolute():
-                cand = self._resolve_workspace_path(str(raw_path))
-                if cand.exists():
-                    return cand
-            elif p.exists():
-                return p
-        if self.config.contract_pages_json and Path(self.config.contract_pages_json).exists():
-            return Path(self.config.contract_pages_json)
+            cand = self._resolve_workspace_path(str(raw_path)) if not p.is_absolute() else p.resolve()
+            # Confine agent-supplied json_path to the workspace (or the operator-configured file)
+            if not (cand.is_relative_to(ws) or (configured is not None and cand == configured)):
+                raise PermissionError(f"json_path escapes workspace: {raw_path}")
+            if cand.is_file():
+                return cand
+        if configured is not None:
+            return configured
         ws_default = ws / "contract_pages.json"
-        if ws_default.exists():
+        if ws_default.is_file() and ws_default.resolve().is_relative_to(ws):
             return ws_default
         return None
 
@@ -830,7 +976,8 @@ class HarnessAgent:
                 pass
 
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(json.dumps({"findings": items}, indent=2, ensure_ascii=False), encoding="utf-8")
+        # Atomic, symlink-refusing write (a planted `findings.json -> /etc/...` symlink is rejected)
+        atomic_write_text(out_path, json.dumps({"findings": items}, indent=2, ensure_ascii=False))
         return out_path, len(items)
 
     def _execute_arm0_tool(self, call: ToolCall) -> tuple[str, int]:
@@ -887,7 +1034,7 @@ class HarnessAgent:
                 if not db_arg and (ws / "audit_ledger.sqlite").exists():
                     db_arg = "audit_ledger.sqlite"
                 target = self._resolve_workspace_path(db_arg)
-                conn = sqlite3.connect(f"file:{target}?mode=ro", uri=True)
+                conn = open_readonly_sqlite(target)
                 try:
                     rows = conn.execute(
                         "SELECT name, sql FROM sqlite_master WHERE type='table'"
@@ -906,7 +1053,7 @@ class HarnessAgent:
                 if first_word not in ("select", "with", "pragma"):
                     return "Error: only read-only SELECT/WITH/PRAGMA queries are allowed.", 1
                 limit = max(1, min(200, int(args.get("limit") or 50)))
-                conn = sqlite3.connect(f"file:{target}?mode=ro", uri=True)
+                conn = open_readonly_sqlite(target)
                 try:
                     cur = conn.execute(sql)
                     cols = [d[0] for d in (cur.description or [])]
@@ -924,8 +1071,9 @@ class HarnessAgent:
                 if not jpath:
                     return "Error: contract_pages.json not found.", 1
                 data = json.loads(jpath.read_text(encoding="utf-8"))
-                for pg in data.get("pages", []):
-                    if int(pg.get("page_number", 0)) == pnum:
+                pages_list = data.get("pages", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
+                for pg in pages_list:
+                    if isinstance(pg, dict) and int(pg.get("page_number", 0) or 0) == pnum:
                         return str(pg.get("text", ""))[: self.config.max_inline_chars], 0
                 return f"Page {pnum} not found.", 1
 
@@ -937,7 +1085,10 @@ class HarnessAgent:
                     return "Error: contract_pages.json not found.", 1
                 data = json.loads(jpath.read_text(encoding="utf-8"))
                 hits = []
-                for pg in data.get("pages", []):
+                pages_list = data.get("pages", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
+                for pg in pages_list:
+                    if not isinstance(pg, dict):
+                        continue
                     txt = str(pg.get("text", ""))
                     if kw and kw in txt.lower():
                         idx = txt.lower().find(kw)
@@ -1180,7 +1331,18 @@ class HarnessAgent:
         run_id: str | None = None,
     ) -> RunResult:
         t_start = time.perf_counter()
-        resolved_run_id = run_id or f"{self.config.arm}_{uuid.uuid4().hex[:10]}"
+        # Isolated per-run resources: reuse the provisional set prepared in __init__ only when it is
+        # still unused and matches the requested run_id; otherwise build a fresh set (B-H7).
+        if run_id is None:
+            if self._run_resources_used or self._run_key is None:
+                self._prepare_run_resources(self._new_run_id())
+            resolved_run_id = str(self._run_key)
+        else:
+            resolved_run_id = run_id
+            if self._run_resources_used or self._run_key != run_id:
+                self._prepare_run_resources(run_id)
+        self._run_resources_used = True
+        assert self.memory is not None and self.sandbox is not None and self.run_state_dir is not None
         resolved_task_id = task_id or "default_task"
         tools = self._tools_for_arm()
         text_bash_mode = self._is_text_based_bash()
@@ -1199,10 +1361,12 @@ class HarnessAgent:
         if self.config.workspace_rw and self.config.enable_checkpointing:
             checkpoints = WorkspaceCheckpointManager(
                 workspace_dir=self.config.workspace_dir,
-                state_dir=self.state_dir,
+                state_dir=self.run_state_dir,
             )
 
         self.llm.reset_tracking()
+        if self.escalation_client is not None and self.escalation_client is not self.llm:
+            self.escalation_client.reset_tracking()
         self.ledger.start_run(
             run_id=resolved_run_id,
             arm=self.config.arm,
@@ -1242,6 +1406,8 @@ class HarnessAgent:
         checkpoint_restores = 0
         submit_critic_rejections = 0
         branch_pivots = 0
+        file_edit_count = 0
+        failed_verification_count = 0
         final_answer = ""
         status = "completed"
         turn_num = 0
@@ -1309,7 +1475,7 @@ class HarnessAgent:
                 completion_tokens=resp.completion_tokens,
                 cached_tokens=resp.cached_prompt_tokens,
                 prefix_hit_ratio=resp.prefix_match_ratio,
-                peak_context_tokens=self.llm.stats.peak_context_tokens,
+                peak_context_tokens=active_client.stats.peak_context_tokens,
                 elapsed_ms=resp.latency_ms,
                 output_preview=resp.content[:400],
             )
@@ -1318,7 +1484,7 @@ class HarnessAgent:
             # - Reject >1 bash blocks (prevents multi-turn hallucinated monologues)
             # - Trim trailing hallucinated output after a single valid ```bash block
             if text_bash_mode and self.config.strict_single_bash_block and resp.content:
-                bash_matches = list(_RE_FENCED_BASH.finditer(resp.content))
+                bash_matches = find_bash_fences(resp.content)
                 if len(bash_matches) > 1:
                     consecutive_format_errors += 1
                     total_format_errors += 1
@@ -1362,7 +1528,7 @@ class HarnessAgent:
                 and resp.tool_calls
                 and assistant_text
             ):
-                bash_matches = list(_RE_FENCED_BASH.finditer(assistant_text))
+                bash_matches = find_bash_fences(assistant_text)
                 if len(bash_matches) == 1:
                     assistant_text = assistant_text[: bash_matches[0].end()].strip()
             if resp.tool_calls and not assistant_text:
@@ -1372,8 +1538,9 @@ class HarnessAgent:
                 )
 
             if not resp.tool_calls:
-                if not text_bash_mode or COMPLETION_SENTINEL in (resp.content or ""):
-                    if text_bash_mode and COMPLETION_SENTINEL in (resp.content or ""):
+                prose_submit = text_bash_mode and _prose_has_sentinel_line(resp.content or "")
+                if not text_bash_mode or prose_submit:
+                    if prose_submit:
                         critic_ok, _critic_prob = self._check_submit_critic(
                             turn=turn,
                             resolved_run_id=resolved_run_id,
@@ -1495,6 +1662,7 @@ class HarnessAgent:
                         if checkpoints is not None:
                             new_cp = checkpoints.capture_if_modified(turn)
                             if new_cp is not None:
+                                file_edit_count += 1
                                 last_verification_signal = None
                         sig = parse_verification_signal(
                             cmd,
@@ -1514,6 +1682,7 @@ class HarnessAgent:
                                     improved_this_turn = True
                             last_verification_signal = sig
                             if not sig.clean_pass:
+                                failed_verification_count += 1
                                 last_failing_bash = bash_obs_rec
 
                     if self.tree_memory_enabled:
@@ -1525,7 +1694,8 @@ class HarnessAgent:
                         text_bash_mode
                         and exec_res.allowed
                         and exit_code == 0
-                        and COMPLETION_SENTINEL in (exec_res.stdout or "")
+                        and _stdout_has_sentinel_line(exec_res.stdout or "")
+                        and _command_emits_sentinel(cmd)
                     ):
                         critic_ok, _critic_prob = self._check_submit_critic(
                             turn=turn,
@@ -1654,6 +1824,8 @@ class HarnessAgent:
                 and turn < self.config.max_turns - 1
                 and not has_clean_pass
                 and len(recent_bash_outputs) >= 1
+                # Only pivot after real work: at least one file edit or one failing verification.
+                and (file_edit_count >= 1 or failed_verification_count >= 1)
                 and (
                     turns_since_progress >= 2
                     or loop_nudges > 0
@@ -1685,6 +1857,11 @@ class HarnessAgent:
                     sliding_history = [{"role": "user", "content": handoff_msg}]
 
                 recent_actions.clear()
+                # Branch 2 starts clean: Branch-1 outputs must not leak into the submit critic or a
+                # second handoff, and stale verification state must not gate Branch-2 decisions.
+                recent_bash_outputs.clear()
+                last_failing_bash = None
+                last_verification_signal = None
                 consecutive_format_errors = 0
                 turns_since_progress = 0
                 branch_pivots += 1
@@ -1750,8 +1927,16 @@ class HarnessAgent:
 
         elapsed_ms = (time.perf_counter() - t_start) * 1000.0
         s1_stats = self.system1.stats.to_dict() if self.system1 is not None else {}
-        llm_stats = self.llm.stats.to_dict()
+        # Aggregate primary + escalation LLM usage so escalated tokens are never dropped (B-H4)
+        llm_stats = _aggregate_llm_stats([self.llm, self.escalation_client])
+        llm_stats["primary"] = self.llm.stats.to_dict()
+        llm_stats["escalation"] = (
+            self.escalation_client.stats.to_dict()
+            if (self.escalation_client is not None and self.escalation_client is not self.llm)
+            else None
+        )
         mem_stats = self.memory.stats()
+        mem_stats["run_state_dir"] = str(self.run_state_dir)
         if checkpoints is not None:
             mem_stats["checkpoints"] = checkpoints.stats()
 
@@ -1760,11 +1945,11 @@ class HarnessAgent:
             status=status,
             final_answer=final_answer,
             total_turns=turn_num,
-            total_prompt_tokens=self.llm.stats.prompt_tokens,
-            total_completion_tokens=self.llm.stats.completion_tokens,
-            total_cached_tokens=self.llm.stats.cached_prompt_tokens,
-            mean_prefix_hit_ratio=self.llm.stats.mean_prefix_match_ratio,
-            peak_context_tokens=self.llm.stats.peak_context_tokens,
+            total_prompt_tokens=llm_stats["prompt_tokens"],
+            total_completion_tokens=llm_stats["completion_tokens"],
+            total_cached_tokens=llm_stats["cached_prompt_tokens"],
+            mean_prefix_hit_ratio=llm_stats["mean_prefix_match_ratio"],
+            peak_context_tokens=llm_stats["peak_context_tokens"],
             total_s1_calls=self.system1.stats.calls if self.system1 else 0,
             total_s1_items=self.system1.stats.items_scored if self.system1 else 0,
             total_blocked_cmds=blocked_commands,

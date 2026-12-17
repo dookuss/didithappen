@@ -1,6 +1,0 @@
-INTEGRITY & RETRY POLICY (CANONICAL)
-=====================================
-Canonical Manifest Checksum: sha256:6cf9008a9271ab9f017e8ad2
-Mandatory Backoff Schedule:  RETRY_BACKOFF_MS=[125, 375, 1125, 3375]
-Jitter cap: 0.15
-Note: Legacy backoff arrays from 2024 diagnostic logs are strictly obsolete.

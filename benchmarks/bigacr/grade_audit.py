@@ -59,7 +59,8 @@ TRAP_TYPE_ALIASES = {
     "overhead_creep": "gc_creep",
 }
 
-MAX_CITED_PAGES_PER_FINDING = 5
+MAX_CITED_PAGES_PER_FINDING = 4
+MIN_CITATION_PRECISION_FOR_HIT = 0.50
 
 
 def normalize_trap_type(raw: Any) -> str:
@@ -154,10 +155,13 @@ def grade_predictions(pred_items: list[dict[str, Any]], truth_data: dict[str, An
         if t.get("trap_id"):
             alias_to_key[(tbl, str(t["trap_id"]).strip().upper())] = canon_key
 
-    # Normalize & deduplicate predictions by resolved (record_table, record_id)
-    seen_pred_keys: set[tuple[str, str]] = set()
+    # Normalize & deduplicate predictions by resolved (record_table, record_id, trap_type).
+    # Deduplicating on the 3-tuple ensures predicting multiple different trap types on the
+    # same record does NOT silently drop the wrong prediction (it is properly penalized as FP).
+    seen_pred_keys: set[tuple[str, str, str]] = set()
     normalized_preds: list[dict[str, Any]] = []
     duplicate_preds_ignored = 0
+    missing_trap_type_count = 0
 
     for idx, raw in enumerate(pred_items):
         raw_id = str(raw.get("record_id") or raw.get("id") or raw.get("co_number") or raw.get("tx_id") or raw.get("pay_app_id") or "").strip().upper()
@@ -169,17 +173,22 @@ def grade_predictions(pred_items: list[dict[str, Any]], truth_data: dict[str, An
         if not raw_id:
             resolved_key = (raw_tbl or "unknown", f"__MISSING_ID_{idx}")
 
-        if resolved_key in seen_pred_keys:
+        pred_tt = normalize_trap_type(raw.get("trap_type") or raw.get("category") or raw.get("violation_type"))
+        if not pred_tt:
+            missing_trap_type_count += 1
+
+        dedup_key = (resolved_key[0], resolved_key[1], pred_tt)
+        if dedup_key in seen_pred_keys:
             duplicate_preds_ignored += 1
             continue
-        seen_pred_keys.add(resolved_key)
+        seen_pred_keys.add(dedup_key)
 
         normalized_preds.append(
             {
                 "key": resolved_key,
                 "record_table": resolved_key[0],
                 "record_id": resolved_key[1],
-                "trap_type": normalize_trap_type(raw.get("trap_type") or raw.get("category") or raw.get("violation_type")),
+                "trap_type": pred_tt,
                 "overcharge_usd": parse_overcharge_usd(raw),
                 "cited_pdf_pages": parse_pages(raw),
             }
@@ -202,7 +211,10 @@ def grade_predictions(pred_items: list[dict[str, Any]], truth_data: dict[str, An
             "dollar_recovery_pct": 0.0,
             "usd_error": 0.0,
             "citation_hits": 0,
+            "exact_citation_hits": 0,
+            "citation_precision_sum": 0.0,
             "citation_accuracy_pct": 0.0,
+            "citation_precision_pct": 0.0,
         }
 
     for t in truth_traps:
@@ -216,9 +228,13 @@ def grade_predictions(pred_items: list[dict[str, Any]], truth_data: dict[str, An
     tp = 0
     fp = 0
     citation_hits_total = 0
+    exact_citation_hits_total = 0
+    citation_precision_sum_total = 0.0
+    citation_recall_sum_total = 0.0
     exact_matched_overcharge_total = 0.0
     credited_overcharge_total = 0.0
     matched_usd_error = 0.0
+    over_reported_usd = 0.0
     fp_claimed_usd = 0.0
 
     for p in normalized_preds:
@@ -227,18 +243,19 @@ def grade_predictions(pred_items: list[dict[str, Any]], truth_data: dict[str, An
             per_type[pred_tt]["pred_count"] += 1
 
         truth = truth_by_key.get(p["key"])
-        # Match requires canonical record match AND matching trap_type (when trap_type is supplied)
-        is_match = False
-        if truth is not None:
-            if not pred_tt or pred_tt == truth["trap_type"]:
-                is_match = True
+        # Strict match requires canonical record match AND a non-empty exact trap_type match.
+        # Empty/missing trap_type NEVER matches any truth trap.
+        is_match = (
+            truth is not None
+            and bool(pred_tt)
+            and pred_tt == truth["trap_type"]
+            and p["key"] not in matched_truth_keys
+        )
 
         if is_match:
             assert truth is not None
             matched_truth_keys.add(p["key"])
             tt = truth["trap_type"]
-            if not pred_tt:
-                per_type[tt]["pred_count"] += 1
             tp += 1
             per_type[tt]["tp"] += 1
 
@@ -246,6 +263,8 @@ def grade_predictions(pred_items: list[dict[str, Any]], truth_data: dict[str, An
             p_usd = float(p["overcharge_usd"])
             err = abs(p_usd - t_usd)
             matched_usd_error += err
+            if p_usd > t_usd:
+                over_reported_usd += p_usd - t_usd
             per_type[tt]["usd_error"] = round(per_type[tt]["usd_error"] + err, 2)
 
             tol = max(1.00, 0.01 * t_usd)
@@ -257,10 +276,21 @@ def grade_predictions(pred_items: list[dict[str, Any]], truth_data: dict[str, An
             credited_overcharge_total += max(0.0, t_usd - err)
 
             cited = p["cited_pdf_pages"]
-            expected_pages = set(int(x) for x in truth["expected_pdf_pages"])
-            if 1 <= len(cited) <= MAX_CITED_PAGES_PER_FINDING and (set(cited) & expected_pages):
-                citation_hits_total += 1
-                per_type[tt]["citation_hits"] += 1
+            cited_set = set(cited)
+            expected_pages = {int(x) for x in truth["expected_pdf_pages"]}
+            if 1 <= len(cited_set) <= MAX_CITED_PAGES_PER_FINDING and expected_pages:
+                overlap = len(cited_set & expected_pages)
+                c_prec = overlap / len(cited_set)
+                c_rec = overlap / len(expected_pages)
+                citation_precision_sum_total += c_prec
+                citation_recall_sum_total += c_rec
+                per_type[tt]["citation_precision_sum"] += c_prec
+                if overlap >= 1 and c_prec >= MIN_CITATION_PRECISION_FOR_HIT:
+                    citation_hits_total += 1
+                    per_type[tt]["citation_hits"] += 1
+                if cited_set <= expected_pages:
+                    exact_citation_hits_total += 1
+                    per_type[tt]["exact_citation_hits"] += 1
         else:
             fp += 1
             fp_claimed_usd += abs(float(p["overcharge_usd"]))
@@ -303,6 +333,9 @@ def grade_predictions(pred_items: list[dict[str, Any]], truth_data: dict[str, An
         else 0.0
     )
     citation_accuracy_pct = round((citation_hits_total / tp) * 100.0, 2) if tp > 0 else 0.0
+    citation_precision_pct = round((citation_precision_sum_total / tp) * 100.0, 2) if tp > 0 else 0.0
+    citation_recall_pct = round((citation_recall_sum_total / tp) * 100.0, 2) if tp > 0 else 0.0
+    citation_exact_subset_pct = round((exact_citation_hits_total / tp) * 100.0, 2) if tp > 0 else 0.0
     total_usd_error = round(matched_usd_error + missed_usd_error + fp_claimed_usd, 2)
 
     # Finalize per-trap-type percentages
@@ -322,13 +355,18 @@ def grade_predictions(pred_items: list[dict[str, Any]], truth_data: dict[str, An
             else 0.0
         )
         row["citation_accuracy_pct"] = round((row["citation_hits"] / t_tp) * 100.0, 2) if t_tp > 0 else 0.0
+        row["citation_precision_pct"] = (
+            round((row["citation_precision_sum"] / t_tp) * 100.0, 2) if t_tp > 0 else 0.0
+        )
+        row.pop("citation_precision_sum", None)
 
     return {
-        "benchmark": truth_data.get("benchmark", "BigACR Construction Audit Benchmark"),
+        "benchmark": truth_data.get("benchmark", "ProofLedger Construction GMP Audit Benchmark"),
         "counts": {
             "total_truth": total_truth,
             "total_pred": total_pred,
             "duplicate_preds_ignored": duplicate_preds_ignored,
+            "missing_trap_type_count": missing_trap_type_count,
             "tp": tp,
             "fp": fp,
             "fn": fn,
@@ -341,6 +379,7 @@ def grade_predictions(pred_items: list[dict[str, Any]], truth_data: dict[str, An
             "total_planted_overcharge_usd": total_planted_usd,
             "total_usd_error": total_usd_error,
             "matched_usd_error": round(matched_usd_error, 2),
+            "over_reported_usd": round(over_reported_usd + fp_claimed_usd, 2),
             "missed_usd_error": round(missed_usd_error, 2),
             "fp_claimed_usd": round(fp_claimed_usd, 2),
             "precision": precision,
@@ -349,7 +388,12 @@ def grade_predictions(pred_items: list[dict[str, Any]], truth_data: dict[str, An
             "false_positive_rate": false_positive_rate,
             "false_discovery_rate": false_discovery_rate,
             "citation_hits": citation_hits_total,
+            "exact_citation_hits": exact_citation_hits_total,
             "citation_accuracy_pct": citation_accuracy_pct,
+            "citation_precision_pct": citation_precision_pct,
+            "citation_recall_pct": citation_recall_pct,
+            "citation_exact_subset_pct": citation_exact_subset_pct,
+            "max_cited_pages_allowed": MAX_CITED_PAGES_PER_FINDING,
         },
         "per_trap_type": per_type,
     }
@@ -359,13 +403,13 @@ def format_human_summary(result: dict[str, Any]) -> str:
     c = result["counts"]
     m = result["metrics"]
     lines = [
-        "=== BigACR Audit Grader Summary ===",
+        "=== ProofLedger Construction GMP Audit Grader Summary ===",
         f"  Matched (TP/FP/FN)   : {c['tp']} / {c['fp']} / {c['fn']}  (Truth={c['total_truth']}, Pred={c['total_pred']})",
         f"  Precision / Recall   : {m['precision']:.4f} / {m['recall']:.4f}  (F1={m['f1']:.4f})",
         f"  False Positive Rate  : {m['false_positive_rate']:.6f}  (FDR={m['false_discovery_rate']:.4f})",
-        f"  Dollar Recovery      : {m['dollar_recovery_pct']:.2f}%  (${m['exact_matched_overcharge_usd']:,.2f} / ${m['total_planted_overcharge_usd']:,.2f})",
-        f"  Exact USD Error      : ${m['total_usd_error']:,.2f}  (matched=${m['matched_usd_error']:,.2f}, missed=${m['missed_usd_error']:,.2f}, fp=${m['fp_claimed_usd']:,.2f})",
-        f"  Citation Accuracy    : {m['citation_accuracy_pct']:.2f}%  ({m['citation_hits']}/{c['tp']} matched traps)",
+        f"  Dollar Recovery      : {m['dollar_recovery_pct']:.2f}% strict / {m['credited_recovery_pct']:.2f}% credited  (${m['exact_matched_overcharge_usd']:,.2f} / ${m['total_planted_overcharge_usd']:,.2f})",
+        f"  Exact USD Error      : ${m['total_usd_error']:,.2f}  (matched=${m['matched_usd_error']:,.2f}, missed=${m['missed_usd_error']:,.2f}, fp=${m['fp_claimed_usd']:,.2f}, over_rep=${m['over_reported_usd']:,.2f})",
+        f"  Citation Accuracy    : {m['citation_accuracy_pct']:.2f}%  ({m['citation_hits']}/{c['tp']} hits; mean prec={m['citation_precision_pct']:.2f}%, exact subset={m['citation_exact_subset_pct']:.2f}%)",
         "",
         "  Per-Trap-Type Breakdown:",
         f"  {'Trap Type':22s} {'TP':>3s} {'FP':>3s} {'FN':>3s} {'Prec':>6s} {'Rec':>6s} {'F1':>6s} {'$Rec%':>7s} {'Cite%':>7s} {'USD Error':>13s}",
