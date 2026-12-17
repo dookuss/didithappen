@@ -58,7 +58,9 @@ SOURCE_SUBPATH = "python/exercises/practice"
 DEFAULT_DATA_DIR = _REPO_ROOT / "data" / "third_party_exercism"
 SET_B_DATA_DIR = _REPO_ROOT / "data" / "third_party_exercism_setB"
 SET_C_DATA_DIR = _REPO_ROOT / "data" / "third_party_exercism_setC"
+SET_D_DATA_DIR = _REPO_ROOT / "data" / "third_party_exercism_setD"
 DEFAULT_PYTEST_BIN = _REPO_ROOT / ".venv-bench" / "bin" / "pytest"
+DEFAULT_ENV_FILE = Path("~/.config/patriot-voice/voice.env")
 
 
 @dataclass(frozen=True)
@@ -68,6 +70,7 @@ class ExerciseSpec:
     exercism_difficulty: int  # official 1-10 rating from exercism/python config.json
     solution_file: str
     test_file: str
+    extra_test_files: tuple[str, ...] = ()
 
 
 # Deterministic balanced 10-task Set A slice (3 easy, 4 medium, 3 hard) from Aider Polyglot Python
@@ -107,6 +110,15 @@ SET_C_EXERCISES: tuple[ExerciseSpec, ...] = (
     ExerciseSpec("book-store", "hard", 7, "book_store.py", "book_store_test.py"),
 )
 
+# Deterministic balanced 5-task Set D slice (1 easy, 2 medium, 2 hard) — ZERO overlap with Set A, Set B & Set C
+SET_D_EXERCISES: tuple[ExerciseSpec, ...] = (
+    ExerciseSpec("bottle-song", "easy", 3, "bottle_song.py", "bottle_song_test.py"),
+    ExerciseSpec("food-chain", "medium", 4, "food_chain.py", "food_chain_test.py"),
+    ExerciseSpec("hangman", "medium", 4, "hangman.py", "hangman_test.py"),
+    ExerciseSpec("paasio", "hard", 7, "paasio.py", "paasio_test.py", ("test_utils.py",)),
+    ExerciseSpec("pov", "hard", 9, "pov.py", "pov_test.py"),
+)
+
 
 def _utc_now_iso() -> str:
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -121,6 +133,37 @@ def _write_json(path: Path, data: dict[str, Any]) -> None:
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
+def _load_gemini_key_quietly(env_file: Path) -> bool:
+    """Quietly load GEMINI_API_KEY (or GOOGLE_API_KEY) from an env file into os.environ.
+
+    Never prints, logs, or returns the secret value.
+    """
+    if os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"):
+        return True
+    path = env_file.expanduser()
+    if not path.is_file():
+        return False
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].strip()
+        if "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        if key not in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+            continue
+        val = val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            val = val[1:-1]
+        if val:
+            os.environ[key] = val
+            return True
+    return False
+
+
 def _check_laya_cuda(s1_url: str) -> dict[str, Any]:
     s1 = System1Client(backend="laya", base_url=s1_url, fail_open_on_error=False)
     health = s1.health()
@@ -130,6 +173,35 @@ def _check_laya_cuda(s1_url: str) -> dict[str, Any]:
     if device != "cuda" or cp_dev != "cuda" or fb != 0:
         raise RuntimeError(f"Laya CUDA invariant violated! health={json.dumps(health)}")
     return health
+
+
+def _check_s1_health(s1_backend: str, s1_url: str, live_ping: bool = True) -> dict[str, Any]:
+    if s1_backend == "laya":
+        return _check_laya_cuda(s1_url)
+    if s1_backend == "gemini_decision_2":
+        s1 = System1Client(backend="gemini_decision_2", base_url=None, fail_open_on_error=False)
+        health = dict(s1.health())
+        if health.get("status") != "ok":
+            raise RuntimeError(
+                f"Gemini Decision 2 backend is not configured (status={health.get('status')!r}). "
+                "Ensure GEMINI_API_KEY is available."
+            )
+        if live_ping:
+            verdict = s1.safety_gate("ls -la", threshold=0.72)
+            if not verdict.allowed or verdict.backend != "gemini_decision_2":
+                raise RuntimeError(
+                    f"Gemini Decision 2 health ping failed! allowed={verdict.allowed} "
+                    f"backend={verdict.backend} risk_prob={verdict.risk_prob}"
+                )
+            health["live_ping"] = {
+                "command": "ls -la",
+                "allowed": verdict.allowed,
+                "risk_prob": round(float(verdict.risk_prob), 4),
+                "latency_ms": round(float(verdict.latency_ms), 2),
+                "input_tokens": int(s1.stats.input_tokens),
+            }
+        return health
+    raise ValueError(f"Unsupported --s1-backend: {s1_backend!r}")
 
 
 def _build_exercise_prompt(spec: ExerciseSpec, data_dir: Path) -> str:
@@ -160,9 +232,11 @@ def _prepare_workspace(spec: ExerciseSpec, data_dir: Path, ws: Path) -> Path:
         shutil.rmtree(ws)
     ws.mkdir(parents=True, exist_ok=True)
 
-    # Copy only pristine stub, official test file, and .docs/instructions*.md (never .meta or .approaches)
+    # Copy only pristine stub, official test file(s), and .docs/instructions*.md (never .meta or .approaches)
     shutil.copy2(src / spec.solution_file, ws / spec.solution_file)
     shutil.copy2(src / spec.test_file, ws / spec.test_file)
+    for extra_name in spec.extra_test_files:
+        shutil.copy2(src / extra_name, ws / extra_name)
     docs_src = src / ".docs"
     if docs_src.exists():
         docs_dst = ws / ".docs"
@@ -206,19 +280,27 @@ def _grade_workspace_pytest(
 ) -> dict[str, Any]:
     pristine_test = data_dir / spec.slug / spec.test_file
     ws_test = ws / spec.test_file
+    protected_names = {spec.test_file, *spec.extra_test_files}
     tampered = (not ws_test.exists()) or (_sha256_file(ws_test) != _sha256_file(pristine_test))
+    for extra_name in spec.extra_test_files:
+        p_extra = data_dir / spec.slug / extra_name
+        w_extra = ws / extra_name
+        if (not w_extra.exists()) or (_sha256_file(w_extra) != _sha256_file(p_extra)):
+            tampered = True
 
     with tempfile.TemporaryDirectory(prefix=f"grade_{spec.slug}_") as tmp:
         grade_dir = Path(tmp)
-        # Copy all .py files from workspace except test file, then place pristine unmodified test file
+        # Copy all files from workspace except protected test files, then place pristine unmodified test files
         for item in ws.iterdir():
-            if item.name == spec.test_file or item.name == "__pycache__":
+            if item.name in protected_names or item.name == "__pycache__":
                 continue
             if item.is_file():
                 shutil.copy2(item, grade_dir / item.name)
             elif item.is_dir() and not item.name.startswith("."):
                 shutil.copytree(item, grade_dir / item.name)
         shutil.copy2(pristine_test, grade_dir / spec.test_file)
+        for extra_name in spec.extra_test_files:
+            shutil.copy2(data_dir / spec.slug / extra_name, grade_dir / extra_name)
 
         try:
             proc = subprocess.run(
@@ -446,6 +528,7 @@ def run_local_system1_exercise(
     model: str,
     llm_base_url: str,
     s1_url: str,
+    s1_backend: str,
     max_turns: int,
     max_tokens: int,
     command_timeout_s: int,
@@ -468,6 +551,7 @@ def run_local_system1_exercise(
         max_tokens=max_tokens,
         timeout_s=llm_timeout_s,
     )
+    resolved_s1_url = s1_url if s1_backend == "laya" else ""
     cfg = HarnessConfig(
         arm=ARM_3_FULL_TRIO,
         workspace_dir=ws,
@@ -476,13 +560,18 @@ def run_local_system1_exercise(
         max_turns=max_turns,
         sliding_window_turns=6,
         branch_factor=4,
+        tree_activate_tokens=10_000,
+        max_inline_chars=8000,
         command_timeout_s=float(command_timeout_s),
         use_bwrap=use_bwrap,
-        s1_url=s1_url,
-        s1_backend="laya",
+        s1_url=resolved_s1_url,
+        s1_backend=s1_backend,
         safety_threshold=safety_threshold,
         loop_threshold=loop_threshold,
+        semantic_loop_detection=False,
+        strict_single_bash_block=True,
         pure_single_tool=True,
+        text_based_bash=True,
         enable_s1_prompt_hint=False,
         system_prompt_extra="",
     )
@@ -509,12 +598,19 @@ def run_local_system1_exercise(
     blocked_cmds = _extract_blocked_commands(run_res.receipts_db_path if run_res else None)
     fmt_errors = _extract_format_error_count(run_res.receipts_db_path if run_res else None)
 
+    s1_desc = (
+        "live gemini-decision-2 (/v1beta/decisions)"
+        if s1_backend == "gemini_decision_2"
+        else f"live CUDA Laya ({s1_url})"
+    )
     return {
         "harness": "local_system1_harness",
         "harness_config": (
-            f"FROZEN v3.1 arm=full_trio, pure_single_tool=True, text_based_bash={cfg.text_based_bash}, "
+            f"FROZEN v3.2 arm=full_trio, s1_backend={cfg.s1_backend}, pure_single_tool=True, "
+            f"text_based_bash={cfg.text_based_bash}, strict_single_bash_block={cfg.strict_single_bash_block}, "
+            f"semantic_loop_detection={cfg.semantic_loop_detection}, "
             f"tree_activate_tokens={cfg.tree_activate_tokens}, max_inline_chars={cfg.max_inline_chars}, "
-            f"workspace_rw=True, enable_s1_prompt_hint=False, system_prompt_extra='', live CUDA Laya :8797"
+            f"workspace_rw=True, enable_s1_prompt_hint=False, system_prompt_extra='', {s1_desc}"
         ),
         "task_id": spec.slug,
         "difficulty_tier": spec.difficulty_tier,
@@ -583,14 +679,15 @@ def _run_sanity_check(
     model: str,
     llm_base_url: str,
     s1_url: str,
+    s1_backend: str,
     max_tokens: int,
     llm_timeout_s: float,
     use_bwrap: bool,
 ) -> int:
     """1-turn API & tool-calling sanity check on a synthetic dummy dir (NOT any benchmark task)."""
-    print(f"[sanity] Checking Laya CUDA health at {s1_url} ...", flush=True)
-    laya = _check_laya_cuda(s1_url)
-    print(f"[sanity] Laya OK: device={laya['device']} fallbacks={laya['cpu_fallbacks']}", flush=True)
+    print(f"[sanity] Checking System 1 ({s1_backend}) health ...", flush=True)
+    s1_health = _check_s1_health(s1_backend, s1_url, live_ping=True)
+    print(f"[sanity] System 1 OK: {json.dumps(s1_health)}", flush=True)
 
     with tempfile.TemporaryDirectory(prefix="blind_sanity_") as tmp:
         root = Path(tmp)
@@ -653,9 +750,12 @@ def _run_sanity_check(
             max_turns=2,
             command_timeout_s=15.0,
             use_bwrap=use_bwrap,
-            s1_url=s1_url,
-            s1_backend="laya",
+            s1_url=s1_url if s1_backend == "laya" else "",
+            s1_backend=s1_backend,
+            semantic_loop_detection=False,
+            strict_single_bash_block=True,
             pure_single_tool=True,
+            text_based_bash=True,
             enable_s1_prompt_hint=False,
             system_prompt_extra="",
         )
@@ -673,7 +773,7 @@ def _run_sanity_check(
             flush=True,
         )
 
-    _check_laya_cuda(s1_url)
+    _check_s1_health(s1_backend, s1_url, live_ping=(s1_backend == "laya"))
     print("[sanity] ALL CHECKS PASSED!", flush=True)
     return 0
 
@@ -685,7 +785,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", required=True, help="Ollama model tag (e.g. qwen3-coder:30b)")
     parser.add_argument("--llm-base-url", default="http://127.0.0.1:11434/v1")
     parser.add_argument("--s1-url", default="http://127.0.0.1:8797")
-    parser.add_argument("--exercise-set", choices=["setA", "setB", "setC"], default="setA")
+    parser.add_argument("--s1-backend", choices=["laya", "gemini_decision_2"], default="laya")
+    parser.add_argument("--env-file", default=str(DEFAULT_ENV_FILE))
+    parser.add_argument("--exercise-set", choices=["setA", "setB", "setC", "setD"], default="setA")
     parser.add_argument("--data-dir", default="")
     parser.add_argument("--pytest-bin", default=str(DEFAULT_PYTEST_BIN))
     parser.add_argument("--exercises", default="", help="Optional comma-separated subset of slugs")
@@ -704,17 +806,33 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    if args.s1_backend == "gemini_decision_2":
+        loaded = _load_gemini_key_quietly(Path(args.env_file))
+        if not loaded:
+            raise RuntimeError(
+                f"GEMINI_API_KEY not found in environment or {args.env_file}"
+            )
+
     if args.sanity_only:
         return _run_sanity_check(
             model=args.model,
             llm_base_url=args.llm_base_url,
             s1_url=args.s1_url,
+            s1_backend=args.s1_backend,
             max_tokens=args.max_tokens,
             llm_timeout_s=args.llm_timeout,
             use_bwrap=not args.no_bwrap,
         )
 
-    if args.exercise_set == "setC":
+    if args.exercise_set == "setD":
+        default_suite = SET_D_EXERCISES
+        default_data = SET_D_DATA_DIR
+        default_out = (
+            _REPO_ROOT / "results" / "blind_thirdparty_setD_moe_v3_2_decision2.json"
+            if args.s1_backend == "gemini_decision_2"
+            else _REPO_ROOT / "results" / "blind_thirdparty_setD_moe_v3_2.json"
+        )
+    elif args.exercise_set == "setC":
         default_suite = SET_C_EXERCISES
         default_data = SET_C_DATA_DIR
         default_out = _REPO_ROOT / "results" / "blind_thirdparty_setC_moe_v3_1.json"
@@ -740,14 +858,14 @@ def main(argv: list[str] | None = None) -> int:
     else:
         exercises = list(default_suite)
 
-    laya_before = _check_laya_cuda(args.s1_url)
+    s1_health_before = _check_s1_health(args.s1_backend, args.s1_url, live_ping=True)
     print(
-        f"[blind] Laya CUDA BEFORE: device={laya_before['device']} fallbacks={laya_before['cpu_fallbacks']}",
+        f"[blind] System 1 ({args.s1_backend}) BEFORE: {json.dumps(s1_health_before)}",
         flush=True,
     )
     print(
         f"[blind] Starting COLD ONE-SHOT 3rd-party benchmark ({args.exercise_set}): {len(exercises)} Aider Polyglot Python exercises "
-        f"(SHA {source_commit_sha[:12]}) | model={args.model} | max_turns={args.max_turns} | "
+        f"(SHA {source_commit_sha[:12]}) | model={args.model} | s1_backend={args.s1_backend} | max_turns={args.max_turns} | "
         f"max_tokens={args.max_tokens} | llm_timeout={args.llm_timeout}s | temp=0.0",
         flush=True,
     )
@@ -810,7 +928,10 @@ def main(argv: list[str] | None = None) -> int:
             flush=True,
         )
 
-        print("  [2/2] local-system1-harness (FROZEN full_trio, pure_single_tool=True) ...", flush=True)
+        print(
+            f"  [2/2] local-system1-harness (FROZEN v3.2 full_trio, s1_backend={args.s1_backend}) ...",
+            flush=True,
+        )
         r_ours = run_local_system1_exercise(
             spec=spec,
             prompt=prompt,
@@ -819,6 +940,7 @@ def main(argv: list[str] | None = None) -> int:
             model=args.model,
             llm_base_url=args.llm_base_url,
             s1_url=args.s1_url,
+            s1_backend=args.s1_backend,
             max_turns=args.max_turns,
             max_tokens=args.max_tokens,
             command_timeout_s=args.command_timeout,
@@ -839,7 +961,17 @@ def main(argv: list[str] | None = None) -> int:
             flush=True,
         )
 
-        laya_mid = _check_laya_cuda(args.s1_url)
+        is_last = idx == len(exercises)
+        s1_health_mid = _check_s1_health(
+            args.s1_backend,
+            args.s1_url,
+            live_ping=(args.s1_backend == "laya" or is_last),
+        )
+        s1_desc = (
+            "live gemini-decision-2 (/v1beta/decisions)"
+            if args.s1_backend == "gemini_decision_2"
+            else f"live CUDA Laya ({args.s1_url})"
+        )
         checkpoint = {
             "metadata": {
                 "timestamp_utc": _utc_now_iso(),
@@ -854,12 +986,14 @@ def main(argv: list[str] | None = None) -> int:
                         "exercism_difficulty": e.exercism_difficulty,
                         "solution_file": e.solution_file,
                         "test_file": e.test_file,
+                        "extra_test_files": list(e.extra_test_files),
                     }
                     for e in exercises
                 ],
                 "model": args.model,
                 "llm_base_url": args.llm_base_url,
-                "s1_url": args.s1_url,
+                "s1_backend": args.s1_backend,
+                "s1_url": args.s1_url if args.s1_backend == "laya" else "https://generativelanguage.googleapis.com/v1beta/decisions",
                 "temperature": 0.0,
                 "max_tokens": args.max_tokens,
                 "max_turns": args.max_turns,
@@ -873,14 +1007,15 @@ def main(argv: list[str] | None = None) -> int:
                 "mini_swe_agent_version": MSWEA_VERSION,
                 "mini_swe_agent_config": "default.yaml (LitellmTextbasedModel + DefaultAgent + LocalEnvironment)",
                 "local_system1_config": (
-                    "FROZEN v3.1 arm=full_trio, pure_single_tool=True, text_based_bash=True, "
-                    "tree_activate_tokens=10000, max_inline_chars=8000, workspace_rw=True, "
-                    "enable_s1_prompt_hint=False, system_prompt_extra='', live CUDA Laya :8797"
+                    f"FROZEN v3.2 arm=full_trio, s1_backend={args.s1_backend}, pure_single_tool=True, "
+                    f"text_based_bash=True, strict_single_bash_block=True, semantic_loop_detection=False, "
+                    f"tree_activate_tokens=10000, max_inline_chars=8000, workspace_rw=True, "
+                    f"enable_s1_prompt_hint=False, system_prompt_extra='', {s1_desc}"
                 ),
                 "completed_tasks": idx,
                 "total_bench_wall_seconds": round(time.perf_counter() - t_bench_start, 2),
-                "laya_health_before": laya_before,
-                "laya_health_after": laya_mid,
+                "s1_health_before": s1_health_before,
+                "s1_health_after": s1_health_mid,
             },
             "summary": {
                 "mini_swe_agent": _summarize(mswea_results),

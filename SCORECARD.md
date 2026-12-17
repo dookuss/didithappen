@@ -88,6 +88,8 @@ Official third-party Python exercises from `Aider-AI/polyglot-benchmark` (`7e061
 | **Set B (0 overlap)** — `local-system1-harness` v3 (`full_trio`, text bash + 10K gate + 8K inline) | `d099d55` | 0 / 10 (0.0%) | 8 / 179 (4.47%) | 0.0604 | 1.80 | 33,977 | 12,975 | 49.61% | **6,238** | 0 / 0 | 1,551.7s |
 | **Set C (0 overlap A&B)** — Upstream `mini-swe-agent v2.4.6` (`default.yaml`) | — | **2 / 5 (40.0%)** | **34 / 41 (82.93%)** | **0.6786** | 8.80 | **123,030** | **13,143** | **88.84%** | **6,717** | 0 / 0 | **1,945.9s** |
 | **Set C (0 overlap A&B)** — `local-system1-harness` v3.1 (`full_trio`, explicit submit + fmt reprompt) | `eab5786` | 0 / 5 (0.0%) | 4 / 40 (10.00%) | 0.1600 | 8.80 | 169,453 | 39,226 | 73.18% | 9,529 | 0 / 22 | 6,913.5s |
+| **Set D (0 overlap A–C)** — Upstream `mini-swe-agent v2.4.6` (`default.yaml`) | — | **2 / 5 (40.0%)** | **50 / 64 (78.12%)** | **0.7933** | 10.00 | 212,109 | **17,512** | **85.58%** | 11,517 | 0 / 0 | **1,174.7s** |
+| **Set D (0 overlap A–C)** — `local-system1-harness` v3.2 (`full_trio` + live `gemini-decision-2`) | `f98be76` | 0 / 5 (0.0%) | 35 / 64 (54.69%) | 0.4129 | 10.00 | **191,620 (-9.7%)** | 26,533 | 77.97% | **9,119 (-20.8%)** | **0 / 0** | 1,719.8s |
 
 **Set B Per-Task Breakdown (`results/blind_thirdparty_setB_moe_v3.json`, zero overlap with Set A):**
 
@@ -128,6 +130,23 @@ Official third-party Python exercises from `Aider-AI/polyglot-benchmark` (`7e061
     1. **22/22 false-positive Laya zero-shot semantic loop nudges (`heur=False, thr=0.78`) actively sabotaged progressing & passing runs:** Every single nudge fired by Laya on Set C was a false positive on normal read→edit→test cycles (e.g., `ls → cat → python3 -c → unittest` on `book-store` Turn 4 at `p=0.8376`). Most starkly, on `go-counting`, Laya fired 3 consecutive loop nudges (`p=0.7888, 0.8596, 0.9517`) immediately after Turn 4 (`cat > go_counting.py`) and Turns 5–6 (`unittest` → `rc=0`, **11/11 OK**!), gaslighting the model into rewriting its passing `class Board` into a broken `def territory(...)` on Turn 9.
     2. **Multi-block hallucinated monologue bloat (`39,226` vs `13,143` completion tokens, `3.55×` wall clock):** Unlike `mini-swe-agent`, which rejects responses with `>1` bash block and instructs the model to stop after one command, our harness silently ran `first_bash_only=True` while storing up to 2,048 tokens of hallucinated post-command fake output and multi-turn speculation verbatim into conversation memory, inflating wall time (`6,913.5s` vs `1,945.9s`), lowering KV cache reuse (`73.18%` vs `88.84%`), and confusing subsequent turns.
   - **Clear next v3.2 targets:** (1) Gate semantic loop nudges so they never fire on `exit_code == 0` file writes/test passes (or fine-tune Laya's loop classifier on real edit-test vs true-loop trajectories); (2) enforce strict single-block output (truncate post-block hallucinated continuation or reject `>1` bash blocks with a crisp format reprompt).
+
+**Set D Per-Task Breakdown (`results/blind_thirdparty_setD_moe_v3_2_decision2.json`, 5 brand-new tasks, zero overlap with Sets A–C, starter stubs 0/5 & 0/64 tests, `laya-systemone.service` stopped so RTX 2060 had 4,616 MiB free VRAM → `qwen3-coder:30b` 95% GPU offload @ `19.89 tok/s` warm gen):**
+
+| Task | Tier (Diff) | `mini-swe-agent v2.4.6` | Frozen v3.2 `local-system1-harness` + `gemini-decision-2` (`f98be76`) |
+|---|---|---|---:|
+| `bottle-song` | easy (3) | **PASS 7/7** (10t, 0 fmt_err, 131.3s, `LimitsExceeded`) | FAIL 4/7 (10t, 1 fmt_err, 291.9s, `max_turns_reached`) |
+| `food-chain` | medium (4) | FAIL 3/10 (10t, 0 fmt_err, 171.5s, `LimitsExceeded`) | FAIL 2/10 (10t, 1 fmt_err, 349.5s, `max_turns_reached`) |
+| `hangman` | medium (4) | **PASS 7/7** (10t, 0 fmt_err, 117.0s, `LimitsExceeded`) | FAIL 0/7 (10t, 4 fmt_err, 131.0s, `max_turns_reached`) |
+| `paasio` | hard (7) | FAIL 20/25 (10t, 0 fmt_err, 172.9s, `LimitsExceeded`) | **FAIL 24/25** (10t, 1 fmt_err, 217.9s, `max_turns_reached`) |
+| `pov` | hard (9) | FAIL 13/15 (10t, 2 fmt_err, 581.9s, `LimitsExceeded`) | FAIL 5/15 (10t, 3 fmt_err, 729.5s, `max_turns_reached`) |
+
+- **Honest forensic diagnosis (Set C → Set D, frozen v3.2 `f98be76` + live `gemini-decision-2`):**
+  - **What v3.2 + Decision 2 fixed massively:** Switching loop detection to heuristic-only (`semantic_loop_detection=False`) eliminated **100%** of Set C's `22` false-positive sabotage nudges (`0` loop nudges across all 5 tasks); unit-test pass rate jumped **5.5×** (`10.00% → 54.69%`, `35/64`), mean partial score rose **2.6×** (`0.1600 → 0.4129`), and frozen v3.2 outperformed `mini-swe-agent` on hard task `paasio` (`24/25 = 96%` vs `20/25 = 80%`) while using **`9.7%` fewer prompt tokens (`191,620` vs `212,109`)** and **`20.8%` lower peak context (`9,119` vs `11,517`)** overall. Offloading System 1 to live `gemini-decision-2` (`/v1beta/decisions`) freed RTX 2060 VRAM (`4,616 MiB` free → `qwen3-coder:30b` at **95% GPU / 5% CPU**, `5,356 MiB` used, `19.89 tok/s` warm gen), cutting total wall time **4.0×** (`6,913.5s → 1,719.8s`) with **`0/40` safety false positives** (`risk_prob = 0.0057–0.0160`, `212.2 ms` mean latency, `15,104` total Decision-2 input tokens, `0` test tampering).
+  - **Why v3.2 still trailed `0/5` (`54.69%` tests) vs `mini-swe-agent v2.4.6`'s `2/5` (`78.12%` tests):** Receipt forensics show **10 format errors** (vs `2` for `mini-swe-agent`), burning **20% of the 10-turn budget**:
+    1. **5/5 Turn-1 `strict_single_bash_block` rejections:** On every single task's Turn 1, `qwen3-coder:30b` emitted multiple ```` ```bash ```` blocks or long speculative monologues (hitting `2,048` completion tokens on 3/5 Turn 1s, burning `~7,824` completion tokens before executing a single command). Unlike `mini-swe-agent`'s `default.yaml` (which provides an explicit `THOUGHT:` + single-block structural template and suffered `0` Turn-1 format errors across all 5 tasks), our minimal text prompt left room for multi-block Turn-1 plans.
+    2. **Prose ```` ```python ```` code blocks on `hangman` (4 format errors, `0/7`):** The model inspected the workspace on T2–T4, then emitted ```` ```python ```` blocks instead of ```` ```bash ```` writes on T5, T7, and T10, never modifying `hangman.py` on disk.
+  - **Clear next v3.3 target:** Add a concise 1-block structural example (`Thought` + single ```` ```bash ```` block, explicitly forbidding multiple blocks and ```` ```python ```` prose dumps) in the text-bash system prompt to eliminate Turn-1 multi-block rejections while preserving invisible-harness token efficiency.
 
 ---
 
