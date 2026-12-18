@@ -1,6 +1,9 @@
-# ProofLedger — Universal Zero-Dependency Forensic Document & Ledger Audit Engine
+# DidItHappen — Zero-Dependency Forensic Document & Ledger Audit Engine
 
-**ProofLedger** turns chaotic folders of financial ledgers and governing contracts into deterministic, citation-verified, offline CPA review packets — with **zero third-party Python dependencies** in `src/harness/`.
+[![CI](https://github.com/dookuss/didithappen/actions/workflows/ci.yml/badge.svg)](https://github.com/dookuss/didithappen/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+**DidItHappen** turns chaotic folders of contracts, policies, spreadsheets, bills, and scanned PDFs into deterministic, citation-verified, offline review packets — with **zero third-party Python dependencies** in `src/harness/`. Every flagged violation pins straight to exact math/dates and the verbatim governing PDF page quote.
 
 ```text
 Messy Folder (.pdf / OCR scans / .xlsx / BOM .csv / .docx)
@@ -16,7 +19,7 @@ Deterministic SQL Math + Calibrated System-1 3-Bucket Triage (gemini-decision-2 
 Offline Clickable proof_packet.html + audit_export.csv + audit_report.json
 ```
 
-> **Naming Note:** Earlier experimental commits referred to the construction audit test domain as "BigACR." To avoid colliding with the commercial platform `bigacr.com`, the project is branded **ProofLedger**, and the Texas Tech Construction GMP corpus (`benchmarks/bigacr/`) is framed accurately as **one of four benchmark test domains** (*Construction GMP Audit*). Existing directory paths (`benchmarks/bigacr/`), package name (`local-system1-harness`), CLI aliases (`audit-bigacr`), and MCP tool names (`bigacr_audit_workspace`) are preserved for backward compatibility.
+> **Naming Note:** Earlier experimental commits referred to the construction audit test domain as "BigACR." To avoid colliding with the commercial platform `bigacr.com`, the project is branded **DidItHappen** (`didithappen`), and the Texas Tech Construction GMP corpus (`benchmarks/bigacr/`) is framed accurately as **one of four benchmark test domains** (*Construction GMP Audit*). Existing directory paths (`benchmarks/bigacr/`), CLI aliases (`local-harness`, `audit-bigacr`), and MCP tool names (`bigacr_audit_workspace`) are preserved for backward compatibility.
 
 ---
 
@@ -26,7 +29,8 @@ Offline Clickable proof_packet.html + audit_export.csv + audit_report.json
    - **`ingest.py`**: Ingests chaotic folders of `.pdf` (text + `tesseract` OCR fallback), multi-tab merged-header `.xlsx`, UTF-8 BOM / ragged `.csv`, `.docx`, and `.json` into normalized SQLite tables, automatic `_entity_clusters` vendor deduplication, mirrored `_document_pages`/`_document_sections` tables, and a 1-indexed FTS5 document store.
    - **`rulebook.py`**: Executes schema-validated (`schema_version: "1.0"`) declarative JSON/YAML rulebooks (`sql_assertion`, `duplicate_detector`, `cross_table_deadline`, `s1_semantic_filter`) under strict read-only SQLite authorizer + CPU/memory bounds, calibrated 3-bucket triage (`HIGH_CONFIDENCE`, `NEEDS_REVIEW`, `CLEAN`), S1 spend/item caps & caching, and verbatim PDF citation verification.
    - **`proof_packet.py`**: Generates a self-contained, zero-CDN, CSP-hardened offline clickable **`proof_packet.html`** (exact math formula, verified verbatim PDF page quote, raw source row, local Stage/Dismiss review state, formula-safe CSV export) plus `audit_export.csv` and SHA-256 `audit_report.json`.
-   - **`cli.py` & `mcp_server.py`**: Standalone `local-harness` CLI (`ingest`, `validate-rulebook`, `audit-rulebook`, `audit-bigacr`, `classify`, `contract-search`, `contract-page`, `health`, `run`) and zero-dependency 8-tool stdio MCP server.
+   - **`rulebook_creator.py`**: Multi-stage declarative rulebook compiler (exhaustive page screening + clause extraction + ledger schema profiling + self-testing validation + Human Gate checklist).
+   - **`cli.py` & `mcp_server.py`**: Standalone `didithappen` CLI (`ingest`, `validate-rulebook`, `audit-rulebook`, `audit-bigacr`, `classify`, `contract-search`, `contract-page`, `health`, `run`) and zero-dependency 8-tool stdio MCP server (`didithappen-mcp`).
 2. **Open Fine-Tuned System-1 Checkpoint (`laya-system1-harness-421m`, Apache-2.0):**
    - Local 421M-parameter non-autoregressive classifier fine-tuned in 13.1 minutes on a single RTX 2060 (811 MiB peak VRAM, `hf_export/laya-system1-harness-421m/`), swappable seamlessly with Google's zero-VRAM `gemini-decision-2` (`/v1beta/decisions`) or offline `heuristic` backend via `src/harness/system1.py`.
 3. **Optional / Secondary Module — Sandboxed 1-Tool Bash Agent (`HarnessAgent`):**
@@ -55,7 +59,8 @@ See [SCORECARD.md](SCORECARD.md) for full unfiltered benchmark tables, limitatio
 ## Quickstart
 
 ```bash
-cd /home/dookus/.gemini/antigravity/scratch/local-system1-harness
+git clone https://github.com/dookuss/didithappen.git
+cd didithappen
 
 # 1. Run full test suites (95 core/security/ingest/rulebook/CLI/MCP + 9 general = 104 tests)
 PYTHONPATH=src python3 -m unittest discover -s tests -v
@@ -96,7 +101,7 @@ python3 benchmarks/bigacr/build_audit_dataset.py --unscrubbed
 
 ## Prior Art & Acknowledgments
 
-ProofLedger synthesizes and builds directly on published ideas and open-source work from the broader ecosystem:
+DidItHappen synthesizes and builds directly on published ideas and open-source work from the broader ecosystem:
 
 - **[`convaiinnovations/laya`](https://huggingface.co/convaiinnovations)** — Open Apache-2.0 non-autoregressive 421M System-1 base model used to fine-tune `laya-system1-harness-421m`.
 - **Princeton [`mini-swe-agent`](https://github.com/SWE-agent/mini-swe-agent)** — Direct inspiration for the optional 1-tool text-bash agent loop, format reprompting, and explicit submission sentinel (`COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`).

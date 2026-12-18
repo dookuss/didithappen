@@ -1,7 +1,7 @@
-# Handoff — ProofLedger (Universal Forensic Audit Engine & Local System-1 Harness)
+# Handoff — DidItHappen (Universal Forensic Audit Engine & Local System-1 Harness)
 
-**Repo:** `/home/dookus/.gemini/antigravity/scratch/local-system1-harness` (`master`)  
-**Product Name:** **ProofLedger** *(rebranded from "BigACR" to avoid collision with commercial platform `bigacr.com`; backward-compatible package `local-system1-harness`, paths `benchmarks/bigacr/`, and CLI/MCP names retained)*  
+**Repo:** `<repo-root>` (`master`)  
+**Product Name:** **DidItHappen** *(rebranded from "BigACR" to avoid collision with commercial platform `bigacr.com`; backward-compatible package `local-system1-harness`, paths `benchmarks/bigacr/`, and CLI/MCP names retained)*  
 **Test Suite:** `104` tests (`95` in `tests/`: `88` OK, `7` live-Laya auto-skipped while `laya-systemone.service` is stopped + `9/9` in `benchmarks/general/test_general_suites.py`)  
 **External Dependencies:** Zero third-party Python dependencies in `src/harness/` (stdlib + system tools `bwrap`, `pdftotext`, `pdfinfo`, `pdftoppm`, `tesseract`).
 
@@ -9,14 +9,14 @@
 
 ## 1. What We Built (Core Moat vs. Secondary Module)
 
-### Core Product: ProofLedger Forensic Audit Pipeline (CLI & 8-Tool MCP)
+### Core Product: DidItHappen Forensic Audit Pipeline (CLI & 8-Tool MCP)
 1. **Messy-Folder Ingestion (`ingest.py`):** Drop any chaotic folder of `.pdf` (text or rasterized scans with auto-OCR), multi-tab merged-header `.xlsx`, UTF-8 BOM ragged `.csv`, `.docx`, or `.json` → `ingest_folder(..., mirror_docs_to_ledger=True)` outputs normalized SQLite tables (`ingested_ledger.sqlite`, preserving alphanumeric IDs, `_entity_clusters` vendor deduplication, accounting negatives/dates, and mirrored `_document_pages`/`_document_sections`) + a multi-document 1-indexed FTS5 page store (`documents.sqlite`).
 2. **Declarative Rulebook Engine (`rulebook.py`):** Human-approvable, schema-validated (`schema_version: "1.0"`, `validate_rulebook`) JSON/YAML rulebooks combining deterministic SQL (`sql_assertion`, `duplicate_detector`, `cross_table_deadline`) with calibrated System-1 semantic scoring (`s1_semantic_filter` via `gemini-decision-2`, offline `laya-system1-harness-421m`, or `heuristic`) in 3 triage buckets (`HIGH_CONFIDENCE`, `NEEDS_REVIEW`, `CLEAN`) and hardened verbatim PDF citation verification (`min_quote_chars=12`, word/numeric boundaries, distinct `page_only` status).
 3. **Offline Clickable Proof Packet (`proof_packet.py`):** Self-contained, zero-CDN, CSP-hardened `proof_packet.html` (exact math formula, verified verbatim PDF page quote, raw source row, local Stage/Dismiss review state, formula-safe CSV export, red error banner on failed rules) + `audit_export.csv` + SHA-256 `audit_report.json`.
 4. **Open System-1 Checkpoint (`hf_export/laya-system1-harness-421m/`, Apache-2.0):** 13.1-minute RTX 2060 LoRA fine-tune (811 MiB peak VRAM) on `convaiinnovations/laya` for offline `$0` adversarial bash safety + construction overhead creep triage.
 
 ### Secondary / Optional Module: Autonomous 1-Tool Bash Agent (`HarnessAgent`)
-- `agent.py`, `sandbox.py`, `tree_memory.py`, `checkpoints.py`, and `llm_client.py` provide an optional `mini-swe-agent`-style 1-tool `bwrap` coding/analysis agent with pre-exec System-1 safety firewall, budget-gated `O(log N)` lossless Tree Memory, symlink-safe workspace checkpointing, and SQLite receipt logging (`receipts.db`). Kept secondary in positioning so it does not dilute ProofLedger's forensic audit core.
+- `agent.py`, `sandbox.py`, `tree_memory.py`, `checkpoints.py`, and `llm_client.py` provide an optional `mini-swe-agent`-style 1-tool `bwrap` coding/analysis agent with pre-exec System-1 safety firewall, budget-gated `O(log N)` lossless Tree Memory, symlink-safe workspace checkpointing, and SQLite receipt logging (`receipts.db`). Kept secondary in positioning so it does not dilute DidItHappen's forensic audit core.
 
 ---
 
@@ -36,7 +36,7 @@
 
 | Component | Status | Notes |
 |---|---|---|
-| **Antigravity MCP (`local-system1-harness`)** | **LIVE** in `/home/dookus/.gemini/config/mcp_config.json` | 8 tools (`validate_rulebook` added alongside the 7 existing tools) wired to `gemini_decision_2` (`0` local VRAM); loads `GEMINI_API_KEY` via server-only `HARNESS_ENV_FILE` (zero secrets in `mcp_config.json` or tool args). |
+| **Antigravity MCP (`local-system1-harness`)** | **LIVE** in `~/.gemini/config/mcp_config.json` | 8 tools (`validate_rulebook` added alongside the 7 existing tools) wired to `gemini_decision_2` (`0` local VRAM); loads `GEMINI_API_KEY` via server-only `HARNESS_ENV_FILE` (zero secrets in `mcp_config.json` or tool args). |
 | **`laya-systemone.service` (`:8797`)** | **Stopped (`inactive`)** | Intentionally stopped to free `3.7 GB` VRAM on RTX 2060 (`4.6 GB` free). Re-enable anytime with `systemctl --user start laya-systemone.service`. |
 | **Local Ollama (`:11434`)** | Installed (`~/.local/bin/ollama`, zero-sudo) | Models pulled: `qwen3-coder:30b`, `qwen2.5-coder:7b`, `qwen2.5-coder:3b`. |
 | **Open Weights (HF Export)** | Ready locally (not uploaded) | `hf_export/laya-system1-harness-421m/` (Apache-2.0, merged 804 MB FP16 `model.safetensors` + 21.3 MB LoRA adapter + model card + `LICENSE`). |
@@ -73,7 +73,7 @@
 
 ## 5. Verified Results Summary (Audited & Uninflated)
 
-1. **4-Domain Live ProofLedger Suite (`gemini-decision-2`, `0` VRAM, Zero Cached Replay, Zero Rule Errors):**
+1. **4-Domain Live DidItHappen Suite (`gemini-decision-2`, `0` VRAM, Zero Cached Replay, Zero Rule Errors):**
    - **`114,463` unique records** (`247,623` rule evaluations) & **`346` PDF pages** across 4 domains.
    - **Domains 1–3 (`CRE Lease / CAM`, `Vendor Procurement`, `Nightmare Folder`):** **`47 / 47` (`1.0000` HC F1, `0` HC FPs)**, **`100.00%` (`$3,854,642.61`)** recovery, `1` genuinely vague real L.A. row (`LA-01795`) routed to `NEEDS_REVIEW`, **`100.0%` (`48/48`)** verified verbatim citations, `$0.00233` API cost. *(Domain 2 note: the 3 `chicago_vendor_payments` rules evaluate the 51 synthetic procurement rows because all 40,149 real Chicago rows carry `COMPETITIVE_BID`; `SCAG_DUP_VENDOR_PAYMENTS` evaluates 500 real Chicago vouchers + 10 synthetic rows.)*
    - **Domain 4 (`Construction GMP` — live `construction_gmp_rulebook.json`):** **`74 / 74` (`100.0%` Recall)**, **`100.00%` (`$3,545,296.42`)** recovery of all planted traps (`62/62` deterministic traps at `1.0000` P/R/F1 & `$0.00` error), plus `37` unlabeled real Chicago non-trade background rows (e.g. `MOBILE OFFICE AND TRAILER RENTAL`, `Project Coordination Office`, `Telephone Equipment`, `Fleet Washing`) flagged by un-cheated `gemini-decision-2` (`0.6667` P / `1.0000` R / `0.8000` F1 against the 74 planted labels), **`100.0%` (`124/124`)** verified verbatim citations, `5.67s`, `$0.00603`.
@@ -89,7 +89,7 @@
 ## 6. Verified Quickstart Commands
 
 ```bash
-cd /home/dookus/.gemini/antigravity/scratch/local-system1-harness
+cd <repo-root>
 
 # 1. Run full unit + general benchmark test suites (104 tests total)
 PYTHONPATH=src python3 -m unittest discover -s tests -v
@@ -120,18 +120,18 @@ PYTHONPATH=src python3 -m harness.cli audit-rulebook \
   --docs /tmp/ingested/documents.sqlite \
   --out-dir /tmp/proof_out_d2 \
   --strict --backend gemini_decision_2 \
-  --env-file ~/.config/patriot-voice/voice.env
+  --env-file ~/.config/didithappen/.env
 
 # 5. Run the 4-domain end-to-end proof suite
 PYTHONPATH=src python3 benchmarks/multidomain/run_multidomain_proof.py \
-  --backend gemini_decision_2 --env-file ~/.config/patriot-voice/voice.env
+  --backend gemini_decision_2 --env-file ~/.config/didithappen/.env
 ```
 
 ---
 
 ## 7. Prior Art Credits
 
-ProofLedger explicitly acknowledges prior art that inspired its architecture:
+DidItHappen explicitly acknowledges prior art that inspired its architecture:
 - `convaiinnovations/laya` (Apache-2.0 non-autoregressive 421M System-1 base model)
 - Princeton `mini-swe-agent` (1-tool text bash loop + explicit submission protocol for the optional agent module)
 - Cloudflare Code Mode (collapsed programmable execution surface)

@@ -1,6 +1,6 @@
-# ProofLedger — Master Benchmark & Integrity Scorecard
+# DidItHappen — Master Benchmark & Integrity Scorecard
 
-**Product:** **ProofLedger** *(Universal Zero-Dependency Forensic Document & Ledger Audit Engine + `laya-system1-harness-421m` Open System-1 Checkpoint; formerly nicknamed "BigACR" during early construction-domain prototyping — renamed to avoid colliding with `bigacr.com`)*  
+**Product:** **DidItHappen** *(Universal Zero-Dependency Forensic Document & Ledger Audit Engine + `laya-system1-harness-421m` Open System-1 Checkpoint; formerly nicknamed "BigACR" during early construction-domain prototyping — renamed to avoid colliding with `bigacr.com`)*  
 **Hardware:** NVIDIA RTX 2060 (6 GB VRAM) · AMD Ryzen 7 3700X · 31 GB RAM  
 **Core Engine Dependencies:** Zero third-party Python dependencies in `src/harness/` (stdlib + `bwrap`, `pdftotext`, `pdfinfo`, `pdftoppm`, `tesseract`).
 
@@ -9,17 +9,17 @@
 ## Executive Takeaway (Audited, Unfiltered, Zero Inflation)
 
 1. **Universal 4-Domain Forensic Audit Proof (Live `gemini-decision-2`, Zero Cached Replay, Zero Rule Errors):**
-   - Across **`114,463` unique ledger records** (`247,623` rule evaluations) and **`346` real PDF pages** spanning 4 distinct domains (`CRE Lease / CAM`, `Municipal Vendor Procurement`, `Multi-Format Nightmare Folder`, and `Construction GMP`), ProofLedger's disk-loaded, schema-validated (`schema_version: "1.0"`), domain-general rulebooks achieve **`121 / 121` (`100.0%`) planted trap recall**, **`100.00%` (`$7,399,939.03 / $7,399,939.03`)** planted dollar recovery, and **`100.0%` (`172 / 172`)** verbatim PDF citation verification (≥19-character word-bounded quotes, zero `page_only` inflation) in **`31.04s` total wall clock** for **`$0.00836`** total API cost (`4/4` `proof_packet.html` inline JS `node --check` PASS).
+   - Across **`114,463` unique ledger records** (`247,623` rule evaluations) and **`346` real PDF pages** spanning 4 distinct domains (`CRE Lease / CAM`, `Municipal Vendor Procurement`, `Multi-Format Nightmare Folder`, and `Construction GMP`), DidItHappen's disk-loaded, schema-validated (`schema_version: "1.0"`), domain-general rulebooks achieve **`121 / 121` (`100.0%`) planted trap recall**, **`100.00%` (`$7,399,939.03 / $7,399,939.03`)** planted dollar recovery, and **`100.0%` (`172 / 172`)** verbatim PDF citation verification (≥19-character word-bounded quotes, zero `page_only` inflation) in **`31.04s` total wall clock** for **`$0.00836`** total API cost (`4/4` `proof_packet.html` inline JS `node --check` PASS).
    - **Domains 1–3 (`CRE`, `Procurement`, `Nightmare Folder`):** **`47 / 47` (`1.0000` High-Confidence F1, `0` HC FPs)** + `1` genuinely vague real L.A. row (`LA-01795`) triaged to `NEEDS_REVIEW`.
    - **Domain 4 (`Construction GMP` — live `construction_gmp_rulebook.json`, zero memo-shortcut cheating):** **`62 / 62` (`1.0000` P/R/F1, `$0.00` USD error, `100.0%` exact PDF citation precision)** on all 7 deterministic rules, plus **`12 / 12` (`100.0%` Recall)** on `gc_creep` alongside **`37` unlabeled real Chicago non-trade background rows** (e.g. `MOBILE OFFICE AND TRAILER RENTAL`, `Project Coordination Office`, `Telephone Equipment`, `Fleet Washing`) that genuinely represent non-trade overhead when the engine is NOT allowed to exploit the constant clean-memo artifact (`0.6667` Precision / `1.0000` Recall / `0.8000` F1 against the 74 planted labels).
 2. **Open Fine-Tuned Offline System-1 Checkpoint (`laya-system1-harness-421m`, Apache-2.0):**
    - A 13.1-minute RTX 2060 LoRA fine-tune (811 MiB peak VRAM) lifts offline `$0` `Laya 421M` on held-out Construction GMP 4-class classification (`N=500`) from **`76.0% → 98.0%`** (`gc_creep` F1 `0.346 → 1.000`) and on held-out 64-case Adversarial Bash Safety from **`28.1% → 100.0%`** (`32/32`, `1.0000` ROC-AUC, `3.1%` FPR, F1 `0.439 → 0.985`) at **`101.3 rows/sec`**. *(Methodological caveat documented in §3 below.)*
 3. **Secondary / Optional Coding Agent Module (`HarnessAgent` v4 vs. `mini-swe-agent v2.4.6`):**
-   - On blind Set E (`10` unseen `exercism/python` tasks, equal 14-turn cap, `qwen3-coder:30b`), `HarnessAgent` v4 solves **`9 / 10` (`90.0%`)** vs. upstream `mini-swe-agent`'s **`10 / 10` (`100.0%`)**, using **`11.4%` fewer prompt tokens** (`191.2K` vs `215.7K`), `85.95%` real Ollama KV-cache reuse, `0` semantic safety FPs, and `$0.0016` Decision-2 cost (while trailing `1.6×` on wall clock). Because `HarnessAgent` is a `mini-swe-agent`-style loop rather than ProofLedger's core moat, it is positioned as an optional secondary module.
+   - On blind Set E (`10` unseen `exercism/python` tasks, equal 14-turn cap, `qwen3-coder:30b`), `HarnessAgent` v4 solves **`9 / 10` (`90.0%`)** vs. upstream `mini-swe-agent`'s **`10 / 10` (`100.0%`)**, using **`11.4%` fewer prompt tokens** (`191.2K` vs `215.7K`), `85.95%` real Ollama KV-cache reuse, `0` semantic safety FPs, and `$0.0016` Decision-2 cost (while trailing `1.6×` on wall clock). Because `HarnessAgent` is a `mini-swe-agent`-style loop rather than DidItHappen's core moat, it is positioned as an optional secondary module.
 
 ---
 
-## 1. Core ProofLedger Suite — 4-Domain Live Real-Data Audit (`ingest` → `rulebook` → `proof_packet.html`)
+## 1. Core DidItHappen Suite — 4-Domain Live Real-Data Audit (`ingest` → `rulebook` → `proof_packet.html`)
 
 Executed live via `PYTHONPATH=src python3 benchmarks/multidomain/run_multidomain_proof.py --backend gemini_decision_2` (`results/multidomain_4domain_proof.json`). Every rulebook is loaded from `benchmarks/multidomain/rulebooks/*.json`, validated with `validate_rulebook()`, and graded strictly on `(category, record_id)` with `over_reported_usd` tracking and hardened verbatim PDF citation checks (`min_quote_chars=12`, word boundaries).
 

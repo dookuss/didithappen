@@ -3,17 +3,17 @@ requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "proofledger"
+name = "didithappen"
 version = "0.1.0"
-description = "ProofLedger: Universal Zero-Dependency Forensic Document & Ledger Audit Engine (ingest -> declarative SQL + calibrated System-1 rulebook -> offline clickable proof_packet.html)"
+description = "DidItHappen: Zero-dependency forensic document & ledger audit engine — drop messy contracts and spreadsheets, run deterministic SQL + calibrated System-1 rulebooks, and get offline clickable proof packets pinned to verbatim PDF quotes."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [
-  { name = "ProofLedger Contributors" }
+  { name = "DidItHappen Contributors" }
 ]
-keywords = ["audit", "forensic", "sqlite", "mcp", "pdf", "ocr", "rulebook", "compliance", "legal"]
+keywords = ["audit", "forensic", "contracts", "sqlite", "mcp", "pdf", "ocr", "rulebook", "compliance", "legal"]
 classifiers = [
   "Development Status :: 4 - Beta",
   "Intended Audience :: Developers",
@@ -28,9 +28,14 @@ classifiers = [
 ]
 dependencies = []
 
+[project.urls]
+Homepage = "https://github.com/dookuss/didithappen"
+Repository = "https://github.com/dookuss/didithappen"
+Issues = "https://github.com/dookuss/didithappen/issues"
+
 [project.scripts]
-proofledger = "harness.cli:main"
-proofledger-mcp = "harness.mcp_server:main"
+didithappen = "harness.cli:main"
+didithappen-mcp = "harness.mcp_server:main"
 harness-s1 = "harness.s1_cli:main"
 harness-memory = "harness.memory_cli:main"
 local-harness = "harness.cli:main"

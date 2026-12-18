@@ -1,4 +1,4 @@
-"""Standalone `local-harness` CLI for ProofLedger / 3-Pillar Local System-1 Harness.
+"""Standalone `local-harness` CLI for DidItHappen / 3-Pillar Local System-1 Harness.
 
 Subcommands:
 - `local-harness health`
@@ -130,7 +130,7 @@ def check_health(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="local-harness",
-        description="ProofLedger / 3-Pillar Local System-1 Agent Harness CLI.",
+        description="DidItHappen / 3-Pillar Local System-1 Agent Harness CLI.",
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
@@ -160,7 +160,7 @@ def build_parser() -> argparse.ArgumentParser:
     # 2. audit-bigacr
     p_audit = sub.add_parser(
         "audit-bigacr",
-        help="Run the ProofLedger / BigACR Hybrid Mode forensic construction GMP audit engine",
+        help="Run the DidItHappen / BigACR Hybrid Mode forensic construction GMP audit engine",
     )
     p_audit.add_argument("--workspace", required=True, type=Path, help="Audit workspace directory")
     p_audit.add_argument("--out", required=True, type=Path, help="Output path for findings JSON")
@@ -269,7 +269,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--state-dir",
         type=Path,
         default=None,
-        help="External state dir for memory.sqlite and receipts.db (default: XDG external proofledger state dir)",
+        help="External state dir for memory.sqlite and receipts.db (default: XDG external didithappen state dir)",
     )
     p_run.add_argument("--contract-pages", type=Path, default=None, help="Optional contract_pages.json path")
     p_run.add_argument("--max-turns", type=int, default=16, help="Maximum agent turns (default: 16)")

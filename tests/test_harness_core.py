@@ -1906,7 +1906,7 @@ class TestSecurityAndBugfixRegressions(unittest.TestCase):
                     llm_client=_text_llm(["x"]),
                 )
                 try:
-                    self.assertEqual(ag.state_dir, (xdg / "proofledger").resolve())
+                    self.assertEqual(ag.state_dir, (xdg / "didithappen").resolve())
                     self.assertFalse(ag.state_dir.is_relative_to(ws.resolve()))
                     assert ag.run_state_dir is not None
                     self.assertTrue(ag.run_state_dir.is_relative_to(ag.state_dir))

@@ -1,4 +1,4 @@
-"""Shared hardened stdlib utilities for ProofLedger / Local System-1 Harness.
+"""Shared hardened stdlib utilities for DidItHappen / Local System-1 Harness.
 
 Zero third-party dependencies. Consolidates:
 - Environment file parsing (single consistent implementation)
@@ -400,7 +400,7 @@ def default_external_state_dir(run_id: str | None = None) -> Path:
     """Return a default state directory strictly OUTSIDE any agent workspace."""
     xdg = os.environ.get("XDG_STATE_HOME", "").strip()
     base = Path(xdg).expanduser() if xdg else (Path.home() / ".local" / "state")
-    root = base / "proofledger"
+    root = base / "didithappen"
     if run_id:
         safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(run_id)).strip("._") or "run"
         return root / safe_id

@@ -1,4 +1,4 @@
-"""Declarative Rulebook Audit Engine (100% Domain-General, ProofLedger Core).
+"""Declarative Rulebook Audit Engine (100% Domain-General, DidItHappen Core).
 
 Works on ANY SQLite ledger + indexed PDF/document corpus (construction GMP,
 CRE lease/CAM, municipal procurement, dealership expenses, vendor AP, etc.).

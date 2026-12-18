@@ -1,12 +1,14 @@
 {
-  "name": "proofledger",
-  "displayName": "ProofLedger",
+  "name": "didithappen",
+  "displayName": "DidItHappen",
   "version": "0.1.0",
   "description": "Zero-dependency forensic document and ledger audit engine: drop messy PDFs, scans, spreadsheets, and CSVs to run deterministic SQL + calibrated System-1 rulebooks with verbatim PDF page proofs.",
   "logo": "assets/logo.svg",
+  "homepage": "https://github.com/dookuss/didithappen",
+  "repository": "https://github.com/dookuss/didithappen",
   "suggestedPrompts": [
-    "Ingest a messy folder of contracts and spreadsheets and draft a ProofLedger audit rulebook",
+    "Ingest a messy folder of contracts and spreadsheets and draft a DidItHappen audit rulebook",
     "Validate my rulebook against an ingested SQLite ledger and generate an offline proof_packet.html",
-    "Audit outside-counsel legal bills or compliance deadlines against a governing contract PDF"
+    "Audit vendor invoices, legal bills, or compliance deadlines against a governing contract PDF"
   ]
 }

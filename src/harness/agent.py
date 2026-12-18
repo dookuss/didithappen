@@ -599,7 +599,7 @@ class HarnessConfig:
     arm: str = ARM_3_FULL_TRIO
     workspace_dir: str | Path = "."
     workspace_rw: bool = False
-    # None -> external XDG state dir (`~/.local/state/proofledger`). Must be OUTSIDE workspace_dir.
+    # None -> external XDG state dir (`~/.local/state/didithappen`). Must be OUTSIDE workspace_dir.
     # Per-run memory.sqlite / checkpoints / scratch live under `state_dir / <run_id>`.
     state_dir: str | Path | None = None
     receipts_db_path: str | Path | None = None

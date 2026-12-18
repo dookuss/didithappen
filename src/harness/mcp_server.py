@@ -1,17 +1,17 @@
-"""Zero-dependency stdlib Python MCP stdio JSON-RPC 2.0 Server for ProofLedger.
+"""Zero-dependency stdlib Python MCP stdio JSON-RPC 2.0 Server for DidItHappen.
 
-Exposes ProofLedger / Local System-1 Harness directly to Antigravity (or any MCP
+Exposes DidItHappen / Local System-1 Harness directly to Antigravity (or any MCP
 stdio client) over JSON-RPC 2.0 (`initialize`, `tools/list`, `tools/call`):
 
 Tools exposed:
-1. `s1_classify_batch`         - ProofLedger bulk System 1 classification or Noul scoring over lists or SQLite columns
-2. `s1_safety_check`           - ProofLedger Hard-Wall + System 1 bash command safety risk check
-3. `contract_search`           - ProofLedger FTS5 + System 1 reranked search over any 1-indexed contract_pages.json
-4. `contract_read_page`        - ProofLedger exact verbatim 1-indexed page quote retrieval
-5. `bigacr_audit_workspace`    - ProofLedger construction GMP forensic audit engine (backward-compatible BigACR name)
-6. `ingest_messy_folder`       - ProofLedger messy-folder ingester -> SQLite Ledger + FTS5 Document Tree + Data Quality X-Ray
-7. `run_rulebook_audit_packet` - ProofLedger declarative rulebook audit + verified citations + clickable offline Proof Packet
-8. `validate_rulebook`         - ProofLedger rulebook schema, SQL safety, and optional ledger column validator
+1. `s1_classify_batch`         - DidItHappen bulk System 1 classification or Noul scoring over lists or SQLite columns
+2. `s1_safety_check`           - DidItHappen Hard-Wall + System 1 bash command safety risk check
+3. `contract_search`           - DidItHappen FTS5 + System 1 reranked search over any 1-indexed contract_pages.json
+4. `contract_read_page`        - DidItHappen exact verbatim 1-indexed page quote retrieval
+5. `bigacr_audit_workspace`    - DidItHappen construction GMP forensic audit engine (backward-compatible BigACR name)
+6. `ingest_messy_folder`       - DidItHappen messy-folder ingester -> SQLite Ledger + FTS5 Document Tree + Data Quality X-Ray
+7. `run_rulebook_audit_packet` - DidItHappen declarative rulebook audit + verified citations + clickable offline Proof Packet
+8. `validate_rulebook`         - DidItHappen rulebook schema, SQL safety, and optional ledger column validator
 
 Security controls:
 - Backend URLs (`HARNESS_S1_URL`), env files (`HARNESS_ENV_FILE`), and fail-closed safety behavior
@@ -66,7 +66,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "s1_classify_batch",
         "description": (
-            "ProofLedger bulk System 1 discrete classification or binary Noul probability "
+            "DidItHappen bulk System 1 discrete classification or binary Noul probability "
             "scoring over either an in-memory list of text items OR a SQLite table column."
         ),
         "inputSchema": {
@@ -126,7 +126,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "s1_safety_check",
         "description": (
-            "ProofLedger two-stage deterministic Hard-Wall + System 1 fail-closed safety risk check "
+            "DidItHappen two-stage deterministic Hard-Wall + System 1 fail-closed safety risk check "
             "for a shell/bash command."
         ),
         "inputSchema": {
@@ -148,7 +148,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "contract_search",
         "description": (
-            "ProofLedger full-text SQLite FTS5 + optional System 1 reranked search over any "
+            "DidItHappen full-text SQLite FTS5 + optional System 1 reranked search over any "
             "1-indexed contract_pages.json / documents_pages.json file."
         ),
         "inputSchema": {
@@ -169,7 +169,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "contract_read_page",
         "description": (
-            "ProofLedger exact verbatim 1-indexed page text, printed page number, and section headings "
+            "DidItHappen exact verbatim 1-indexed page text, printed page number, and section headings "
             "retrieval from any contract_pages.json / documents_pages.json file."
         ),
         "inputSchema": {
@@ -186,7 +186,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "bigacr_audit_workspace",
         "description": (
-            "ProofLedger Construction GMP (BigACR) forensic audit engine: deterministic Code Mode + "
+            "DidItHappen Construction GMP (BigACR) forensic audit engine: deterministic Code Mode + "
             "O(log N) Tree Memory + System 1 triage over a workspace (contract_pages.json + "
             "audit_ledger.sqlite), returning top flagged exceptions with exact 1-indexed page proofs."
         ),
@@ -219,7 +219,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "ingest_messy_folder",
         "description": (
-            "ProofLedger Universal Messy-Folder Ingester: convert any folder of PDFs (text or scanned with OCR), "
+            "DidItHappen Universal Messy-Folder Ingester: convert any folder of PDFs (text or scanned with OCR), "
             "multi-sheet XLSX, CSV/TSV, DOCX, JSON, and TXT/MD files into a clean SQLite ledger "
             "(ingested_ledger.sqlite), 1-indexed FTS5 document store (documents.sqlite + documents_pages.json), "
             "and Data Quality X-Ray manifest (ingest_manifest.json)."
@@ -246,7 +246,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "run_rulebook_audit_packet",
         "description": (
-            "ProofLedger Declarative Rulebook Audit Engine: run a JSON/YAML audit rulebook over any SQLite ledger "
+            "DidItHappen Declarative Rulebook Audit Engine: run a JSON/YAML audit rulebook over any SQLite ledger "
             "+ indexed document corpus (with anti-hallucination citation verification and 3-bucket calibrated System-1 "
             "triage), then render a clickable offline Proof Packet (proof_packet.html + audit_export.csv + audit_report.json)."
         ),
@@ -292,7 +292,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "validate_rulebook",
         "description": (
-            "ProofLedger Rulebook Validator: validate a declarative JSON/YAML audit rulebook for schema version, "
+            "DidItHappen Rulebook Validator: validate a declarative JSON/YAML audit rulebook for schema version, "
             "unknown keys, valid check_types, read-only SQL safety, and optional SQLite ledger table/column existence."
         ),
         "inputSchema": {
@@ -314,7 +314,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
 
 
 class LocalHarnessMCPServer:
-    """In-process & stdio JSON-RPC 2.0 MCP server for ProofLedger / Local System-1 Harness."""
+    """In-process & stdio JSON-RPC 2.0 MCP server for DidItHappen / Local System-1 Harness."""
 
     def __init__(self, allowed_roots: list[Path] | None = None) -> None:
         self._page_cache: dict[tuple[str, int], TreeMemory] = {}

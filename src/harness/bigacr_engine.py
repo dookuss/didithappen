@@ -751,7 +751,7 @@ def run_bigacr_audit(
     s1_backend: str = "laya",
     batch_size: int = 8,
 ) -> dict[str, Any]:
-    """Run the ProofLedger / BigACR Hybrid Mode forensic construction GMP audit engine over a workspace."""
+    """Run the DidItHappen / BigACR Hybrid Mode forensic construction GMP audit engine over a workspace."""
     t_start = time.perf_counter()
     ws = Path(workspace_dir).resolve()
     contract_path = ws / "contract_pages.json"
@@ -829,5 +829,5 @@ def run_bigacr_audit(
     return payload
 
 
-# ProofLedger clean domain alias (preserving run_bigacr_audit for backward compatibility)
+# DidItHappen clean domain alias (preserving run_bigacr_audit for backward compatibility)
 run_construction_gmp_audit = run_bigacr_audit

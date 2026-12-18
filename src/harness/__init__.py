@@ -1,4 +1,4 @@
-"""ProofLedger / 3-Pillar Local System-1 Harness:
+"""DidItHappen / 3-Pillar Local System-1 Harness:
 1. Sandboxed 1-tool `bash` Code Mode (`sandbox.py`)
 2. Epoch-pinned O(log N) Lossless Tree Memory + Contract Page Index (`tree_memory.py`)
 3. Local CUDA System 1 (`Laya`) & Google Gemini Decision 2 (`system1.py`, `s1_cli.py`)

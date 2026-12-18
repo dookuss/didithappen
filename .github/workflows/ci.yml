@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12", "3.13"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install system tools (poppler, tesseract, bubblewrap)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y poppler-utils tesseract-ocr bubblewrap
+
+      - name: Run core, security, ingest, rulebook, CLI & MCP tests
+        env:
+          PYTHONPATH: src
+        run: |
+          python3 -m unittest discover -s tests -v
+          python3 -m unittest benchmarks/general/test_general_suites.py -v
+
+      - name: Build & verify wheel install
+        run: |
+          python3 -m pip install --upgrade pip build
+          python3 -m build
+          python3 -m pip install --no-deps dist/didithappen-*.whl
+          didithappen --help

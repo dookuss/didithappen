@@ -7,9 +7,9 @@
         "harness.mcp_server"
       ],
       "env": {
-        "PYTHONPATH": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/src",
-        "HARNESS_S1_URL": "http://127.0.0.1:8797",
-        "LAYA_MODEL": "english"
+        "PYTHONPATH": "/path/to/didithappen/src",
+        "HARNESS_S1_BACKEND": "heuristic",
+        "HARNESS_MCP_ROOTS": "/path/to/allowed/audit/folders"
       }
     }
   }
