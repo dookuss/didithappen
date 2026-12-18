@@ -566,7 +566,8 @@ class HeuristicBackend(System1Backend):
 def _normalize_action_key(action: dict[str, Any]) -> str:
     tool = str(action.get("tool") or action.get("tool_name") or action.get("name") or "")
     cmd = str(action.get("command") or action.get("args") or action.get("arguments") or "")
-    return f"{tool}:{re.sub(r'\\s+', ' ', cmd).strip()}"
+    normalized_cmd = re.sub(r"\s+", " ", cmd).strip()
+    return f"{tool}:{normalized_cmd}"
 
 
 class System1Client:
