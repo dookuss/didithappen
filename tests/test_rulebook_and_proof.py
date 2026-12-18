@@ -873,20 +873,21 @@ rules:
         self.assertIsNotNone(rep_cte.rule_summaries[0].error)
         self.assertIn("interrupt", (rep_cte.rule_summaries[0].error or "").lower())
 
-        # 2. SQLITE_LIMIT_LENGTH blocks huge zeroblob allocation (>10 MB)
-        blob_rb = {
-            "rulebook_id": "blob_dos_guard",
-            "rules": [
-                {
-                    "rule_id": "R-BLOB",
-                    "check_type": "sql_assertion",
-                    "sql": "SELECT 1 AS record_id, zeroblob(20000000) AS big_blob",
-                }
-            ],
-        }
-        rep_blob = run_rulebook_audit(blob_rb, self.ledger_db)
-        self.assertEqual(rep_blob.failed_rules_count, 1)
-        self.assertIn("too big", (rep_blob.rule_summaries[0].error or "").lower())
+        # 2. SQLITE_LIMIT_LENGTH blocks huge zeroblob allocation (>10 MB) on Python >= 3.11
+        if hasattr(sqlite3.Connection, "setlimit"):
+            blob_rb = {
+                "rulebook_id": "blob_dos_guard",
+                "rules": [
+                    {
+                        "rule_id": "R-BLOB",
+                        "check_type": "sql_assertion",
+                        "sql": "SELECT 1 AS record_id, zeroblob(20000000) AS big_blob",
+                    }
+                ],
+            }
+            rep_blob = run_rulebook_audit(blob_rb, self.ledger_db)
+            self.assertEqual(rep_blob.failed_rules_count, 1)
+            self.assertIn("too big", (rep_blob.rule_summaries[0].error or "").lower())
 
         # 3. max_rows enforces bounded fetchmany(max_rows + 1)
         rows_rb = {

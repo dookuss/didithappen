@@ -109,7 +109,7 @@ def _ensure_column(conn: sqlite3.Connection, table: str, col: str, col_type: str
 
 
 def _select_rows_safely(
-    conn: sqlite3.Connection,
+    db_path: str,
     table: str,
     id_col_safe: str,
     safe_text_cols: Sequence[str],
@@ -117,7 +117,6 @@ def _select_rows_safely(
     limit: int | None,
     *,
     has_rowid: bool,
-    keep_authorizer: bool,
 ) -> list[tuple[Any, ...]]:
     where_safe = _validate_where_clause(where)
     select_cols = ", ".join(f'"{c}"' for c in safe_text_cols)
@@ -131,14 +130,11 @@ def _select_rows_safely(
     if limit and limit > 0:
         sql += f" LIMIT {int(limit)}"
 
-    set_readonly_authorizer(conn, allowed_tables={table})
-    set_query_deadline(conn)
+    ro_conn = open_readonly_sqlite(db_path, allowed_tables={table})
     try:
-        return [tuple(r) for r in conn.execute(sql).fetchall()]
+        return [tuple(r) for r in ro_conn.execute(sql).fetchall()]
     finally:
-        set_query_deadline(conn, None)
-        if not keep_authorizer:
-            conn.set_authorizer(None)
+        ro_conn.close()
 
 
 def score_sqlite_noul(
@@ -177,14 +173,13 @@ def score_sqlite_noul(
         if not read_only and out_col_safe:
             _ensure_column(conn, table, out_col_safe, "REAL")
         rows = _select_rows_safely(
-            conn,
+            db_path,
             table,
             id_col_safe,
             safe_text_cols,
             where,
             limit,
             has_rowid=has_rowid,
-            keep_authorizer=read_only,
         )
         if not rows:
             return {
@@ -285,14 +280,13 @@ def classify_sqlite_column(
             if prob_col_safe:
                 _ensure_column(conn, table, prob_col_safe, "REAL")
         rows = _select_rows_safely(
-            conn,
+            db_path,
             table,
             id_col_safe,
             safe_text_cols,
             where,
             limit,
             has_rowid=has_rowid,
-            keep_authorizer=read_only,
         )
         if not rows:
             return {

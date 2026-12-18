@@ -5,6 +5,8 @@
 
 **DidItHappen** turns chaotic folders of contracts, policies, spreadsheets, bills, and scanned PDFs into deterministic, citation-verified, offline review packets — with **zero third-party Python dependencies** in `src/harness/`. Every flagged violation pins straight to exact math/dates and the verbatim governing PDF page quote.
 
+![DidItHappen Offline Proof Packet Preview](assets/proof_packet_preview.png)
+
 ```text
 Messy Folder (.pdf / OCR scans / .xlsx / BOM .csv / .docx)
         │
@@ -29,12 +31,28 @@ Offline Clickable proof_packet.html + audit_export.csv + audit_report.json
    - **`ingest.py`**: Ingests chaotic folders of `.pdf` (text + `tesseract` OCR fallback), multi-tab merged-header `.xlsx`, UTF-8 BOM / ragged `.csv`, `.docx`, and `.json` into normalized SQLite tables, automatic `_entity_clusters` vendor deduplication, mirrored `_document_pages`/`_document_sections` tables, and a 1-indexed FTS5 document store.
    - **`rulebook.py`**: Executes schema-validated (`schema_version: "1.0"`) declarative JSON/YAML rulebooks (`sql_assertion`, `duplicate_detector`, `cross_table_deadline`, `s1_semantic_filter`) under strict read-only SQLite authorizer + CPU/memory bounds, calibrated 3-bucket triage (`HIGH_CONFIDENCE`, `NEEDS_REVIEW`, `CLEAN`), S1 spend/item caps & caching, and verbatim PDF citation verification.
    - **`proof_packet.py`**: Generates a self-contained, zero-CDN, CSP-hardened offline clickable **`proof_packet.html`** (exact math formula, verified verbatim PDF page quote, raw source row, local Stage/Dismiss review state, formula-safe CSV export) plus `audit_export.csv` and SHA-256 `audit_report.json`.
-   - **`rulebook_creator.py`**: Multi-stage declarative rulebook compiler (exhaustive page screening + clause extraction + ledger schema profiling + self-testing validation + Human Gate checklist).
-   - **`cli.py` & `mcp_server.py`**: Standalone `didithappen` CLI (`ingest`, `validate-rulebook`, `audit-rulebook`, `audit-bigacr`, `classify`, `contract-search`, `contract-page`, `health`, `run`) and zero-dependency 8-tool stdio MCP server (`didithappen-mcp`).
+   - **`rulebook_creator.py`**: Multi-stage autonomous rulebook compiler — screens 100% of contract pages, runs a 2-pass adversarial atomic clause hunt, profiles the SQLite ledger, auto-repairs SQL/citations, guarantees **zero silently dropped clauses** (`compiled_rules ∪ unmapped_clauses == all_extracted_clauses`), and outputs a 60-second Human Gate approval checklist (`didithappen create-rulebook` & MCP `create_rulebook`).
+   - **`web_ui.py`**: Zero-dependency, 100% offline local web UI (`didithappen ui` on `127.0.0.1` with CSRF protection & zero external CDNs) — drop contracts + messy files, approve rules at the Human Gate, and inspect/export the live `proof_packet.html`.
+   - **`cli.py` & `mcp_server.py`**: Standalone `didithappen` CLI (`ui`, `ingest`, `create-rulebook`, `validate-rulebook`, `audit-rulebook`, `audit-bigacr`, `classify`, `contract-search`, `contract-page`, `health`, `run`) and zero-dependency 9-tool stdio MCP server (`didithappen-mcp`).
 2. **Open Fine-Tuned System-1 Checkpoint (`laya-system1-harness-421m`, Apache-2.0):**
    - Local 421M-parameter non-autoregressive classifier fine-tuned in 13.1 minutes on a single RTX 2060 (811 MiB peak VRAM, `hf_export/laya-system1-harness-421m/`), swappable seamlessly with Google's zero-VRAM `gemini-decision-2` (`/v1beta/decisions`) or offline `heuristic` backend via `src/harness/system1.py`.
 3. **Optional / Secondary Module — Sandboxed 1-Tool Bash Agent (`HarnessAgent`):**
    - `src/harness/agent.py`, `sandbox.py`, `tree_memory.py`, and `checkpoints.py` provide an optional `mini-swe-agent`-style 1-tool `bwrap` coding/analysis agent with pre-exec System-1 safety gating, budget-gated `O(log N)` lossless Tree Memory, and symlink-safe workspace checkpointing.
+
+---
+
+## True Blind Unseen-Contract Proof (Zero Hand-Written Rules)
+
+To test cold generalization without hand-authoring a single rule, we downloaded the official public **Emory University Outside Counsel Policy (May 22, 2025, 9 pages)** (`ogc.emory.edu`), generated a 1,000-row legal billing ledger containing 18 violations across 7 policy categories + realistic hard negatives (e.g., *drafting a reply brief while traveling*, explicitly permitted by Emory policy), and ran `didithappen create-rulebook` → `audit-rulebook` **completely blind with zero hints and zero human edits** ([`benchmarks/blind_unseen_legal/run_blind_emory_proof.py`](benchmarks/blind_unseen_legal/run_blind_emory_proof.py), [`results/blind_unseen_emory_proof.json`](results/blind_unseen_emory_proof.json)):
+
+| Metric | Blind Unseen Result (0 Hints, 0 Manual Edits) |
+|---|---|
+| **Contract Coverage** | `9 / 9` pages screened (`100%`), `24` atomic clauses extracted (`8` compiled rules + `16` explicitly surfaced in `unmapped_clauses`, **`0` silently dropped**) |
+| **Rule Validity & Verbatim Citations** | **`0` validation errors**, **`0` failed rules**, **`8 / 8` (`100.0%`)** verbatim PDF citations verified |
+| **Blind Audit Accuracy (1,000 rows)** | **`14 / 18` traps caught across `6 / 7` categories**, **`0` false positives (`1.0000` Precision, `0.7778` Recall, `0.8750` F1)** across `982` clean + hard-negative rows |
+| **Runtime & Live API Cost** | `57.0s` one-time rulebook compile (`$0.143`) · `30.6s` audit (`$0.017` S1 cost) |
+
+*Why the 60-second Human Gate matters:* The 2 missed rule families (unapproved rate increase & Westlaw database fee) were already extracted in the 24 Atomic Clauses and explicitly surfaced in `unmapped_clauses`—showing humans exactly what isn't automated yet so nothing fails silently.
 
 ---
 
@@ -62,7 +80,10 @@ See [SCORECARD.md](SCORECARD.md) for full unfiltered benchmark tables, limitatio
 git clone https://github.com/dookuss/didithappen.git
 cd didithappen
 
-# 1. Run full test suites (95 core/security/ingest/rulebook/CLI/MCP + 9 general = 104 tests)
+# 1. Launch the 100% offline local web UI (Drop Contract -> Drop Everything Else -> Proof Packet)
+PYTHONPATH=src python3 -m harness.cli ui
+
+# 2. Run full test suites (100 core/security/ingest/rulebook/creator/UI/CLI/MCP + 9 general = 109 tests)
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 PYTHONPATH=src python3 -m unittest benchmarks/general/test_general_suites.py -v
 

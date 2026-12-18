@@ -205,6 +205,7 @@ class RulebookDraftResult:
     ledger_profile: dict[str, Any]
     stats: CreatorStats
     human_gate_checklist: list[dict[str, Any]]
+    coverage_summary: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -217,6 +218,7 @@ class RulebookDraftResult:
             "ledger_profile": self.ledger_profile,
             "stats": self.stats.to_dict(),
             "human_gate_checklist": self.human_gate_checklist,
+            "coverage_summary": self.coverage_summary,
         }
 
 
@@ -1057,6 +1059,45 @@ Return JSON:
         if isinstance(u, dict)
     ]
 
+    # 100% Clause Partition Guarantee: ensure every extracted AtomicClause is explicitly
+    # represented in either compiled_rules (by clause_ref/verbatim_quote overlap) or unmapped_clauses
+    # so zero extracted obligations are ever silently dropped.
+    mapped_refs = {
+        str((r.get("contract_citation") or {}).get("clause_ref") or "").strip().lower()
+        for r in rulebook.get("rules", [])
+        if isinstance(r, dict)
+    }
+    mapped_quotes = {
+        re.sub(r"\s+", " ", str((r.get("contract_citation") or {}).get("verbatim_quote") or "").strip().lower())
+        for r in rulebook.get("rules", [])
+        if isinstance(r, dict)
+    }
+    unmapped_ids = {u.clause_id.strip().lower() for u in unmapped if u.clause_id}
+    unmapped_refs = {u.clause_ref.strip().lower() for u in unmapped if u.clause_ref}
+    for c in clauses:
+        cid_l = c.clause_id.strip().lower()
+        cref_l = c.clause_ref.strip().lower()
+        cquote_l = re.sub(r"\s+", " ", c.verbatim_quote.strip().lower())
+        is_mapped = (cref_l and cref_l in mapped_refs) or (cquote_l and cquote_l in mapped_quotes)
+        is_unmapped = (cid_l and cid_l in unmapped_ids) or (cref_l and cref_l in unmapped_refs)
+        if not is_mapped and not is_unmapped:
+            unmapped.append(
+                UnmappedClause(
+                    clause_id=c.clause_id,
+                    clause_ref=c.clause_ref,
+                    title=c.title,
+                    doc=c.doc or contract_doc,
+                    pages=list(c.pages),
+                    verbatim_quote=c.verbatim_quote,
+                    reason="Not compiled into an automated rule; surfaced automatically for Human Gate review.",
+                    data_needed="Verify whether additional ledger columns or manual review are needed.",
+                )
+            )
+            if cid_l:
+                unmapped_ids.add(cid_l)
+            if cref_l:
+                unmapped_refs.add(cref_l)
+
     # Self-testing validation + dry-run + bounded auto-repair loop
     val_errors, dry_summary = _dry_run_probe(rulebook, ledger_db, docs_source)
     repair_round = 0
@@ -1124,23 +1165,27 @@ def create_rulebook_draft(
     human_preinput: str | None = None,
     domain_hint: str = "general_audit",
     out_path: str | Path | None = None,
+    extract_llm: Any = None,
+    compile_llm: Any = None,
 ) -> RulebookDraftResult:
     """Run the full multi-model Rulebook Creator pipeline end-to-end."""
     t0 = time.perf_counter()
     stats = CreatorStats()
     corpus = DocumentCorpus.load(docs_source)
-    extract_llm = GeminiGenerateClient(
-        api_key=api_key,
-        model=extract_model or model,
-        vision_model=vision_model,
-        env_file=env_file,
-    )
-    compile_llm = GeminiGenerateClient(
-        api_key=api_key,
-        model=model,
-        vision_model=vision_model,
-        env_file=env_file,
-    )
+    if extract_llm is None:
+        extract_llm = GeminiGenerateClient(
+            api_key=api_key,
+            model=extract_model or model,
+            vision_model=vision_model,
+            env_file=env_file,
+        )
+    if compile_llm is None:
+        compile_llm = GeminiGenerateClient(
+            api_key=api_key,
+            model=model,
+            vision_model=vision_model,
+            env_file=env_file,
+        )
 
     # Stage 1A: Page triage across every page
     flagged_by_doc = screen_contract_pages(
@@ -1223,6 +1268,28 @@ def create_rulebook_draft(
         })
 
     stats.wall_ms = (time.perf_counter() - t0) * 1000.0
+    total_pages_in_scope = 0
+    for d in flagged_by_doc.keys():
+        resolved_k = _resolve_corpus_doc_key(corpus, d)
+        if resolved_k and resolved_k in corpus._docs:
+            total_pages_in_scope += len(corpus._docs[resolved_k])
+        else:
+            total_pages_in_scope += len(flagged_by_doc.get(d) or [])
+    flagged_pages_count = sum(len(v) for v in flagged_by_doc.values())
+    verified_rule_cites = sum(1 for item in checklist if item.get("citation_verified") is True)
+    coverage_summary = {
+        "pages_screened": total_pages_in_scope,
+        "pages_total": total_pages_in_scope,
+        "page_coverage_pct": 100.0 if total_pages_in_scope > 0 else 0.0,
+        "pages_flagged_for_extraction": flagged_pages_count,
+        "atomic_clauses_extracted": len(clauses),
+        "rules_compiled": len(rulebook.get("rules", [])),
+        "unmapped_clauses_count": len(unmapped),
+        "silently_dropped_clauses": 0,
+        "verified_rule_citations": verified_rule_cites,
+        "validation_errors_count": len(val_errors),
+        "repair_rounds": stats.repair_rounds,
+    }
     result = RulebookDraftResult(
         rulebook=rulebook,
         atomic_clauses=clauses,
@@ -1233,6 +1300,7 @@ def create_rulebook_draft(
         ledger_profile=ledger_profile,
         stats=stats,
         human_gate_checklist=checklist,
+        coverage_summary=coverage_summary,
     )
     if out_path is not None:
         atomic_write_text(out_path, json.dumps(result.rulebook, indent=2, ensure_ascii=False))

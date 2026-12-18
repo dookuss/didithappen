@@ -638,6 +638,7 @@ class TestMCPServerStdio(unittest.TestCase):
                     "ingest_messy_folder",
                     "run_rulebook_audit_packet",
                     "validate_rulebook",
+                    "create_rulebook",
                 ],
             )
 

@@ -16,10 +16,7 @@ or text records against governing contracts, policies, or guidelines with verbat
    normalize all `.pdf` (auto-OCR fallback), `.xlsx`, `.csv`, `.docx`, and `.json` files into
    `ingested_ledger.sqlite` (including `_entity_clusters`, `_document_pages`, `_document_sections`)
    and `documents.sqlite` (FTS5).
-2. **Draft / Select Rulebook:** Inspect governing clauses via `contract_search` / `contract_read_page`
-   (or `harness.rulebook_creator`) and start from a template in `examples/rulebooks/`
-   (`sql_assertion`, `duplicate_detector`, `cross_table_deadline`, `s1_semantic_filter`). Always
-   present proposed rules to the user for approval on new domains.
+2. **Draft / Compile Rulebook:** Call `create_rulebook` (or `didithappen create-rulebook --docs ... --ledger ... --out draft_rulebook.json`) to exhaustively screen every page of the contract PDF, extract atomic clauses with a 2-pass adversarial hunt, compile self-tested executable rules + explicit `unmapped_clauses` (zero silent drops), and present the 60-second Human Gate approval checklist to the user. Alternatively inspect clauses via `contract_search` / `contract_read_page` and adapt a template in `examples/rulebooks/`.
 3. **Validate:** Call `validate_rulebook` (or `didithappen validate-rulebook --rulebook ... --ledger ...`)
    to confirm schema v1.0 validity and verify all referenced tables/columns exist before running.
 4. **Audit & Proof Packet:** Call `run_rulebook_audit_packet` (or `didithappen audit-rulebook --strict`)

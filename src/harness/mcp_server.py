@@ -36,6 +36,7 @@ from .bigacr_engine import collect_page_proofs, run_bigacr_audit
 from .ingest import ingest_folder
 from .proof_packet import render_proof_packet
 from .rulebook import run_rulebook_audit, validate_rulebook
+from .rulebook_creator import create_rulebook_draft
 from .s1_cli import classify_sqlite_column, score_sqlite_noul
 from .system1 import System1Client
 from .tree_memory import TreeMemory
@@ -308,6 +309,58 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 },
             },
             "required": ["rulebook_path"],
+        },
+    },
+    {
+        "name": "create_rulebook",
+        "description": (
+            "DidItHappen Autonomous Rulebook Creator: exhaustively screen every page of an ingested contract PDF, "
+            "extract atomic obligations with verbatim PDF citations (2-pass adversarial hunt), profile the SQLite ledger, "
+            "compile self-tested executable rules + explicit unmapped_clauses (100% partition, zero silent drops), "
+            "and return a Human Gate approval checklist."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "docs_source": {
+                    "type": "string",
+                    "description": "Path to ingested documents.sqlite or documents_pages.json / contract_pages.json.",
+                },
+                "ledger_db": {
+                    "type": "string",
+                    "description": "Optional path to ingested_ledger.sqlite to profile and compile self-tested SQL/S1 rules.",
+                },
+                "out_path": {
+                    "type": "string",
+                    "description": "Output path to write the compiled draft rulebook.json.",
+                },
+                "doc_names": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional subset of document names inside docs_source to treat as governing contracts.",
+                },
+                "domain_hint": {
+                    "type": "string",
+                    "description": "Optional domain label (default: general_audit).",
+                },
+                "human_preinput": {
+                    "type": "string",
+                    "description": "Optional human guidance or priority risk areas before compiling.",
+                },
+                "backend": {
+                    "type": "string",
+                    "description": "Stage 1A page screening backend: gemini_decision_2|laya|heuristic (default: server env or gemini_decision_2).",
+                },
+                "enable_vision": {
+                    "type": "boolean",
+                    "description": "Enable optional Vision table transcription on dense PDF pages (default: true).",
+                },
+                "enable_second_pass": {
+                    "type": "boolean",
+                    "description": "Enable adversarial 2nd-pass missed-clause hunt (default: true).",
+                },
+            },
+            "required": ["docs_source", "out_path"],
         },
     },
 ]
@@ -804,6 +857,47 @@ class LocalHarnessMCPServer:
             "errors": errors,
         }
 
+    def _tool_create_rulebook(self, args: dict[str, Any]) -> dict[str, Any]:
+        self._reject_forbidden_args(args)
+        docs_source = str(args.get("docs_source") or "").strip()
+        out_path = str(args.get("out_path") or "").strip()
+        if not docs_source or not out_path:
+            raise ValueError("'docs_source' and 'out_path' are required.")
+        resolved_docs = self._check_path(docs_source)
+        resolved_out = self._check_path(out_path)
+        raw_ledger = args.get("ledger_db")
+        if isinstance(raw_ledger, str) and not raw_ledger.strip():
+            raw_ledger = None
+        resolved_ledger = self._check_path(raw_ledger) if raw_ledger else None
+
+        doc_names = args.get("doc_names")
+        if doc_names is not None and not isinstance(doc_names, list):
+            raise ValueError("'doc_names' must be a list of document filenames.")
+        backend = str(args.get("backend") or os.environ.get("HARNESS_S1_BACKEND") or "gemini_decision_2")
+        env_file = self._server_env_file()
+
+        draft = create_rulebook_draft(
+            resolved_docs,
+            ledger_db=resolved_ledger,
+            doc_names=[str(x) for x in doc_names] if doc_names else None,
+            s1_backend=backend,
+            env_file=env_file,
+            enable_vision=bool(args.get("enable_vision", True)),
+            enable_second_pass=bool(args.get("enable_second_pass", True)),
+            human_preinput=str(args["human_preinput"]) if args.get("human_preinput") else None,
+            domain_hint=str(args.get("domain_hint") or "general_audit"),
+            out_path=resolved_out,
+        )
+        return {
+            "ok": len(draft.validation_errors) == 0,
+            "out_path": str(resolved_out),
+            "coverage_summary": draft.coverage_summary,
+            "validation_errors": draft.validation_errors,
+            "human_gate_checklist": draft.human_gate_checklist,
+            "unmapped_clauses": [u.to_dict() for u in draft.unmapped_clauses],
+            "stats": draft.stats.to_dict(),
+        }
+
     # ------------------------------------------------------------------
     # JSON-RPC 2.0 Dispatcher
     # ------------------------------------------------------------------
@@ -818,6 +912,7 @@ class LocalHarnessMCPServer:
             "ingest_messy_folder": self._tool_ingest_messy_folder,
             "run_rulebook_audit_packet": self._tool_run_rulebook_audit_packet,
             "validate_rulebook": self._tool_validate_rulebook,
+            "create_rulebook": self._tool_create_rulebook,
         }
         handler = dispatch.get(name)
         if handler is None:

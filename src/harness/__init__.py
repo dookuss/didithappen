@@ -45,6 +45,15 @@ from .llm_client import (
 from .mcp_server import LocalHarnessMCPServer, MCP_TOOLS
 from .proof_packet import render_proof_packet
 from .rulebook import AuditReport, load_rulebook, run_rulebook_audit, validate_rulebook
+from .rulebook_creator import (
+    AtomicClause,
+    CreatorStats,
+    RulebookDraftResult,
+    UnmappedClause,
+    create_rulebook_draft,
+    profile_ledger_sqlite,
+    screen_contract_pages,
+)
 from .sandbox import BashSandbox, ExecResult
 from .system1 import (
     ChoiceResult,
@@ -68,10 +77,12 @@ __all__ = [
     "ARM_3_FULL_TRIO",
     "ARM_4_HYBRID_ESCALATION",
     "VALID_ARMS",
+    "AtomicClause",
     "AuditReport",
     "BashSandbox",
     "CheckpointRecord",
     "ChoiceResult",
+    "CreatorStats",
     "ExecResult",
     "GeminiDecision2Backend",
     "HarnessAgent",
@@ -87,6 +98,7 @@ __all__ = [
     "NoulResult",
     "OpenAICompatibleClient",
     "ReceiptLedger",
+    "RulebookDraftResult",
     "RunResult",
     "SafetyVerdict",
     "System1Backend",
@@ -94,6 +106,7 @@ __all__ = [
     "System1Stats",
     "ToolCall",
     "TreeMemory",
+    "UnmappedClause",
     "VerificationSignal",
     "WorkspaceCheckpointManager",
     "build_arm0_bloated_tools",
@@ -104,14 +117,17 @@ __all__ = [
     "collect_page_proofs",
     "common_prefix_len",
     "compute_workspace_manifest",
+    "create_rulebook_draft",
     "extract_deterministic_facts",
     "ingest_folder",
     "load_rulebook",
     "parse_fallback_tool_calls",
     "parse_verification_signal",
+    "profile_ledger_sqlite",
     "render_proof_packet",
     "run_bigacr_audit",
     "run_construction_gmp_audit",
     "run_rulebook_audit",
+    "screen_contract_pages",
     "validate_rulebook",
 ]

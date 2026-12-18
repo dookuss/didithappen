@@ -2,18 +2,19 @@
 
 **Repo:** `<repo-root>` (`master`)  
 **Product Name:** **DidItHappen** *(rebranded from "BigACR" to avoid collision with commercial platform `bigacr.com`; backward-compatible package `local-system1-harness`, paths `benchmarks/bigacr/`, and CLI/MCP names retained)*  
-**Test Suite:** `104` tests (`95` in `tests/`: `88` OK, `7` live-Laya auto-skipped while `laya-systemone.service` is stopped + `9/9` in `benchmarks/general/test_general_suites.py`)  
+**Test Suite:** `109` tests (`100` in `tests/`: `93` OK, `7` live-Laya auto-skipped while `laya-systemone.service` is stopped + `9/9` in `benchmarks/general/test_general_suites.py`)  
 **External Dependencies:** Zero third-party Python dependencies in `src/harness/` (stdlib + system tools `bwrap`, `pdftotext`, `pdfinfo`, `pdftoppm`, `tesseract`).
 
 ---
 
 ## 1. What We Built (Core Moat vs. Secondary Module)
 
-### Core Product: DidItHappen Forensic Audit Pipeline (CLI & 8-Tool MCP)
+### Core Product: DidItHappen Forensic Audit Pipeline (CLI, Offline Web UI & 9-Tool MCP)
 1. **Messy-Folder Ingestion (`ingest.py`):** Drop any chaotic folder of `.pdf` (text or rasterized scans with auto-OCR), multi-tab merged-header `.xlsx`, UTF-8 BOM ragged `.csv`, `.docx`, or `.json` → `ingest_folder(..., mirror_docs_to_ledger=True)` outputs normalized SQLite tables (`ingested_ledger.sqlite`, preserving alphanumeric IDs, `_entity_clusters` vendor deduplication, accounting negatives/dates, and mirrored `_document_pages`/`_document_sections`) + a multi-document 1-indexed FTS5 page store (`documents.sqlite`).
-2. **Declarative Rulebook Engine (`rulebook.py`):** Human-approvable, schema-validated (`schema_version: "1.0"`, `validate_rulebook`) JSON/YAML rulebooks combining deterministic SQL (`sql_assertion`, `duplicate_detector`, `cross_table_deadline`) with calibrated System-1 semantic scoring (`s1_semantic_filter` via `gemini-decision-2`, offline `laya-system1-harness-421m`, or `heuristic`) in 3 triage buckets (`HIGH_CONFIDENCE`, `NEEDS_REVIEW`, `CLEAN`) and hardened verbatim PDF citation verification (`min_quote_chars=12`, word/numeric boundaries, distinct `page_only` status).
-3. **Offline Clickable Proof Packet (`proof_packet.py`):** Self-contained, zero-CDN, CSP-hardened `proof_packet.html` (exact math formula, verified verbatim PDF page quote, raw source row, local Stage/Dismiss review state, formula-safe CSV export, red error banner on failed rules) + `audit_export.csv` + SHA-256 `audit_report.json`.
-4. **Open System-1 Checkpoint (`hf_export/laya-system1-harness-421m/`, Apache-2.0):** 13.1-minute RTX 2060 LoRA fine-tune (811 MiB peak VRAM) on `convaiinnovations/laya` for offline `$0` adversarial bash safety + construction overhead creep triage.
+2. **Autonomous Rulebook Creator (`rulebook_creator.py`):** Exhaustively screens 100% of contract pages, runs a 2-pass adversarial atomic clause extractor with verbatim quote verification, profiles the SQLite ledger schema, compiles self-tested executable rules + explicit `unmapped_clauses` (100% partition guarantee — zero silently dropped clauses), and emits a 60-second Human Gate approval checklist (`didithappen create-rulebook` & MCP `create_rulebook`).
+3. **Declarative Rulebook Engine (`rulebook.py`):** Human-approvable, schema-validated (`schema_version: "1.0"`, `validate_rulebook`) JSON/YAML rulebooks combining deterministic SQL (`sql_assertion`, `duplicate_detector`, `cross_table_deadline`) with calibrated System-1 semantic scoring (`s1_semantic_filter` via `gemini-decision-2`, offline `laya-system1-harness-421m`, or `heuristic`) in 3 triage buckets (`HIGH_CONFIDENCE`, `NEEDS_REVIEW`, `CLEAN`) and hardened verbatim PDF citation verification (`min_quote_chars=12`, word/numeric boundaries, distinct `page_only` status).
+4. **Offline Clickable Proof Packet (`proof_packet.py`) & Local Web UI (`web_ui.py`):** Self-contained, zero-CDN, CSP-hardened `proof_packet.html` (exact math formula, verified verbatim PDF page quote, raw source row, local Stage/Dismiss review state, formula-safe CSV export, red error banner on failed rules) + `audit_export.csv` + SHA-256 `audit_report.json`, plus a zero-dependency `127.0.0.1` local web UI (`didithappen ui`) with CSRF protection and drag-and-drop workflow.
+5. **Open System-1 Checkpoint (`hf_export/laya-system1-harness-421m/`, Apache-2.0):** 13.1-minute RTX 2060 LoRA fine-tune (811 MiB peak VRAM) on `convaiinnovations/laya` for offline `$0` adversarial bash safety + construction overhead creep triage.
 
 ### Secondary / Optional Module: Autonomous 1-Tool Bash Agent (`HarnessAgent`)
 - `agent.py`, `sandbox.py`, `tree_memory.py`, `checkpoints.py`, and `llm_client.py` provide an optional `mini-swe-agent`-style 1-tool `bwrap` coding/analysis agent with pre-exec System-1 safety firewall, budget-gated `O(log N)` lossless Tree Memory, symlink-safe workspace checkpointing, and SQLite receipt logging (`receipts.db`). Kept secondary in positioning so it does not dilute DidItHappen's forensic audit core.
@@ -51,7 +52,9 @@
 - `rulebook.py` — Declarative `schema_version: "1.0"` JSON/YAML rule engine (`sql_assertion`, `duplicate_detector`, `s1_semantic_filter`, `cross_table_deadline`, `validate_rulebook`, hardened verbatim PDF citation verifier, SHA-256 receipts).
 - `proof_packet.py` — Offline zero-CDN CSP-hardened clickable `proof_packet.html` + formula-safe `audit_export.csv` + `audit_report.json`.
 - `system1.py` — Pluggable System-1 backends: `GeminiDecision2Backend` (HTTPS host-pinned to `generativelanguage.googleapis.com`), offline `LayaBackend` (`:8797`), `HeuristicBackend`.
-- `cli.py` & `mcp_server.py` — Standalone `local-harness` CLI (`ingest`, `validate-rulebook`, `audit-rulebook`, `audit-bigacr`, `classify`, `contract-search`, `contract-page`, `health`, `run`) and 8-tool zero-dep stdio MCP server.
+- `rulebook_creator.py` — Multi-model autonomous rulebook compiler (100% page screening, 2-pass adversarial clause extraction, SQLite schema profiling, auto-repair validation loop, 100% clause partition guarantee + Human Gate checklist).
+- `web_ui.py` — Zero-dependency `127.0.0.1` offline local web UI (`didithappen ui`) with CSRF/Origin protection, drag-and-drop upload, Human Gate rule approval, and embedded live `proof_packet.html`.
+- `cli.py` & `mcp_server.py` — Standalone `didithappen` CLI (`ingest`, `create-rulebook`, `validate-rulebook`, `audit-rulebook`, `ui`, `audit-bigacr`, `classify`, `contract-search`, `contract-page`, `health`, `run`) and 9-tool zero-dep stdio MCP server (`didithappen-mcp`).
 - `bigacr_engine.py` — Canonical Construction GMP audit runner (`run_construction_gmp_audit`, alias `run_bigacr_audit`).
 - `agent.py`, `sandbox.py`, `tree_memory.py`, `checkpoints.py`, `llm_client.py`, `s1_cli.py`, `memory_cli.py` — Optional 1-tool `bwrap` coding agent module.
 

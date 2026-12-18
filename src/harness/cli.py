@@ -30,6 +30,8 @@ from .ingest import ingest_folder
 from .llm_client import OpenAICompatibleClient
 from .proof_packet import render_proof_packet
 from .rulebook import DEFAULT_MAX_ROWS, run_rulebook_audit, validate_rulebook
+from .rulebook_creator import create_rulebook_draft
+from .web_ui import serve_ui
 from .s1_cli import _parse_choices, classify_sqlite_column, score_sqlite_noul
 from .sandbox import _check_bwrap_usable
 from .system1 import System1Client
@@ -418,6 +420,57 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional SQLite ledger DB to verify table and column existence",
     )
 
+    # 10. create-rulebook
+    p_cr = sub.add_parser(
+        "create-rulebook",
+        help="Auto-compile a schema-validated, citation-verified draft rulebook + Human Gate checklist from a contract and ledger",
+    )
+    p_cr.add_argument(
+        "--docs",
+        required=True,
+        type=Path,
+        help="Path to ingested documents.sqlite or documents_pages.json / contract_pages.json",
+    )
+    p_cr.add_argument(
+        "--ledger",
+        default=None,
+        type=Path,
+        help="Optional ingested_ledger.sqlite to profile schema and compile self-tested executable rules",
+    )
+    p_cr.add_argument(
+        "--out",
+        required=True,
+        type=Path,
+        help="Output path to save compiled draft rulebook.json",
+    )
+    p_cr.add_argument(
+        "--report-out",
+        default=None,
+        type=Path,
+        help="Optional output path to save full draft metadata (atomic_clauses, unmapped_clauses, coverage_summary, human_gate_checklist)",
+    )
+    p_cr.add_argument("--doc-name", action="append", default=None, help="Optional contract doc filename(s) to screen (repeatable)")
+    p_cr.add_argument("--domain", default="general_audit", help="Domain tag (default: general_audit)")
+    p_cr.add_argument("--hint", default=None, help="Optional human pre-input hint / focus areas")
+    p_cr.add_argument("--model", default="gemini-3.1-pro-preview", help="Compiler reasoning model")
+    p_cr.add_argument("--extract-model", default="gemini-3-flash-preview", help="Clause extraction model")
+    p_cr.add_argument("--vision-model", default="gemini-3-flash-preview", help="Vision table transcription model")
+    p_cr.add_argument("--backend", default="gemini_decision_2", help="Stage 1A page screening backend (gemini_decision_2|laya|heuristic)")
+    p_cr.add_argument("--env-file", type=Path, default=None, help="Optional .env file providing GEMINI_API_KEY")
+    p_cr.add_argument("--no-vision", action="store_true", help="Disable optional PDF page vision transcription")
+    p_cr.add_argument("--no-second-pass", action="store_true", help="Disable adversarial 2nd-pass missed-clause hunt")
+    p_cr.add_argument("--page-threshold", type=float, default=0.35, help="Stage 1A page screening threshold (default: 0.35)")
+
+    # 11. ui
+    p_ui = sub.add_parser(
+        "ui",
+        help="Launch the offline local web UI on 127.0.0.1 (Drop Contract -> Drop Everything Else -> Proof Packet)",
+    )
+    p_ui.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
+    p_ui.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765)")
+    p_ui.add_argument("--env-file", type=Path, default=None, help="Optional .env file providing GEMINI_API_KEY")
+    p_ui.add_argument("--no-browser", action="store_true", help="Do not auto-open browser tab")
+
     return parser
 
 
@@ -740,6 +793,48 @@ def main(argv: Sequence[str] | None = None) -> int:
         }
         print(json.dumps(payload, indent=2, ensure_ascii=False))
         return 0 if not errors else 1
+
+    if args.cmd == "create-rulebook":
+        draft = create_rulebook_draft(
+            args.docs,
+            ledger_db=args.ledger,
+            doc_names=args.doc_name,
+            model=args.model,
+            extract_model=args.extract_model,
+            vision_model=args.vision_model,
+            s1_backend=args.backend,
+            env_file=args.env_file,
+            enable_vision=not args.no_vision,
+            enable_second_pass=not args.no_second_pass,
+            page_threshold=args.page_threshold,
+            human_preinput=args.hint,
+            domain_hint=args.domain,
+            out_path=args.out,
+        )
+        if args.report_out is not None:
+            from ._util import atomic_write_text
+
+            atomic_write_text(args.report_out, json.dumps(draft.to_dict(), indent=2, ensure_ascii=False))
+        summary = {
+            "ok": len(draft.validation_errors) == 0,
+            "out_path": str(args.out),
+            "report_out": str(args.report_out) if args.report_out else None,
+            "coverage_summary": draft.coverage_summary,
+            "validation_errors": draft.validation_errors,
+            "human_gate_checklist": draft.human_gate_checklist,
+            "unmapped_clauses": [u.to_dict() for u in draft.unmapped_clauses],
+            "stats": draft.stats.to_dict(),
+        }
+        print(json.dumps(summary, indent=2, ensure_ascii=False))
+        return 0 if not draft.validation_errors else 1
+
+    if args.cmd == "ui":
+        return serve_ui(
+            host=args.host,
+            port=args.port,
+            env_file=args.env_file,
+            open_browser=not args.no_browser,
+        )
 
     return 1
 
