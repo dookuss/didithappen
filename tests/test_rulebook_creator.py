@@ -282,6 +282,319 @@ class TestRulebookCreator(unittest.TestCase):
                     {"docs_source": str(outside / "docs.json"), "out_path": str(root / "rb.json")},
                 )
 
+    def test_universal_validator_guards_record_id_template_cols_and_grouping_invoice_col(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            docs_json, ledger_db = self._build_fixture(tmp)
+            # Add contract_number column to test non-invoice grouping key rejection
+            conn = sqlite3.connect(ledger_db)
+            conn.execute("ALTER TABLE invoices ADD COLUMN contract_number TEXT")
+            conn.execute("UPDATE invoices SET contract_number = 'C-100'")
+            conn.commit()
+            conn.close()
+
+            bad_rb = {
+                "schema_version": "1.0",
+                "rulebook_id": "bad_guards",
+                "contract_doc": "sample_msa.pdf",
+                "rules": [
+                    {
+                        "rule_id": "R-NO-RECORD-ID",
+                        "check_type": "sql_assertion",
+                        "contract_citation": {
+                            "doc": "sample_msa.pdf",
+                            "pages": [1],
+                            "verbatim_quote": "Contractor hourly rates shall not exceed $150.00 per hour without prior written consent.",
+                        },
+                        "params": {
+                            "source_table": "invoices",
+                            "sql": "SELECT invoice_id, (hourly_rate - 150.0) AS overcharge_usd FROM invoices WHERE hourly_rate > 150",
+                        },
+                    },
+                    {
+                        "rule_id": "R-BAD-DUP-GROUPKEY",
+                        "check_type": "duplicate_detector",
+                        "contract_citation": {
+                            "doc": "sample_msa.pdf",
+                            "pages": [1],
+                            "verbatim_quote": "Contractor hourly rates shall not exceed $150.00 per hour without prior written consent.",
+                        },
+                        "params": {
+                            "table": "invoices",
+                            "id_col": "invoice_id",
+                            "vendor_col": "vendor",
+                            "amount_col": "billed_usd",
+                            "invoice_col": "contract_number",
+                        },
+                    },
+                    {
+                        "rule_id": "R-MISSING-TPL-COL",
+                        "check_type": "s1_semantic_filter",
+                        "contract_citation": {
+                            "doc": "sample_msa.pdf",
+                            "pages": [1],
+                            "verbatim_quote": "Contractor hourly rates shall not exceed $150.00 per hour without prior written consent.",
+                        },
+                        "params": {
+                            "table": "invoices",
+                            "id_col": "invoice_id",
+                            "candidate_sql": "SELECT invoice_id FROM invoices LIMIT 50",
+                            "item_template": "{vendor} | {billed_usd}",
+                            "statement": "Is this an unallowable expense?",
+                        },
+                    },
+                    {
+                        "rule_id": "R-BAD-SOURCE-ROW",
+                        "check_type": "sql_assertion",
+                        "contract_citation": {
+                            "doc": "sample_msa.pdf",
+                            "pages": [1],
+                            "verbatim_quote": "Contractor hourly rates shall not exceed $150.00 per hour without prior written consent.",
+                        },
+                        "params": {
+                            "source_table": "invoices",
+                            "sql": "SELECT rowid AS record_id, 100.0 AS overcharge_usd FROM invoices",
+                        },
+                    },
+                ],
+            }
+            errs = validate_rulebook(bad_rb, ledger_db=ledger_db)
+            joined = "\n".join(errs)
+            self.assertIn("record_id", joined)
+            self.assertIn("recurring grouping key", joined)
+            self.assertIn("item_template", joined)
+            self.assertIn("LIMIT", joined)
+            self.assertIn("internal row metadata", joined)
+
+            # Runtime dry_run ALSO catches blank rendered S1 broadcast!
+            audit_dry = run_rulebook_audit(bad_rb, ledger_db, docs_path=docs_json, s1_backend="heuristic", dry_run=True)
+            s1_sum = next(rs for rs in audit_dry.rule_summaries if rs.rule_id == "R-MISSING-TPL-COL")
+            self.assertIsNotNone(s1_sum.error)
+            self.assertIn("missing or empty", s1_sum.error or "")
+
+    def test_duplicate_detector_dedup_and_shared_section_ref_never_silently_dropped(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            docs_json, ledger_db = self._build_fixture(tmp)
+            # Two DISTINCT clauses sharing the exact same clause_ref ("Section 3.2")!
+            extract_llm = _MockLLM(
+                [
+                    {
+                        "clauses": [
+                            {
+                                "clause_id": "C-RATE",
+                                "clause_ref": "Section 3.2",
+                                "title": "Hourly Rate Cap",
+                                "pages": [1],
+                                "verbatim_quote": "Contractor hourly rates shall not exceed $150.00 per hour without prior written consent.",
+                            },
+                            {
+                                "clause_id": "C-SAFETY",
+                                "clause_ref": "Section 3.2",
+                                "title": "Site Safety Requirement (same ref)",
+                                "pages": [2],
+                                "verbatim_quote": "Contractor shall maintain hard hats and safety signage at all work zones.",
+                            },
+                        ]
+                    },
+                    {"missed_clauses": []},
+                ]
+            )
+            # Compiler emits TWO duplicate_detectors on `invoices` AND ignores C-SAFETY
+            compile_llm = _MockLLM(
+                [
+                    {
+                        "rulebook": {
+                            "schema_version": "1.0",
+                            "rulebook_id": "shared_ref_test",
+                            "domain": "general_audit",
+                            "contract_doc": "sample_msa.pdf",
+                            "rules": [
+                                {
+                                    "rule_id": "R-RATE",
+                                    "check_type": "sql_assertion",
+                                    "contract_citation": {
+                                        "doc": "sample_msa.pdf",
+                                        "clause_ref": "Section 3.2",
+                                        "pages": [1],
+                                        "verbatim_quote": "Contractor hourly rates shall not exceed $150.00 per hour without prior written consent.",
+                                    },
+                                    "params": {
+                                        "source_table": "invoices",
+                                        "sql": "SELECT invoice_id AS record_id, (hourly_rate - 150.0) * hours AS overcharge_usd FROM invoices WHERE hourly_rate > 150.0",
+                                    },
+                                },
+                                {
+                                    "rule_id": "R-DUP-1",
+                                    "check_type": "duplicate_detector",
+                                    "contract_citation": {
+                                        "doc": "sample_msa.pdf",
+                                        "clause_ref": "Section 3.2",
+                                        "pages": [1],
+                                        "verbatim_quote": "Contractor hourly rates shall not exceed $150.00 per hour without prior written consent.",
+                                    },
+                                    "params": {
+                                        "table": "invoices",
+                                        "id_col": "invoice_id",
+                                        "vendor_col": "vendor",
+                                        "amount_col": "billed_usd",
+                                    },
+                                },
+                                {
+                                    "rule_id": "R-DUP-2",
+                                    "check_type": "duplicate_detector",
+                                    "contract_citation": {
+                                        "doc": "sample_msa.pdf",
+                                        "clause_ref": "Section 3.2",
+                                        "pages": [1],
+                                        "verbatim_quote": "Contractor hourly rates shall not exceed $150.00 per hour without prior written consent.",
+                                    },
+                                    "params": {
+                                        "table": "invoices",
+                                        "id_col": "invoice_id",
+                                        "vendor_col": "vendor",
+                                        "amount_col": "billed_usd",
+                                    },
+                                },
+                            ],
+                        },
+                        "unmapped_clauses": [],
+                    }
+                ]
+            )
+            draft = create_rulebook_draft(
+                docs_json,
+                ledger_db=ledger_db,
+                s1_backend="heuristic",
+                enable_vision=False,
+                enable_second_pass=True,
+                page_threshold=0.0,
+                extract_llm=extract_llm,
+                compile_llm=compile_llm,
+            )
+            # Strictly at most 1 duplicate_detector per table!
+            dup_rules = [r for r in draft.rulebook["rules"] if r.get("check_type") == "duplicate_detector"]
+            self.assertEqual(len(dup_rules), 1)
+            # C-SAFETY was NOT silently dropped despite sharing clause_ref="Section 3.2"!
+            unm_ids = {u.clause_id for u in draft.unmapped_clauses}
+            self.assertIn("C-SAFETY", unm_ids)
+
+    def test_boilerplate_pattern_profiler_child_dup_suppression_and_runaway_sql_quarantine(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            docs_json, _ = self._build_fixture(tmp)
+            ledger_db = tmp / "big_ledger.sqlite"
+            conn = sqlite3.connect(ledger_db)
+            conn.execute(
+                "CREATE TABLE invoices (invoice_id TEXT, vendor TEXT, amount_usd REAL, memo TEXT)"
+            )
+            conn.execute(
+                "CREATE TABLE line_items (line_id TEXT, invoice_id TEXT, vendor TEXT, amount_usd REAL)"
+            )
+            inv_rows = [
+                (f"INV-{i:04d}", "Acme", 100.0 + (i % 7), f"Routine monthly cycle {i % 12 + 1:02d} verified")
+                for i in range(600)
+            ]
+            li_rows = [(f"LI-{i:04d}", f"INV-{i:04d}", "Acme", 100.0) for i in range(150)]
+            conn.executemany("INSERT INTO invoices VALUES (?, ?, ?, ?)", inv_rows)
+            conn.executemany("INSERT INTO line_items VALUES (?, ?, ?, ?)", li_rows)
+            conn.commit()
+            conn.close()
+
+            prof = profile_ledger_sqlite(ledger_db)
+            memo_col = next(c for c in prof["tables"]["invoices"]["columns"] if c["name"] == "memo")
+            bp = memo_col.get("dominant_boilerplate_pattern")
+            self.assertIsNotNone(bp)
+            self.assertEqual(bp["common_prefix"], "Routine monthly cycle ")
+            self.assertGreaterEqual(bp["sample_share_pct"], 99.0)
+
+            extract_llm = _MockLLM([
+                {
+                    "clauses": [
+                        {
+                            "clause_id": "C-01",
+                            "clause_ref": "Section 3.2",
+                            "title": "Rate Cap",
+                            "pages": [1],
+                            "verbatim_quote": "Contractor hourly rates shall not exceed $150.00 per hour without prior written consent.",
+                        }
+                    ]
+                },
+                {"missed_clauses": []},
+            ])
+            # Compiler emits: (1) parent invoices dup, (2) child line_items dup, (3) runaway SQL flagging 100% of 600 rows!
+            rb_payload = {
+                "rulebook": {
+                    "schema_version": "1.0",
+                    "rulebook_id": "guard_v42",
+                    "domain": "general_audit",
+                    "contract_doc": "sample_msa.pdf",
+                    "rules": [
+                        {
+                            "rule_id": "R-PARENT-DUP",
+                            "check_type": "duplicate_detector",
+                            "contract_citation": {
+                                "doc": "sample_msa.pdf",
+                                "pages": [1],
+                                "verbatim_quote": "Contractor hourly rates shall not exceed $150.00 per hour without prior written consent.",
+                            },
+                            "params": {
+                                "table": "invoices",
+                                "id_col": "invoice_id",
+                                "vendor_col": "vendor",
+                                "amount_col": "amount_usd",
+                            },
+                        },
+                        {
+                            "rule_id": "R-CHILD-DUP",
+                            "check_type": "duplicate_detector",
+                            "contract_citation": {
+                                "doc": "sample_msa.pdf",
+                                "pages": [1],
+                                "verbatim_quote": "Contractor hourly rates shall not exceed $150.00 per hour without prior written consent.",
+                            },
+                            "params": {
+                                "table": "line_items",
+                                "id_col": "line_id",
+                                "vendor_col": "vendor",
+                                "amount_col": "amount_usd",
+                            },
+                        },
+                        {
+                            "rule_id": "R-RUNAWAY-SQL",
+                            "check_type": "sql_assertion",
+                            "contract_citation": {
+                                "doc": "sample_msa.pdf",
+                                "pages": [1],
+                                "verbatim_quote": "Contractor hourly rates shall not exceed $150.00 per hour without prior written consent.",
+                            },
+                            "params": {
+                                "source_table": "invoices",
+                                "sql": "SELECT invoice_id AS record_id, amount_usd AS overcharge_usd FROM invoices WHERE amount_usd > 0",
+                            },
+                        },
+                    ],
+                },
+                "unmapped_clauses": [],
+            }
+            # Return same runaway rule in repair too so post-repair safety guard must quarantine it!
+            compile_llm = _MockLLM([rb_payload, rb_payload, rb_payload])
+            draft = create_rulebook_draft(
+                docs_json,
+                ledger_db=ledger_db,
+                s1_backend="heuristic",
+                enable_vision=False,
+                enable_second_pass=True,
+                page_threshold=0.0,
+                extract_llm=extract_llm,
+                compile_llm=compile_llm,
+            )
+            by_id = {r["rule_id"]: r for r in draft.rulebook["rules"]}
+            self.assertIs(by_id["R-CHILD-DUP"].get("enabled"), False)
+            self.assertIn("child line-item table", by_id["R-CHILD-DUP"].get("description", ""))
+            self.assertIs(by_id["R-RUNAWAY-SQL"].get("enabled"), False)
+            self.assertIn("population-firing SQL rule", by_id["R-RUNAWAY-SQL"].get("description", ""))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -39,6 +39,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import string
 import time
 from typing import Any, Sequence
 
@@ -61,6 +62,75 @@ except Exception:  # pragma: no cover - optional dependency
 # ---------------------------------------------------------------------------
 # Constants & Defaults
 # ---------------------------------------------------------------------------
+
+# Non-invoice grouping identifiers that legitimately repeat across recurring payments
+# and must NEVER be passed as `invoice_col` to `duplicate_detector`.
+_NON_INVOICE_GROUPING_COLS: frozenset[str] = frozenset({
+    "contract_number",
+    "contract_no",
+    "contract_id",
+    "project_id",
+    "project_no",
+    "project_number",
+    "account_name",
+    "account_no",
+    "account_number",
+    "account_id",
+    "cost_code",
+    "matter_id",
+    "matter_no",
+    "matter_number",
+    "department",
+    "department_name",
+    "fund_code",
+    "vendor_id",
+    "supplier_id",
+    "company_id",
+    "pay_app_no",
+    "fiscal_year",
+})
+
+
+def _extract_template_fields(template: str) -> list[str]:
+    fields: list[str] = []
+    try:
+        for _, field_name, _, _ in string.Formatter().parse(template):
+            if field_name:
+                base = field_name.split(".")[0].split("[")[0].strip()
+                if base and base not in fields:
+                    fields.append(base)
+    except Exception:
+        pass
+    return fields
+
+
+def _probe_select_output_columns(conn: sqlite3.Connection, sql_clean: str) -> list[str] | None:
+    """Safely inspect SELECT output column names without returning rows."""
+    try:
+        cur = conn.execute(f"SELECT * FROM ({sql_clean}) LIMIT 0")
+        return [d[0] for d in (cur.description or [])]
+    except Exception:
+        return None
+
+
+_INTERNAL_ID_COLS: frozenset[str] = frozenset({"_source_row", "rowid", "_rowid_", "oid"})
+_BAD_RECORD_ID_EXPR_RE = re.compile(
+    r"(?i)(?:\b(?:_source_row|rowid|_rowid_|oid)\s+AS\s+record_id\b|\|\|[^,]*\bAS\s+record_id\b)"
+)
+_CANDIDATE_SQL_LIMIT_RE = re.compile(r"(?i)\bLIMIT\s+\d+\b")
+
+
+def _table_has_business_id_col(cols: set[str] | None) -> bool:
+    if not cols:
+        return True
+    for c in cols:
+        cl = c.lower()
+        if cl.startswith("_"):
+            continue
+        if cl == "id" or cl.endswith(("_id", "_no", "_num", "_number", "_code", "_ref")):
+            return True
+    return False
+
 
 BUCKET_HIGH_CONFIDENCE = "HIGH_CONFIDENCE"
 BUCKET_NEEDS_REVIEW = "NEEDS_REVIEW"
@@ -730,9 +800,33 @@ def validate_rulebook(
                 else:
                     try:
                         sql_clean = _validate_readonly_select(sql_raw)
+                        src_tbl_for_id = str(merged.get("source_table") or merged.get("table") or "").strip()
+                        src_cols_for_id: set[str] | None = None
+                        if conn is not None and src_tbl_for_id:
+                            try:
+                                src_cols_for_id = set(_get_table_columns(conn, src_tbl_for_id))
+                            except Exception:
+                                src_cols_for_id = None
+                        if _BAD_RECORD_ID_EXPR_RE.search(sql_clean) and _table_has_business_id_col(src_cols_for_id):
+                            errors.append(
+                                f"{ctx}: sql_assertion must NOT alias internal row metadata (_source_row/rowid) or "
+                                "concatenated expressions (||) as 'record_id'. Select the table's natural business ID column AS record_id."
+                            )
                         if conn is not None and not merged.get("sql_params"):
                             try:
                                 conn.execute(f"EXPLAIN QUERY PLAN {sql_clean}").fetchall()
+                                out_cols = _probe_select_output_columns(conn, sql_clean)
+                                if out_cols is not None:
+                                    id_col_hint = str(merged.get("id_col") or "").strip()
+                                    if (
+                                        "record_id" not in out_cols
+                                        and "id" not in out_cols
+                                        and (not id_col_hint or id_col_hint not in out_cols)
+                                    ):
+                                        errors.append(
+                                            f"{ctx}: sql_assertion must return a 'record_id' (or 'id') column "
+                                            f"(got columns: {out_cols}). Alias your primary key column as 'record_id'."
+                                        )
                             except Exception as exc:
                                 errors.append(f"{ctx}: SQL verification failed against ledger: {exc}")
                     except Exception as exc:
@@ -759,6 +853,18 @@ def validate_rulebook(
                             cval = merged.get(ckey)
                             if cval and str(cval) not in cols:
                                 errors.append(f"{ctx}: {ckey}={cval!r} not found in table {tbl!r}.")
+                        inv_col = str(merged.get("invoice_col") or "").strip()
+                        if inv_col and inv_col.lower() in _NON_INVOICE_GROUPING_COLS:
+                            errors.append(
+                                f"{ctx}: duplicate_detector invoice_col={inv_col!r} is a recurring grouping key "
+                                f"(not a unique invoice/voucher number). Set invoice_col to a true invoice/voucher column or null."
+                            )
+                        dup_id_col = str(merged.get("id_col") or "").strip()
+                        if dup_id_col.lower() in _INTERNAL_ID_COLS and _table_has_business_id_col(cols):
+                            errors.append(
+                                f"{ctx}: duplicate_detector id_col={dup_id_col!r} is internal row metadata; "
+                                f"use the table's natural business ID column instead."
+                            )
                         if merged.get("filters") is not None:
                             try:
                                 _build_structured_filters(merged.get("filters"), cols)
@@ -778,9 +884,33 @@ def validate_rulebook(
                 if cand_sql:
                     try:
                         csql_clean = _validate_readonly_select(str(cand_sql))
+                        if _CANDIDATE_SQL_LIMIT_RE.search(csql_clean):
+                            errors.append(
+                                f"{ctx}: s1_semantic_filter candidate_sql must NOT use arbitrary LIMIT N truncation "
+                                "(which silently drops rows beyond row N). Narrow candidates via WHERE predicates and an ID-free item_template."
+                            )
                         if conn is not None:
                             try:
                                 conn.execute(f"EXPLAIN QUERY PLAN {csql_clean}").fetchall()
+                                c_out_cols = _probe_select_output_columns(conn, csql_clean)
+                                if c_out_cols is not None:
+                                    c_out_set = set(c_out_cols)
+                                    for ckey in ("id_col", "amount_col"):
+                                        cval = merged.get(ckey)
+                                        if cval and str(cval) not in c_out_set:
+                                            errors.append(
+                                                f"{ctx}: candidate_sql must return {ckey}={cval!r} (got columns: {c_out_cols})."
+                                            )
+                                    itpl = merged.get("item_template")
+                                    if itpl:
+                                        missing_tpl = [
+                                            f for f in _extract_template_fields(str(itpl)) if f not in c_out_set
+                                        ]
+                                        if missing_tpl:
+                                            errors.append(
+                                                f"{ctx}: candidate_sql omits column(s) {missing_tpl} referenced by item_template "
+                                                f"(got columns: {c_out_cols})."
+                                            )
                             except Exception as exc:
                                 errors.append(f"{ctx}: candidate_sql verification failed against ledger: {exc}")
                     except Exception as exc:
@@ -788,6 +918,12 @@ def validate_rulebook(
                 if tbl:
                     cols = _check_table(tbl, ctx)
                     if cols is not None:
+                        s1_id_col = str(merged.get("id_col") or "").strip()
+                        if s1_id_col.lower() in _INTERNAL_ID_COLS and _table_has_business_id_col(cols):
+                            errors.append(
+                                f"{ctx}: s1_semantic_filter id_col={s1_id_col!r} is internal row metadata; "
+                                f"use the table's natural business ID column instead."
+                            )
                         for ckey in ("id_col", "amount_col"):
                             cval = merged.get(ckey)
                             if cval and not cand_sql and str(cval) not in cols:
@@ -1988,10 +2124,13 @@ def _execute_sql_assertion(
         elif isinstance(d.get("raw_json"), dict):
             raw_record = d["raw_json"]
 
+        id_col_hint = str(p.get("id_col") or "").strip()
         rec_id = _first_non_empty(
             d.get("record_id"),
+            d.get(id_col_hint) if id_col_hint else None,
             d.get("id"),
             raw_record.get("record_id"),
+            raw_record.get(id_col_hint) if id_col_hint else None,
             raw_record.get("id"),
             fallback=f"{rule.rule_id}_row_{idx}",
         )
@@ -2346,12 +2485,6 @@ def _execute_s1_semantic_filter(
     if not rows:
         return [], total_scanned, total_scanned, 0, 0, 0.0
 
-    if len(rows) > max_items:
-        raise RuntimeError(
-            f"s1_semantic_filter rule {rule.rule_id!r} selected {len(rows):,} candidates, "
-            f"exceeding max_items={max_items:,}. Narrow candidate_sql/where_sql or raise max_items."
-        )
-
     id_col = p.get("id_col")
     amount_col = p.get("amount_col")
     item_template = p.get("item_template")
@@ -2392,6 +2525,39 @@ def _execute_s1_semantic_filter(
             ]
             items.append(" | ".join(parts))
 
+    # Deduplicate identical rendered item texts so recurring ledger descriptions
+    # are scored by System-1 exactly ONCE and fanned back to every matching row.
+    unique_items: list[str] = []
+    text_to_uidx: dict[str, int] = {}
+    row_to_uidx: list[int] = []
+    for it in items:
+        uidx = text_to_uidx.get(it)
+        if uidx is None:
+            uidx = len(unique_items)
+            text_to_uidx[it] = uidx
+            unique_items.append(it)
+        row_to_uidx.append(uidx)
+
+    if len(unique_items) > max_items:
+        raise RuntimeError(
+            f"s1_semantic_filter rule {rule.rule_id!r} selected {len(unique_items):,} unique candidates "
+            f"({len(rows):,} rows), exceeding max_items={max_items:,}. Narrow candidate_sql/where_sql or raise max_items."
+        )
+    if len(rows) > 1 and len(unique_items) == 1:
+        only_txt = unique_items[0].strip()
+        if not only_txt:
+            raise ValueError(
+                f"s1_semantic_filter rule {rule.rule_id!r} rendered all {len(rows):,} rows to an empty string; "
+                "verify candidate_sql selects all columns referenced by item_template."
+            )
+        if item_template:
+            tpl_fields = _extract_template_fields(str(item_template))
+            if tpl_fields and all(r.get(f) in (None, "") for f in tpl_fields for r in rows[:5]):
+                raise ValueError(
+                    f"s1_semantic_filter rule {rule.rule_id!r} item_template columns {tpl_fields} are missing or empty "
+                    f"across all {len(rows):,} candidate rows; include them in candidate_sql."
+                )
+
     backend_name = (
         getattr(s1_client.backend, "name", backend_label) if s1_client is not None else backend_label
     )
@@ -2399,9 +2565,9 @@ def _execute_s1_semantic_filter(
         getattr(s1_client.backend, "model", backend_name) if s1_client is not None else backend_name
     )
 
-    # Dry-run: validate query, candidate count, and budget cap with ZERO S1 API calls
+    # Dry-run: validate query, unique candidate count, and budget cap with ZERO S1 API calls
     if dry_run:
-        est_tokens = sum(max(32, (len(it) + len(prompt_text)) // 4 + 32) for it in items)
+        est_tokens = sum(max(32, (len(it) + len(prompt_text)) // 4 + 32) for it in unique_items)
         est_cost = _estimate_s1_cost_usd(backend_name, est_tokens)
         if max_cost_usd is not None and (cumulative_cost_usd + est_cost > max_cost_usd + 1e-12):
             raise RuntimeError(
@@ -2412,18 +2578,18 @@ def _execute_s1_semantic_filter(
 
     assert s1_client is not None
 
-    # Check optional SQLite S1 cache before sending paid API requests
+    # Check optional SQLite S1 cache before sending paid API requests (over unique_items only)
     cache_keys: list[str] = []
     cached_map: dict[str, tuple[float, dict[str, Any]]] = {}
     if s1_cache is not None:
         cache_keys = [
             s1_cache.make_key(backend_name, model_name, s1_mode, prompt_text, it, choices=choices)
-            for it in items
+            for it in unique_items
         ]
         cached_map = s1_cache.get_many(cache_keys)
 
-    miss_indices = [i for i in range(len(items)) if not cache_keys or cache_keys[i] not in cached_map]
-    miss_items = [items[i] for i in miss_indices]
+    miss_uindices = [u for u in range(len(unique_items)) if not cache_keys or cache_keys[u] not in cached_map]
+    miss_items = [unique_items[u] for u in miss_uindices]
 
     if miss_items and max_cost_usd is not None:
         est_miss_tokens = sum(max(32, (len(it) + len(prompt_text)) // 4 + 32) for it in miss_items)
@@ -2472,25 +2638,26 @@ def _execute_s1_semantic_filter(
 
         if s1_cache is not None:
             to_store = [
-                (cache_keys[idx], prob, meta)
-                for idx, (prob, meta) in zip(miss_indices, miss_results)
+                (cache_keys[uidx], prob, meta)
+                for uidx, (prob, meta) in zip(miss_uindices, miss_results)
             ]
             s1_cache.put_many(backend_name, model_name, s1_mode, to_store)
 
-    # Reassemble full ordered results from cache hits + misses
-    miss_lookup = {idx: val for idx, val in zip(miss_indices, miss_results)}
-    probs_and_meta: list[tuple[float, dict[str, Any]]] = []
-    for i in range(len(items)):
-        if i in miss_lookup:
-            probs_and_meta.append(miss_lookup[i])
+    # Reassemble full ordered results from unique cache hits + misses back to every row
+    miss_lookup = {uidx: val for uidx, val in zip(miss_uindices, miss_results)}
+    unique_probs_and_meta: list[tuple[float, dict[str, Any]]] = []
+    for u in range(len(unique_items)):
+        if u in miss_lookup:
+            unique_probs_and_meta.append(miss_lookup[u])
         else:
-            probs_and_meta.append(cached_map[cache_keys[i]])
+            unique_probs_and_meta.append(cached_map[cache_keys[u]])
+    probs_and_meta = [unique_probs_and_meta[uidx] for uidx in row_to_uidx]
 
     delta_tokens = max(0, s1_client.stats.input_tokens - tokens_before)
     delta_scored = max(0, s1_client.stats.items_scored - scored_before)
     rule_cost = _estimate_s1_cost_usd(backend_name, delta_tokens)
-    per_item_tokens = int(round(delta_tokens / max(1, len(miss_items) or len(rows))))
-    per_item_cost = round(rule_cost / max(1, len(miss_items) or len(rows)), 6)
+    per_item_tokens = int(round(delta_tokens / max(1, len(miss_items) or len(unique_items))))
+    per_item_cost = round(rule_cost / max(1, len(miss_items) or len(unique_items)), 6)
 
     findings: list[AuditFinding] = []
     clean_candidates = 0

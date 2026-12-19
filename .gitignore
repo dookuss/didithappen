@@ -12,6 +12,7 @@ data/audit_workspace/
 data/ground_truth/
 data/laya_splits/
 data/blind_unseen_legal/
+data/multi_industry_100/
 data/third_party_exercism/
 data/third_party_exercism_setB/
 data/third_party_exercism_setC/
