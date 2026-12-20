@@ -1195,7 +1195,7 @@ class OllamaGenerateClient:
         self._lock = threading.Lock()
 
     def unload(self) -> None:
-        """Ask local Ollama to evict the model from VRAM (`keep_alive: 0`)."""
+        """Ask local Ollama to evict the model from VRAM (`keep_alive: 0`) and wait briefly until released."""
         try:
             http_json(
                 f"{self.base_url}/api/chat",
@@ -1205,6 +1205,18 @@ class OllamaGenerateClient:
                 max_retries=0,
                 allow_loopback_http=True,
             )
+            for _ in range(20):
+                ps = http_json(
+                    f"{self.base_url}/api/ps",
+                    method="GET",
+                    timeout_s=5.0,
+                    max_retries=0,
+                    allow_loopback_http=True,
+                )
+                models = ps.get("models") if isinstance(ps, dict) else []
+                if not models:
+                    break
+                time.sleep(0.25)
         except Exception:
             pass
 
@@ -3354,35 +3366,54 @@ def create_rulebook_draft(
     out_path: str | Path | None = None,
     extract_llm: Any = None,
     compile_llm: Any = None,
+    use_offline_schema_driven: bool = True,
 ) -> RulebookDraftResult:
     """Run the full multi-model Rulebook Creator pipeline end-to-end."""
     t0 = time.perf_counter()
     stats = CreatorStats()
-    corpus = DocumentCorpus.load(docs_source)
+    is_ollama_model = str(model).strip().lower().startswith("ollama:")
+    if compile_llm is None and is_ollama_model:
+        compile_llm = OllamaGenerateClient(model=str(model))
     if extract_llm is None:
-        eff_ext = extract_model or model
-        if str(eff_ext).strip().lower().startswith("ollama:"):
-            extract_llm = OllamaGenerateClient(model=str(eff_ext))
+        if is_ollama_model and (extract_model is None or extract_model == "gemini-3-flash-preview"):
+            extract_llm = compile_llm
         else:
-            extract_llm = GeminiGenerateClient(
-                api_key=api_key,
-                model=eff_ext,
-                vision_model=vision_model,
-                env_file=env_file,
-            )
-    if compile_llm is None:
-        if str(model).strip().lower().startswith("ollama:"):
-            if isinstance(extract_llm, OllamaGenerateClient) and extract_llm.model == str(model).removeprefix("ollama:").strip():
-                compile_llm = extract_llm
+            eff_ext = extract_model or model
+            if str(eff_ext).strip().lower().startswith("ollama:"):
+                extract_llm = OllamaGenerateClient(model=str(eff_ext))
             else:
-                compile_llm = OllamaGenerateClient(model=str(model))
-        else:
-            compile_llm = GeminiGenerateClient(
-                api_key=api_key,
-                model=model,
-                vision_model=vision_model,
-                env_file=env_file,
-            )
+                extract_llm = GeminiGenerateClient(
+                    api_key=api_key,
+                    model=eff_ext,
+                    vision_model=vision_model,
+                    env_file=env_file,
+                )
+    if compile_llm is None:
+        compile_llm = GeminiGenerateClient(
+            api_key=api_key,
+            model=model,
+            vision_model=vision_model,
+            env_file=env_file,
+        )
+
+    # Fast, high-precision Schema-Driven O(log N) Blackboard engine for local offline Ollama runs ($0.00)
+    if use_offline_schema_driven and ledger_db is not None and isinstance(compile_llm, OllamaGenerateClient):
+        from .offline_audit import create_rulebook_draft_offline_schema_driven
+
+        eff_s1 = "modernbert" if s1_backend == "gemini_decision_2" and is_ollama_model else s1_backend
+        return create_rulebook_draft_offline_schema_driven(
+            docs_source=docs_source,
+            ledger_db=ledger_db,
+            llm=compile_llm,
+            doc_names=doc_names,
+            s1_backend=eff_s1,
+            env_file=env_file,
+            page_threshold=page_threshold,
+            domain_hint=domain_hint,
+            out_path=out_path,
+        )
+
+    corpus = DocumentCorpus.load(docs_source)
 
     # Stage 1A: Page triage across every page
     flagged_by_doc = screen_contract_pages(
