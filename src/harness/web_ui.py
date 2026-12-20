@@ -815,10 +815,13 @@ def make_handler(app: DidItHappenUIApp) -> type[http.server.BaseHTTPRequestHandl
                 parsed = urlparse(origin)
                 ohost = (parsed.hostname or "").lower()
                 req_host = (self.headers.get("Host") or "").split(":", 1)[0].lower()
-                allowed = ohost in ("127.0.0.1", "localhost", "::1") or (
-                    ohost.endswith(".ts.net") and (not req_host or ohost == req_host)
+                is_local = ohost in ("127.0.0.1", "localhost", "::1")
+                is_private_same_host = bool(req_host and ohost == req_host) and (
+                    ohost.endswith(".ts.net")
+                    or ohost.startswith(("100.", "192.168.", "10.", "172."))
+                    or "." not in ohost
                 )
-                if not allowed:
+                if not (is_local or is_private_same_host):
                     raise PermissionError(f"Cross-origin POST rejected: {origin}")
 
         def do_GET(self) -> None:
