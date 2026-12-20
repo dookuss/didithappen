@@ -558,6 +558,217 @@ class HeuristicBackend(System1Backend):
         return {"model": "heuristic", "answers": answers, "usage": {"input_tokens": 0, "output_tokens": 0}}
 
 
+class ModernBertLocalBackend(System1Backend):
+    """Local offline ModernBERT-large NLI decision backend ($0.00, Apache-2.0).
+
+    Lazy-loads `torch` and `transformers` only when queried so the core harness
+    stays stdlib-only. Supports `.unload()` to release CUDA VRAM cleanly before
+    handing the GPU off to a local Stage 2 LLM (e.g., Ollama on 6 GB VRAM).
+    """
+
+    name: str = "modernbert"
+
+    def __init__(
+        self,
+        model_path: str | None = None,
+        device: str | None = None,
+        max_length: int = 512,
+        batch_size: int = 16,
+    ) -> None:
+        resolved = (
+            model_path
+            or os.environ.get("DIDITHAPPEN_MODERNBERT_PATH")
+            or os.environ.get("MODERNBERT_MODEL_PATH")
+            or str(
+                os.path.expanduser(
+                    "~/.gemini/antigravity/brain/01db8f15-824e-435a-bcc8-128c3e544dbc/scratch/decision_shootout/checkpoints/modernbert_v2_multi"
+                )
+            )
+        )
+        self.model_path = resolved
+        self.requested_device = device or os.environ.get("DIDITHAPPEN_MODERNBERT_DEVICE")
+        self.max_length = max(128, int(max_length))
+        self.batch_size = max(1, int(batch_size))
+        self._tok: Any = None
+        self._model: Any = None
+        self._device: str = "cpu"
+        self._entail_idx: int = 0
+        self._contra_idx: int = 1
+        self._num_labels: int = 2
+
+    def _ensure_loaded(self) -> None:
+        if self._model is not None and self._tok is not None:
+            return
+        import torch
+        from transformers import AutoModelForSequenceClassification, AutoTokenizer
+
+        dev = self.requested_device
+        if not dev:
+            if torch.cuda.is_available():
+                try:
+                    free_bytes, _ = torch.cuda.mem_get_info()
+                    dev = "cuda" if free_bytes >= 1_500 * 1024 * 1024 else "cpu"
+                except Exception:
+                    dev = "cuda"
+            else:
+                dev = "cpu"
+        self._device = dev
+        dtype = torch.float16 if dev.startswith("cuda") else torch.float32
+        self._tok = AutoTokenizer.from_pretrained(self.model_path)
+        try:
+            self._model = AutoModelForSequenceClassification.from_pretrained(
+                self.model_path, dtype=dtype, use_kernels=False
+            ).to(dev)
+        except Exception:
+            if dev.startswith("cuda"):
+                self._device = "cpu"
+                self._model = AutoModelForSequenceClassification.from_pretrained(
+                    self.model_path, dtype=torch.float32, use_kernels=False
+                ).to("cpu")
+            else:
+                raise
+        self._model.eval()
+        id2label = {int(k): str(v).lower() for k, v in (self._model.config.id2label or {}).items()}
+        self._entail_idx = next((idx for idx, lbl in id2label.items() if "entail" in lbl), 0)
+        self._contra_idx = next((idx for idx, lbl in id2label.items() if "contra" in lbl or "not" in lbl), 1)
+        self._num_labels = int(self._model.config.num_labels)
+
+    def unload(self) -> None:
+        """Free model weights and release CUDA VRAM for downstream local LLMs."""
+        if self._model is None and self._tok is None:
+            return
+        self._model = None
+        self._tok = None
+        try:
+            import gc
+            import torch
+
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
+
+    def health(self) -> dict[str, Any]:
+        exists = os.path.exists(self.model_path)
+        return {
+            "status": "ok" if exists else "missing_model",
+            "backend": self.name,
+            "model_path": self.model_path,
+            "loaded": self._model is not None,
+            "device": self._device,
+        }
+
+    def _score_pairs(self, pairs: Sequence[tuple[str, str]], batch_size: int | None = None) -> tuple[list[float], int]:
+        import torch
+        import torch.nn.functional as F
+
+        self._ensure_loaded()
+        bs = max(1, int(batch_size or self.batch_size))
+        probs: list[float] = []
+        total_tokens = 0
+        with torch.no_grad():
+            for i in range(0, len(pairs), bs):
+                chunk = pairs[i : i + bs]
+                premises = [str(st)[:1600] for st, _ in chunk]
+                hyps = [str(q) for _, q in chunk]
+                enc = self._tok(
+                    premises,
+                    hyps,
+                    padding=True,
+                    truncation=True,
+                    max_length=self.max_length,
+                    return_tensors="pt",
+                )
+                total_tokens += int(enc["attention_mask"].sum().item())
+                enc = {k: v.to(self._device) for k, v in enc.items()}
+                logits = self._model(**enc).logits.float()
+                if self._num_labels == 1:
+                    p = torch.sigmoid(logits[:, 0]).cpu().tolist()
+                elif self._num_labels == 2:
+                    p = F.softmax(logits, dim=-1)[:, self._entail_idx].cpu().tolist()
+                else:
+                    pair_logits = torch.stack([logits[:, self._contra_idx], logits[:, self._entail_idx]], dim=-1)
+                    p = F.softmax(pair_logits, dim=-1)[:, 1].cpu().tolist()
+                probs.extend(float(x) for x in p)
+        return probs, total_tokens
+
+    def _estimate_batch_call_counts(self, n_items: int, batch_size: int) -> tuple[int, int]:
+        if n_items <= 0:
+            return 0, 0
+        chunk_size = max(1, int(batch_size))
+        chunks = (n_items + chunk_size - 1) // chunk_size
+        return chunks, chunks
+
+    def query(self, state: str, questions: dict[str, dict[str, Any]]) -> dict[str, Any]:
+        return self.query_batch([state], questions, batch_size=1)[0]
+
+    def query_batch(
+        self,
+        states: Sequence[str],
+        questions: dict[str, dict[str, Any]],
+        batch_size: int = 16,
+    ) -> list[dict[str, Any]]:
+        states_list = list(states)
+        if not states_list:
+            return []
+        per_item_answers: list[dict[str, Any]] = [{} for _ in states_list]
+        total_toks = 0
+
+        for qname, qdef in questions.items():
+            qtype = str(qdef.get("type", "noul")).lower()
+            instr = str(qdef.get("instructions") or qdef.get("statement") or qname)
+            if qtype == "noul":
+                probs, toks = self._score_pairs([(st, instr) for st in states_list], batch_size=batch_size)
+                total_toks += toks
+                for idx, p in enumerate(probs):
+                    per_item_answers[idx][qname] = {
+                        "type": "noul",
+                        "noul": round(p, 4),
+                        "confidence": round(max(p, 1.0 - p), 4),
+                        "answer_confidence": round(max(p, 1.0 - p), 4),
+                    }
+            elif qtype == "choice":
+                criteria = qdef.get("criteria") or {}
+                if isinstance(criteria, dict):
+                    labels = list(criteria.keys())
+                    descs = [f"{instr} Category {k}: {criteria[k]}" for k in labels]
+                else:
+                    labels = [str(c) for c in criteria]
+                    descs = [f"{instr} Category: {k}" for k in labels]
+                if not labels:
+                    labels, descs = ["unknown"], [instr]
+                all_pairs = [(st, d) for st in states_list for d in descs]
+                raw_probs, toks = self._score_pairs(all_pairs, batch_size=batch_size)
+                total_toks += toks
+                k_len = len(labels)
+                for idx in range(len(states_list)):
+                    slice_p = raw_probs[idx * k_len : (idx + 1) * k_len]
+                    denom = sum(slice_p) or 1.0
+                    norm = {lbl: round(val / denom, 4) for lbl, val in zip(labels, slice_p)}
+                    best = max(norm, key=lambda k: norm[k])
+                    per_item_answers[idx][qname] = {
+                        "type": "choice",
+                        "choice": best,
+                        "probabilities": norm,
+                        "confidence": norm[best],
+                        "answer_confidence": norm[best],
+                    }
+            else:
+                for idx in range(len(states_list)):
+                    per_item_answers[idx][qname] = {"type": qtype, "score": 0.0, "confidence": 0.5}
+
+        per_item_toks = total_toks // max(1, len(states_list))
+        return [
+            {
+                "model": "modernbert_v2_multi",
+                "answers": ans,
+                "usage": {"input_tokens": per_item_toks, "output_tokens": 0},
+            }
+            for ans in per_item_answers
+        ]
+
+
 # ---------------------------------------------------------------------------
 # High-level System 1 Client
 # ---------------------------------------------------------------------------
@@ -588,6 +799,8 @@ class System1Client:
             bname = backend.strip().lower()
             if bname == "laya":
                 self.backend = LayaBackend(base_url=base_url, api_key=api_key, timeout_s=timeout_s)
+            elif bname in ("modernbert", "modernbert_local", "modernbert_v2"):
+                self.backend = ModernBertLocalBackend(model_path=base_url)
             elif bname in ("gemini_decision_2", "decision2", "gemini"):
                 self.backend = GeminiDecision2Backend(
                     api_key=api_key, base_url=base_url, timeout_s=timeout_s
@@ -596,7 +809,7 @@ class System1Client:
                 self.backend = HeuristicBackend()
             else:
                 raise ValueError(
-                    f"Unknown System 1 backend {backend!r}. Expected one of: laya, gemini_decision_2, heuristic."
+                    f"Unknown System 1 backend {backend!r}. Expected one of: laya, modernbert, gemini_decision_2, heuristic."
                 )
         self.default_batch_size = max(1, int(default_batch_size))
         self.fail_open_on_error = fail_open_on_error

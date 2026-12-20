@@ -1074,6 +1074,28 @@ class TreeMemory:
             "documents": results,
         }
 
+    def index_pages_map(
+        self,
+        doc_id: str,
+        pages_map: dict[int, str],
+        *,
+        title: str | None = None,
+    ) -> dict[str, Any]:
+        """Index an in-memory `{page_number: text}` map into the lossless O(log N) TOC + FTS5 index."""
+        pages_list = [
+            {"page": int(pno), "text": str(txt or "")}
+            for pno, txt in sorted(pages_map.items())
+        ]
+        res = self._index_single_doc(
+            doc_id,
+            title or doc_id,
+            Path(f"{doc_id}.json"),
+            pages_list,
+            {"source": "in_memory"},
+        )
+        self.conn.commit()
+        return res
+
     def _index_single_doc(
         self,
         resolved_doc_id: str,
