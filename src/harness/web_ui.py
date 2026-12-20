@@ -813,7 +813,12 @@ def make_handler(app: DidItHappenUIApp) -> type[http.server.BaseHTTPRequestHandl
             origin = self.headers.get("Origin")
             if origin:
                 parsed = urlparse(origin)
-                if (parsed.hostname or "").lower() not in ("127.0.0.1", "localhost", "::1"):
+                ohost = (parsed.hostname or "").lower()
+                req_host = (self.headers.get("Host") or "").split(":", 1)[0].lower()
+                allowed = ohost in ("127.0.0.1", "localhost", "::1") or (
+                    ohost.endswith(".ts.net") and (not req_host or ohost == req_host)
+                )
+                if not allowed:
                     raise PermissionError(f"Cross-origin POST rejected: {origin}")
 
         def do_GET(self) -> None:
@@ -872,6 +877,10 @@ def make_handler(app: DidItHappenUIApp) -> type[http.server.BaseHTTPRequestHandl
     return _Handler
 
 
+class _ReusableThreadingHTTPServer(http.server.ThreadingHTTPServer):
+    allow_reuse_address = True
+
+
 def serve_ui(
     *,
     host: str = "127.0.0.1",
@@ -881,7 +890,7 @@ def serve_ui(
 ) -> int:
     """Start the local DidItHappen web UI server."""
     app = DidItHappenUIApp(env_file=env_file)
-    server = http.server.ThreadingHTTPServer((host, int(port)), make_handler(app))
+    server = _ReusableThreadingHTTPServer((host, int(port)), make_handler(app))
     actual_port = server.server_address[1]
     url = f"http://{host}:{actual_port}/"
     print(f"DidItHappen local UI running at {url} (100% offline, Ctrl+C to stop)", flush=True)
