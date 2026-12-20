@@ -25,13 +25,14 @@ class TestDidItHappenWebUI(unittest.TestCase):
         t = threading.Thread(target=server.serve_forever, daemon=True)
         t.start()
         try:
-            # 1. GET / serves zero-CDN HTML
+            # 1. GET / serves zero-CDN HTML with offline ModernBERT v2 + Ollama option
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
             conn.request("GET", "/")
             r = conn.getresponse()
             body = r.read().decode("utf-8")
             self.assertEqual(r.status, 200)
             self.assertIn("DidItHappen", body)
+            self.assertIn("ModernBERT v2 + Ollama", body)
             self.assertNotIn("https://", body)
             conn.close()
 

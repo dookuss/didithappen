@@ -27,10 +27,11 @@ from ._util import atomic_write_text, load_env_file_if_unset
 from .ingest import ingest_folder
 from .proof_packet import render_proof_packet
 from .rulebook import load_rulebook, run_rulebook_audit, validate_rulebook
-from .rulebook_creator import create_rulebook_draft
+from .rulebook_creator import OllamaGenerateClient, create_rulebook_draft
+from .system1 import ModernBertLocalBackend
 
-MAX_SINGLE_FILE_BYTES = 50 * 1024 * 1024  # 50 MiB
-MAX_REQUEST_BYTES = 200 * 1024 * 1024  # 200 MiB
+MAX_SINGLE_FILE_BYTES = 100 * 1024 * 1024  # 100 MiB (handles 250+ page PDFs)
+MAX_REQUEST_BYTES = 250 * 1024 * 1024  # 250 MiB
 ALLOWED_ARTIFACTS = {
     "proof_packet.html": "text/html; charset=utf-8",
     "audit_export.csv": "text/csv; charset=utf-8",
@@ -47,6 +48,41 @@ def sanitize_upload_filename(name: str, fallback: str = "upload.bin") -> str:
     if not cleaned or cleaned in (".", ".."):
         return fallback
     return cleaned[:160]
+
+
+def _detect_local_offline_capabilities() -> dict[str, Any]:
+    """Probe local Ollama (`/api/tags`) and local ModernBERT v2 checkpoint without external calls."""
+    import http.client
+
+    ollama_models: list[str] = []
+    ollama_ok = False
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", 11434, timeout=1.5)
+        conn.request("GET", "/api/tags", headers={"Accept": "application/json"})
+        resp = conn.getresponse()
+        raw = resp.read(2 * 1024 * 1024).decode("utf-8", errors="replace")
+        conn.close()
+        if resp.status == 200:
+            data = json.loads(raw) if raw else {}
+            ollama_models = [str(m.get("name", "")) for m in (data.get("models") or []) if isinstance(m, dict) and m.get("name")]
+            ollama_ok = bool(ollama_models)
+    except Exception:
+        pass
+
+    modernbert_ok = False
+    try:
+        mb = ModernBertLocalBackend()
+        modernbert_ok = mb.health().get("status") == "ok"
+    except Exception:
+        pass
+
+    default_ollama = "qwen2.5-coder:7b" if "qwen2.5-coder:7b" in ollama_models else (ollama_models[0] if ollama_models else "qwen2.5-coder:7b")
+    return {
+        "ollama_ok": ollama_ok,
+        "ollama_models": ollama_models,
+        "default_ollama_model": default_ollama,
+        "modernbert_ok": modernbert_ok,
+    }
 
 
 def _discover_example_rulebooks() -> list[dict[str, str]]:
@@ -195,15 +231,29 @@ class DidItHappenUIApp:
     def handle_create_rulebook(self, payload: dict[str, Any]) -> dict[str, Any]:
         sid = str(payload.get("session_id") or "")
         sess = self._get_session(sid)
-        backend = str(payload.get("backend") or os.environ.get("HARNESS_S1_BACKEND") or "gemini_decision_2")
+        backend = str(payload.get("backend") or os.environ.get("HARNESS_S1_BACKEND") or "modernbert").strip().lower()
+        ollama_model = str(payload.get("ollama_model") or "qwen2.5-coder:7b").strip()
         hint = str(payload.get("hint") or "").strip() or None
         domain_hint = str(payload.get("domain") or "general_audit").strip() or "general_audit"
         out_rb = sess["sess_dir"] / "draft_rulebook.json"
+
+        compile_llm = None
+        extract_llm = None
+        model_arg = "gemini-3.1-pro-preview"
+        if backend in ("modernbert", "heuristic", "laya") or str(payload.get("model") or "").startswith("ollama:"):
+            eff_oll = str(payload.get("model") or f"ollama:{ollama_model}")
+            if not eff_oll.startswith("ollama:"):
+                eff_oll = f"ollama:{eff_oll}"
+            model_arg = eff_oll
+            oll_client = OllamaGenerateClient(model=eff_oll, num_ctx=6144, keep_alive="2m", think=False)
+            compile_llm = oll_client
+            extract_llm = oll_client
 
         draft = create_rulebook_draft(
             sess["docs_db"],
             ledger_db=sess["ledger_db"],
             doc_names=sess["contract_docs"] or None,
+            model=model_arg,
             s1_backend=backend,
             env_file=self.env_file,
             enable_vision=bool(payload.get("enable_vision", False)),
@@ -211,6 +261,8 @@ class DidItHappenUIApp:
             human_preinput=hint,
             domain_hint=domain_hint,
             out_path=out_rb,
+            compile_llm=compile_llm,
+            extract_llm=extract_llm,
         )
         return {
             "ok": len(draft.validation_errors) == 0,
@@ -290,9 +342,11 @@ class DidItHappenUIApp:
         return target.read_bytes(), ALLOWED_ARTIFACTS[filename]
 
     def render_index_html(self) -> str:
+        caps = _detect_local_offline_capabilities()
         meta = {
             "csrf_token": self.csrf_token,
             "has_gemini_key": bool(os.environ.get("GEMINI_API_KEY")),
+            "offline_caps": caps,
             "example_rulebooks": [
                 {"id": x["id"], "title": x["title"], "domain": x["domain"]}
                 for x in self.example_rulebooks
@@ -374,10 +428,12 @@ _UI_HTML_TEMPLATE = """<!DOCTYPE html>
       <div class="controls">
         <span>100% Local · 127.0.0.1</span>
         <select id="backend">
-          <option value="heuristic">Offline · Heuristic</option>
-          <option value="laya">Offline · Laya 421M</option>
-          <option value="gemini_decision_2">Cloud S1 · Gemini Decision 2</option>
+          <option value="modernbert">Offline · ModernBERT v2 + Ollama ($0.00)</option>
+          <option value="heuristic">Offline · Heuristic + Ollama ($0.00)</option>
+          <option value="laya">Offline · Laya 421M + Ollama ($0.00)</option>
+          <option value="gemini_decision_2">Cloud · Gemini API</option>
         </select>
+        <select id="ollama-model" title="Local Ollama model"></select>
         <button id="reset-btn" class="btn hidden" type="button" style="padding:5px 10px;font-size:12px">New audit</button>
       </div>
     </header>
@@ -386,23 +442,23 @@ _UI_HTML_TEMPLATE = """<!DOCTYPE html>
     <main id="p-drop">
       <div class="hero">
         <h1>Check any records against any contract.</h1>
-        <p>Drop your contract PDF and messy spreadsheets/scans. Nothing leaves your machine in offline mode.</p>
+        <p>Drop your contract PDF and messy spreadsheets/scans. Runs 100% offline ($0.00) on your own machine.</p>
       </div>
 
       <div class="grid2">
         <div>
           <label id="z-contract" class="drop">
             <strong>Drop contract or policy</strong>
-            <span>PDF or DOCX</span>
-            <input id="i-contract" type="file" accept=".pdf,.docx,.txt,.md" multiple hidden />
+            <span>PDF, DOCX, TXT, MD, or JSON</span>
+            <input id="i-contract" type="file" accept=".pdf,.docx,.txt,.md,.json" multiple hidden />
           </label>
           <div id="l-contract" class="files"></div>
         </div>
         <div>
           <label id="z-other" class="drop">
             <strong>Drop everything else</strong>
-            <span>XLSX, CSV, OCR PDF, DOCX, JSON</span>
-            <input id="i-other" type="file" accept=".xlsx,.csv,.pdf,.docx,.json,.txt" multiple hidden />
+            <span>CSV, XLSX, SQLite, OCR PDF, DOCX, JSON</span>
+            <input id="i-other" type="file" accept=".xlsx,.csv,.sqlite,.db,.pdf,.docx,.json,.txt" multiple hidden />
           </label>
           <div id="l-other" class="files"></div>
         </div>
@@ -478,7 +534,30 @@ _UI_HTML_TEMPLATE = """<!DOCTYPE html>
     const $ = (id) => document.getElementById(id);
     const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
-    if (BOOT.has_gemini_key) $("backend").value = "gemini_decision_2";
+    const caps = BOOT.offline_caps || {};
+    const oSel = $("ollama-model");
+    const oModels = (caps.ollama_models && caps.ollama_models.length) ? caps.ollama_models : ["qwen2.5-coder:7b"];
+    oModels.forEach((m) => {
+      const opt = document.createElement("option");
+      opt.value = m;
+      opt.textContent = m;
+      oSel.appendChild(opt);
+    });
+    if (caps.default_ollama_model) oSel.value = caps.default_ollama_model;
+
+    if (caps.modernbert_ok && caps.ollama_ok) {
+      $("backend").value = "modernbert";
+    } else if (caps.ollama_ok) {
+      $("backend").value = "heuristic";
+    } else if (BOOT.has_gemini_key) {
+      $("backend").value = "gemini_decision_2";
+    } else {
+      $("backend").value = "heuristic";
+    }
+    const syncOllamaVis = () => oSel.classList.toggle("hidden", $("backend").value === "gemini_decision_2");
+    $("backend").addEventListener("change", syncOllamaVis);
+    syncOllamaVis();
+
     (BOOT.example_rulebooks || []).forEach((rb) => {
       const opt = document.createElement("option");
       opt.value = rb.id;
@@ -550,21 +629,31 @@ _UI_HTML_TEMPLATE = """<!DOCTYPE html>
       $("reset-btn").classList.toggle("hidden", name === "drop");
     }
 
-    function renderGateRules(rb, cov, unmapped) {
+    function renderGateRules(rb, cov, unmapped, checklist, stats) {
       st.rulebook = rb;
       $("rules-card").classList.remove("hidden");
       const rules = rb.rules || [];
+      const chkById = {};
+      (checklist || []).forEach((c) => { chkById[c.rule_id] = c; });
+      const wallTxt = stats && stats.wall_ms ? ` · ${(stats.wall_ms / 1000).toFixed(1)}s · $${Number(stats.total_cost_usd || 0).toFixed(2)}` : "";
       $("cov-line").textContent = cov
-        ? `Screened ${cov.pages_screened}/${cov.pages_total} pages (${cov.page_coverage_pct}%) · ${rules.length} compiled rules · ${(unmapped || []).length} unmapped · 0 silently dropped`
+        ? `Screened ${cov.pages_screened}/${cov.pages_total} pages (${cov.page_coverage_pct}%) · ${rules.length} compiled rules (${cov.verified_rule_citations ?? rules.length} verified quotes) · ${(unmapped || []).length} unmapped${wallTxt}`
         : `${rules.length} rules loaded from ${rb.rulebook_id || "rulebook"}`;
       $("rules-list").innerHTML = rules.map((r) => {
         const cite = r.contract_citation || {};
+        const chk = chkById[r.rule_id] || {};
+        const verBadge = chk.citation_verified === true
+          ? `<span class="ok">✓ Verified PDF quote</span>`
+          : (chk.citation_verified === false ? `<span class="warn">⚠ Unverified quote</span>` : "");
+        const hitsTxt = (chk.dry_run_hits !== undefined)
+          ? ` · <span>${chk.dry_run_hits} preview hit(s) ($${Number(chk.dry_run_exposure_usd || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })})</span>`
+          : "";
         const q = cite.verbatim_quote ? `<div class="quote">“${esc(cite.verbatim_quote)}” — ${esc(cite.clause_ref || "")} p.${esc((cite.pages || []).join(","))}</div>` : "";
         return `
           <label class="rule-row">
             <input type="checkbox" class="rule-chk" value="${esc(r.rule_id)}" checked />
             <div style="flex:1;min-width:0">
-              <div><strong>${esc(r.title || r.rule_id)}</strong> <span class="mono muted">${esc(r.check_type)} · ${esc(r.severity || "medium")}</span></div>
+              <div><strong>${esc(r.title || r.rule_id)}</strong> <span class="mono muted">${esc(r.check_type)} · ${esc(r.severity || "medium")}</span> ${verBadge}<span class="muted">${hitsTxt}</span></div>
               ${q}
             </div>
           </label>`;
@@ -631,10 +720,14 @@ _UI_HTML_TEMPLATE = """<!DOCTYPE html>
     $("btn-auto-rb").addEventListener("click", async () => {
       $("gate-err").classList.add("hidden");
       $("btn-auto-rb").disabled = true;
-      $("gate-status").textContent = "Screening every contract page & compiling verified rules…";
+      $("gate-status").textContent = "Indexing contract into O(log N) Blackboard, running ModernBERT v2 + local Ollama verification…";
       try {
-        const data = await apiPost("/api/create-rulebook", { session_id: st.sid, backend: $("backend").value });
-        renderGateRules(data.rulebook, data.coverage_summary, data.unmapped_clauses);
+        const data = await apiPost("/api/create-rulebook", {
+          session_id: st.sid,
+          backend: $("backend").value,
+          ollama_model: $("ollama-model").value,
+        });
+        renderGateRules(data.rulebook, data.coverage_summary, data.unmapped_clauses, data.human_gate_checklist, data.stats);
         if (data.validation_errors?.length) {
           $("gate-err").textContent = `Validation warnings: ${data.validation_errors.join("; ")}`;
           $("gate-err").classList.remove("hidden");
