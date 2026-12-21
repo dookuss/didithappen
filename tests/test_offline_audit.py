@@ -145,7 +145,7 @@ class OfflineAuditEngineTests(unittest.TestCase):
 
     def test_number_and_verbatim_quote_extractors(self) -> None:
         self.assertEqual(_extract_day_values("within thirty (30) calendar days or 15 business days"), [30, 15])
-        self.assertEqual(_extract_pct_values("markup shall not exceed 10% or 7.5 percent of cost"), [10.0, 7.5])
+        self.assertEqual(_extract_pct_values("markup shall not exceed 10% or 7.5 percent or two (2) percent of cost"), [10.0, 7.5, 2.0])
         self.assertEqual(_extract_dollar_values("cap of $2,000.00 and threshold $150,000"), [2000.0, 150000.0])
 
         with tempfile.TemporaryDirectory() as td:

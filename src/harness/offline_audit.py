@@ -73,7 +73,7 @@ _RE_DAY_VALUE = re.compile(
     r"(five|seven|ten|fifteen|twenty|twenty[- ]one|thirty|forty[- ]five|sixty|ninety|one\s+hundred\s+twenty|one\s+hundred\s+eighty)"
     r"\s*(?:\(\s*(\d{1,3})\s*\)\s*)?(?:calendar\s+|business\s+|working\s+)?days?)\b"
 )
-_RE_PCT_VALUE = re.compile(r"(?i)\b(\d{1,2}(?:\.\d{1,2})?)\s*(?:%|percent\b)")
+_RE_PCT_VALUE = re.compile(r"(?i)\b(\d{1,2}(?:\.\d{1,2})?)\s*(?:\)\s*)?(?:%|percent\b)")
 _RE_DOLLAR_VALUE = re.compile(r"\$\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)\b")
 
 _RE_DEADLINE_CUE = re.compile(
@@ -702,7 +702,9 @@ def _run_boundary_deadline_probe(
             #   - 0 < violators / n <= 0.12 (true tail anomalies, not population noise!)
             #   - tight to compliant bulk: small headroom above max(comp) AND small tail_bloat above p95!
             best_for_pair: list[tuple[float, float, int, int, dict[str, Any]]] = []
-            bloat_cap = max(5.0, 0.25 * dp["p95_days"])
+            # Use p90 as clean-bulk anchor on smaller tables (<=100 rows) so 3-4 traps (>5%) don't land inside p95!
+            bulk_ref_d = dp["p90_days"] if n <= 100 else dp["p95_days"]
+            bloat_cap = max(5.0, 0.25 * bulk_ref_d)
             for dv, ulist in day_clauses_by_val.items():
                 if dv < dp["p80_days"] or dv >= dp["max_days"]:
                     continue
@@ -714,7 +716,7 @@ def _run_boundary_deadline_probe(
                 if v_rate > 0.12:
                     continue
                 gap = min(viol) - max(comp)
-                tail_bloat = max(0.0, max(comp) - dp["p95_days"])
+                tail_bloat = max(0.0, max(comp) - bulk_ref_d)
                 headroom = max(0.0, dv - max(comp))
                 # Rank ALL clauses mentioning `dv` across the entire contract by relevance to (table, date_cols)
                 ranked_u = sorted(
@@ -813,7 +815,7 @@ def _run_boundary_deadline_probe(
     rules: list[dict[str, Any]] = []
     for pkey, clist in by_pair.items():
         chosen = next((c for c in clist if c["cand_id"] in accepted_ids), None)
-        if chosen is None and clist[0]["gap_days"] >= 8.0 and (clist[0]["violators"] / clist[0]["total_rows"]) <= 0.08:
+        if chosen is None and clist[0]["gap_days"] >= 8.0 and (clist[0]["violators"] / clist[0]["total_rows"]) <= 0.10:
             chosen = clist[0]
         if chosen is None:
             continue
@@ -909,7 +911,8 @@ def _run_boundary_cap_probe(
 
             pool_map = pct_clauses if is_pct_col else dol_clauses
             best_for_col: list[tuple[float, float, float, int, float, dict[str, Any]]] = []
-            bloat_cap = max(1.0, 0.20 * abs(nstat["p95"]))
+            bulk_ref_c = nstat["p90"] if n <= 100 else nstat["p95"]
+            bloat_cap = max(1.0, 0.20 * abs(bulk_ref_c))
             for lim, ulist in pool_map.items():
                 if lim < nstat["p80"] or lim >= nstat["max"]:
                     continue
@@ -931,7 +934,7 @@ def _run_boundary_cap_probe(
                     continue
                 if not is_pct_col and any(k in low for k in ("line_amount", "unit_rate")) and rel_gap < 0.25:
                     continue
-                tail_bloat = max(0.0, max(comp) - nstat["p95"])
+                tail_bloat = max(0.0, max(comp) - bulk_ref_c)
                 headroom_ratio = max(0.0, lim - max(comp)) / max(1.0, abs(max(comp)))
                 ranked_u = sorted(
                     ulist,
@@ -1193,15 +1196,14 @@ def _run_fulltable_exclusion_probe(
             except Exception:
                 continue
 
-            # Adaptive zero-FP calibration across the ENTIRE table anchored to the table's own background p98:
-            # When 98%+ of rows score near zero (p98 <= 0.05), a rare outlier tail jumping >=0.15 (>=3x-10x
-            # above background) is unmistakably an excluded expense; on noisier tables, tighten cleanly!
+            # Adaptive zero-FP calibration across the ENTIRE table anchored to the clean bulk p90:
+            # Using p90 (instead of p98) prevents 3-4 traps on a small 120-row table from contaminating the background estimate!
             row_probs = sorted(pmap.get(txt, 0.0) for txt in rendered)
-            p98 = row_probs[min(len(row_probs) - 1, int(len(row_probs) * 0.98))]
+            p90 = row_probs[min(len(row_probs) - 1, int(len(row_probs) * 0.90))]
             ladder: list[tuple[float, float, float]] = []
-            if p98 <= 0.05:
-                ladder.append((max(0.15, round(p98 * 4.0, 2)), 0.70, 0.03))
-            ladder.extend([(0.55, 0.78, 0.04), (0.70, 0.85, 0.06), (0.82, 0.92, 0.08), (0.90, 0.96, 0.10)])
+            if p90 <= 0.05:
+                ladder.append((max(0.18, round(p90 * 5.0, 2)), 0.70, 0.06))
+            ladder.extend([(0.55, 0.78, 0.06), (0.70, 0.85, 0.08), (0.82, 0.92, 0.10), (0.90, 0.96, 0.12)])
             chosen_rev = None
             chosen_hi = None
             for rev_t, hi_t, max_rate in ladder:
