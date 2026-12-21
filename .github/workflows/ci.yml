@@ -21,17 +21,16 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: Install system tools (poppler, tesseract, bubblewrap)
+      - name: Install system tools (poppler, tesseract)
         run: |
           sudo apt-get update
-          sudo apt-get install -y poppler-utils tesseract-ocr bubblewrap
+          sudo apt-get install -y poppler-utils tesseract-ocr
 
-      - name: Run core, security, ingest, rulebook, CLI & MCP tests
+      - name: Run core, security, ingest, rulebook, UI, CLI & MCP tests
         env:
           PYTHONPATH: src
         run: |
           python3 -m unittest discover -s tests -v
-          python3 -m unittest benchmarks/general/test_general_suites.py -v
 
       - name: Build & verify wheel install
         run: |

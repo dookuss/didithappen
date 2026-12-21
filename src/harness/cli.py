@@ -1,15 +1,16 @@
-"""Standalone `local-harness` CLI for DidItHappen / 3-Pillar Local System-1 Harness.
+"""Standalone `didithappen` CLI for DidItHappen Offline Forensic Audit Engine.
 
 Subcommands:
-- `local-harness health`
-- `local-harness ingest <input_dir> --out <output_dir> [--no-ocr] [--json]`
-- `local-harness validate-rulebook --rulebook <rulebook.json|yaml> [--ledger <ingested_ledger.sqlite>]`
-- `local-harness audit-rulebook --rulebook <rulebook.json|yaml> --ledger <ingested_ledger.sqlite> [--docs <documents.sqlite|documents_pages.json>] --out-dir <proof_packet_dir> [--backend gemini_decision_2|laya|heuristic] [--env-file <path>]`
+- `didithappen ui [--port 8765]`
+- `didithappen health`
+- `didithappen ingest <input_dir> --out <output_dir> [--no-ocr] [--json]`
+- `didithappen create-rulebook --docs <documents.sqlite> --ledger <ingested_ledger.sqlite> --out <rulebook.json>`
+- `didithappen validate-rulebook --rulebook <rulebook.json|yaml> [--ledger <ingested_ledger.sqlite>]`
+- `didithappen audit-rulebook --rulebook <rulebook.json|yaml> --ledger <ingested_ledger.sqlite> [--docs <documents.sqlite|documents_pages.json>] --out-dir <proof_packet_dir> [--backend modernbert|gemini_decision_2|laya|heuristic]`
 - `didithappen audit-gmp --workspace <dir> --out <findings.json>`
-- `local-harness classify --db <sqlite> --table <tbl> --col <col> --out-col <col> ...`
-- `local-harness contract-search --pages <contract_pages.json> --query <q>`
-- `local-harness contract-page --pages <contract_pages.json> --page <N>`
-- `local-harness run --arm full_trio --model qwen2.5-coder:3b --workspace <dir> --task "..."`
+- `didithappen classify --db <sqlite> --table <tbl> --col <col> --out-col <col> ...`
+- `didithappen contract-search --pages <contract_pages.json> --query <q>`
+- `didithappen contract-page --pages <contract_pages.json> --page <N>`
 """
 
 from __future__ import annotations
@@ -23,17 +24,14 @@ import sys
 import time
 from typing import Any, Sequence
 
-from ._util import default_external_state_dir, load_env_file_if_unset, validate_url
-from .agent import ARM_3_FULL_TRIO, VALID_ARMS, HarnessAgent, HarnessConfig
+from ._util import load_env_file_if_unset, validate_url
 from .gmp_audit_engine import run_construction_gmp_audit
 from .ingest import ingest_folder
-from .llm_client import OpenAICompatibleClient
 from .proof_packet import render_proof_packet
 from .rulebook import DEFAULT_MAX_ROWS, run_rulebook_audit, validate_rulebook
 from .rulebook_creator import create_rulebook_draft
 from .web_ui import serve_ui
 from .s1_cli import _parse_choices, classify_sqlite_column, score_sqlite_noul
-from .sandbox import _check_bwrap_usable
 from .system1 import System1Client
 from .tree_memory import TreeMemory
 
@@ -85,13 +83,13 @@ def _probe_ollama(ollama_url: str, timeout_s: float = 3.0) -> dict[str, Any]:
 def check_health(
     ollama_url: str = "http://127.0.0.1:11434",
     s1_url: str | None = None,
-    s1_backend: str = "laya",
+    s1_backend: str = "modernbert",
 ) -> dict[str, Any]:
-    """Check local Ollama, System 1 backend, and bubblewrap (`bwrap`)."""
+    """Check local Ollama and System 1 backend health."""
     ollama_status = _probe_ollama(ollama_url)
 
     t0 = time.perf_counter()
-    bname = (s1_backend or "laya").strip().lower()
+    bname = (s1_backend or "modernbert").strip().lower()
     # B-C1: Only forward s1_url when explicitly provided; never poison non-Laya backends with :8797
     resolved_base_url = s1_url if (s1_url is not None and (bname == "laya" or s1_url)) else None
     try:
@@ -113,19 +111,11 @@ def check_health(
             "error": str(exc),
         }
 
-    bwrap_bin = _check_bwrap_usable()
-    bwrap_status = {
-        "ok": bwrap_bin is not None,
-        "available": bwrap_bin is not None,
-        "path": bwrap_bin,
-    }
-
-    overall_ok = bool(ollama_status["ok"] and s1_status["ok"] and bwrap_status["ok"])
+    overall_ok = bool(ollama_status["ok"] and s1_status["ok"])
     return {
         "ok": overall_ok,
         "ollama": ollama_status,
         "system1": s1_status,
-        "bwrap": bwrap_status,
     }
 
 
@@ -240,69 +230,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cp.add_argument("--start-line", type=int, default=1, help="1-indexed start line (default: 1)")
     p_cp.add_argument("--max-lines", type=int, default=1000, help="Max lines to return (default: 1000)")
 
-    # 6. run
-    p_run = sub.add_parser(
-        "run",
-        help="Run the unified 4-arm HarnessAgent over a local workspace",
-    )
-    p_run.add_argument("--arm", default=ARM_3_FULL_TRIO, choices=VALID_ARMS, help="Harness arm")
-    p_run.add_argument("--model", default="qwen2.5-coder:3b", help="OpenAI-compatible / Ollama model")
-    p_run.add_argument(
-        "--base-url",
-        default=os.environ.get("HARNESS_LLM_BASE_URL", "http://127.0.0.1:11434/v1"),
-        help="OpenAI-compatible LLM base URL",
-    )
-    p_run.add_argument(
-        "--api-key",
-        default=None,
-        help="DEPRECATED (leaks in argv): prefer HARNESS_LLM_API_KEY / OPENAI_API_KEY env var or --env-file",
-    )
-    p_run.add_argument(
-        "--env-file",
-        type=Path,
-        default=None,
-        help="Optional .env file providing API keys without command-line exposure",
-    )
-    p_run.add_argument("--workspace", required=True, type=Path, help="Workspace directory")
-    p_run.add_argument("--workspace-rw", action="store_true", help="Allow writes inside workspace")
-    p_run.add_argument("--task", required=True, help="Task instruction prompt")
-    p_run.add_argument("--task-id", default="cli_task", help="Task identifier for receipts.db")
-    p_run.add_argument(
-        "--state-dir",
-        type=Path,
-        default=None,
-        help="External state dir for memory.sqlite and receipts.db (default: XDG external didithappen state dir)",
-    )
-    p_run.add_argument("--contract-pages", type=Path, default=None, help="Optional contract_pages.json path")
-    p_run.add_argument("--max-turns", type=int, default=16, help="Maximum agent turns (default: 16)")
-    p_run.add_argument("--max-tokens", type=int, default=1024, help="Max completion tokens per turn")
-    p_run.add_argument("--temperature", type=float, default=0.0, help="Sampling temperature")
-    p_run.add_argument(
-        "--s1-url",
-        default=None,
-        help="Optional System 1 URL override (Laya defaults to HARNESS_S1_URL or http://127.0.0.1:8797)",
-    )
-    p_run.add_argument("--s1-backend", default="laya", help="System 1 backend (laya|gemini_decision_2|heuristic)")
-    p_run.add_argument("--two-tool", action="store_true", help="Expose legacy 2-tool (bash+expand) schema")
-    p_run.add_argument("--no-bwrap", action="store_true", help="Disable bubblewrap sandbox (requires --i-understand-unsandboxed)")
-    p_run.add_argument(
-        "--i-understand-unsandboxed",
-        action="store_true",
-        help="Explicit acknowledgement required alongside --no-bwrap to execute bash without OS sandboxing",
-    )
-    p_run.add_argument(
-        "--allow-host-network",
-        action="store_true",
-        help="Allow sandboxed commands to access host network (disables --unshare-net; default: off)",
-    )
-    p_run.add_argument(
-        "--s1-unix-socket",
-        type=Path,
-        default=None,
-        help="Optional Unix domain socket path bind-mounted for local System 1 without opening host network",
-    )
-
-    # 7. ingest
+    # 6. ingest
     p_ing = sub.add_parser(
         "ingest",
         help="Universal Messy-Folder Ingester -> SQLite Ledger + FTS5 Document Tree + Data Quality X-Ray",
@@ -603,108 +531,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0 if res.get("ok") else 1
         finally:
             mem.close()
-
-    if args.cmd == "run":
-        if args.no_bwrap and not args.i_understand_unsandboxed:
-            print(
-                json.dumps(
-                    {
-                        "ok": False,
-                        "error": (
-                            "Refusing to run unsandboxed: --no-bwrap requires "
-                            "--i-understand-unsandboxed."
-                        ),
-                    },
-                    indent=2,
-                ),
-                file=sys.stderr,
-            )
-            return 2
-
-        if args.env_file:
-            load_env_file_if_unset(args.env_file)
-
-        if args.api_key:
-            print(
-                "WARNING: Passing --api-key on the command line leaks credentials via process argv "
-                "(ps/proc). Prefer HARNESS_LLM_API_KEY / OPENAI_API_KEY env vars or --env-file.",
-                file=sys.stderr,
-            )
-        resolved_api_key = (
-            args.api_key
-            or os.environ.get("HARNESS_LLM_API_KEY")
-            or os.environ.get("OPENAI_API_KEY")
-        )
-
-        ws = args.workspace.resolve()
-        contract_pages = args.contract_pages
-        if contract_pages is None and (ws / "contract_pages.json").exists():
-            contract_pages = ws / "contract_pages.json"
-        state_dir: Path | None = (
-            args.state_dir.expanduser().resolve() if args.state_dir is not None else None
-        )
-        if state_dir is not None and state_dir.is_relative_to(ws):
-            print(
-                json.dumps(
-                    {
-                        "ok": False,
-                        "error": f"--state-dir ({state_dir}) must be outside workspace ({ws}).",
-                    },
-                    indent=2,
-                ),
-                file=sys.stderr,
-            )
-            return 2
-
-        cfg = HarnessConfig(
-            arm=args.arm,
-            workspace_dir=ws,
-            workspace_rw=bool(args.workspace_rw),
-            state_dir=state_dir,
-            contract_pages_json=contract_pages,
-            max_turns=args.max_turns,
-            use_bwrap=not args.no_bwrap,
-            allow_unsandboxed_fallback=bool(args.no_bwrap and args.i_understand_unsandboxed),
-            allow_host_network=bool(args.allow_host_network),
-            s1_unix_socket=args.s1_unix_socket,
-            s1_url=args.s1_url,
-            s1_backend=args.s1_backend,
-            pure_single_tool=not args.two_tool,
-        )
-        llm = OpenAICompatibleClient(
-            model=args.model,
-            base_url=args.base_url,
-            api_key=resolved_api_key,
-            temperature=args.temperature,
-            max_tokens=args.max_tokens,
-        )
-        agent = HarnessAgent(cfg, llm_client=llm)
-        try:
-            result = agent.run(args.task, task_id=args.task_id)
-            print(
-                json.dumps(
-                    {
-                        "run_id": result.run_id,
-                        "arm": result.arm,
-                        "task_id": result.task_id,
-                        "status": result.status,
-                        "turns": result.turns,
-                        "final_answer": result.final_answer,
-                        "llm_stats": result.llm_stats,
-                        "system1_stats": result.system1_stats,
-                        "memory_stats": result.memory_stats,
-                        "blocked_commands": result.blocked_commands,
-                        "loop_nudges": result.loop_nudges,
-                        "elapsed_ms": result.elapsed_ms,
-                        "receipts_db_path": result.receipts_db_path,
-                    },
-                    indent=2,
-                    ensure_ascii=False,
-                )
-            )
-            return 0
-        finally:
-            agent.close()
 
     if args.cmd == "ingest":
         report = ingest_folder(

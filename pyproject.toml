@@ -37,7 +37,6 @@ Issues = "https://github.com/dookuss/didithappen/issues"
 didithappen = "harness.cli:main"
 didithappen-mcp = "harness.mcp_server:main"
 harness-s1 = "harness.s1_cli:main"
-harness-memory = "harness.memory_cli:main"
 local-harness = "harness.cli:main"
 local-harness-mcp = "harness.mcp_server:main"
 

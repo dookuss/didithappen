@@ -1,4 +1,4 @@
-"""Tests for bwrap ttyname fix, pure 1-tool memory_cli, standalone CLI, and stdio MCP server."""
+"""Tests for standalone CLI and stdio MCP server."""
 
 from __future__ import annotations
 
@@ -20,14 +20,8 @@ if str(SRC_DIR) not in sys.path:
 
 import harness
 from harness import (
-    ARM_2_BASH_TREE_MEMORY,
-    ARM_3_FULL_TRIO,
     AuditReport,
-    BashSandbox,
-    HarnessAgent,
-    HarnessConfig,
     IngestReport,
-    OpenAICompatibleClient,
     System1Client,
     TreeMemory,
     ingest_folder,
@@ -185,220 +179,6 @@ def _create_messy_folder_and_rulebook(base_dir: Path) -> tuple[Path, Path]:
     return messy_dir, rulebook_path
 
 
-class TestBwrapNoTtyNoiseAndSingleToolMode(unittest.TestCase):
-    def test_zero_ttyname_stderr_under_bwrap(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            ws = Path(td) / "workspace"
-            ws.mkdir()
-            sb = BashSandbox(workspace_dir=ws, use_bwrap=True)
-            self.assertTrue(sb.bwrap_available, "Expected bwrap to be available on Linux")
-
-            for cmd in ["echo clean-ok", "python3 -c 'print(6 * 7)'"]:
-                res = sb.run(cmd)
-                self.assertTrue(res.allowed)
-                self.assertTrue(res.used_bwrap)
-                self.assertEqual(res.exit_code, 0)
-                self.assertEqual(res.stderr, "", f"Unexpected stderr under bwrap for {cmd!r}: {res.stderr!r}")
-                self.assertNotIn("ttyname", res.stderr)
-                self.assertNotIn("No such device", res.stderr)
-                self.assertNotIn("[stderr]", res.inline_output)
-
-    def test_pure_single_tool_schema_and_bwrap_memory_cli_expand(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            ws = Path(td) / "workspace"
-            ws.mkdir()
-            needle = "EXACT_SINGLE_TOOL_NEEDLE_$777,888.99"
-            (ws / "big.txt").write_text(
-                "\n".join(
-                    f"LINE_{i}: {needle}" if i == 120 else f"LINE_{i}: filler_text_row_{i}_abcdef"
-                    for i in range(1, 220)
-                )
-                + "\n",
-                encoding="utf-8",
-            )
-
-            seen_tool_names: list[list[str]] = []
-            captured_blob: dict[str, str] = {}
-
-            def mock_transport(
-                url: str, payload: dict[str, Any], headers: dict[str, str], timeout_s: float
-            ) -> dict[str, Any]:
-                tools = payload.get("tools") or []
-                seen_tool_names.append([t["function"]["name"] for t in tools])
-                call_idx = len(seen_tool_names)
-                if call_idx == 1:
-                    return {
-                        "choices": [
-                            {
-                                "message": {
-                                    "role": "assistant",
-                                    "content": "",
-                                    "tool_calls": [
-                                        {
-                                            "id": "tc1",
-                                            "type": "function",
-                                            "function": {
-                                                "name": "bash",
-                                                "arguments": json.dumps({"command": "cat big.txt"}),
-                                            },
-                                        }
-                                    ],
-                                }
-                            }
-                        ]
-                    }
-                if call_idx == 2:
-                    # Extract blob_id from the truncated tool output in messages
-                    last_msg = payload["messages"][-1]["content"]
-                    self.assertIn("python3 -m harness.memory_cli expand --blob-id", last_msg)
-                    import re
-
-                    m = re.search(r"blob_\d{4}_[0-9a-f]{6}", last_msg)
-                    self.assertIsNotNone(m, f"Expected blob_id in {last_msg}")
-                    blob_id = m.group(0)
-                    captured_blob["id"] = blob_id
-                    return {
-                        "choices": [
-                            {
-                                "message": {
-                                    "role": "assistant",
-                                    "content": "",
-                                    "tool_calls": [
-                                        {
-                                            "id": "tc2",
-                                            "type": "function",
-                                            "function": {
-                                                "name": "bash",
-                                                "arguments": json.dumps(
-                                                    {
-                                                        "command": (
-                                                            f"python3 -m harness.memory_cli expand "
-                                                            f"--blob-id {blob_id} --start-line 118 --max-lines 10"
-                                                        )
-                                                    }
-                                                ),
-                                            },
-                                        }
-                                    ],
-                                }
-                            }
-                        ]
-                    }
-                # Turn 3: verify memory_cli output inside bwrap returned the exact needle!
-                last_obs = payload["messages"][-1]["content"]
-                self.assertIn(needle, last_obs)
-                return {
-                    "choices": [
-                        {"message": {"role": "assistant", "content": f"Verified verbatim: {needle}"}}
-                    ]
-                }
-
-            llm = OpenAICompatibleClient(model="mock-3b", base_url="http://mock.local/v1", transport=mock_transport)
-            cfg = HarnessConfig(
-                arm=ARM_2_BASH_TREE_MEMORY,
-                workspace_dir=ws,
-                state_dir=Path(td) / "state",
-                max_inline_chars=450,
-                use_bwrap=True,
-                pure_single_tool=True,
-                text_based_bash=False,
-            )
-            agent = HarnessAgent(cfg, llm_client=llm)
-            try:
-                self.assertEqual([t["function"]["name"] for t in agent._tools_for_arm()], ["bash"])
-                res = agent.run("Find the exact needle in big.txt.", task_id="single_tool_test")
-                self.assertEqual(res.status, "completed")
-                self.assertIn(needle, res.final_answer)
-                self.assertTrue(captured_blob.get("id"))
-                # Every single LLM turn saw ONLY 1 tool: `bash`
-                for names in seen_tool_names:
-                    self.assertEqual(names, ["bash"])
-            finally:
-                agent.close()
-
-            # Verify pure_single_tool=False still exposes 2 tools for backward compatibility
-            cfg_two = HarnessConfig(
-                arm=ARM_3_FULL_TRIO,
-                workspace_dir=ws,
-                state_dir=Path(td) / "state2",
-                s1_backend="heuristic",
-                pure_single_tool=False,
-            )
-            ag_two = HarnessAgent(cfg_two, llm_client=llm)
-            try:
-                self.assertEqual([t["function"]["name"] for t in ag_two._tools_for_arm()], ["bash", "expand"])
-            finally:
-                ag_two.close()
-
-
-class TestMemoryCLI(unittest.TestCase):
-    def test_memory_cli_toc_search_read_page_and_expand(self) -> None:
-        if not CONTRACT_PAGES_PATH.exists():
-            self.skipTest(f"{CONTRACT_PAGES_PATH} not found")
-
-        with tempfile.TemporaryDirectory() as td:
-            db_path = Path(td) / "memory.sqlite"
-            mem = TreeMemory(db_path=db_path, branch_factor=2)
-            mem.index_pages_json(CONTRACT_PAGES_PATH)
-            blob = mem.store_blob("line1\nLINE2_EXACT_BLOB_TOKEN\nline3\n", command="echo test")
-            blob_id = blob["blob_id"]
-            mem.add_turn("tool", f"Turn 1 stored {blob_id} with $12,345.00", tool_name="bash", blob_id=blob_id)
-            mem.add_turn("assistant", "Turn 2 analyzed Section 11.8.4 on page 90.")
-            mem.add_turn("tool", "Turn 3 triggered epoch rollup of turns 1..2.", tool_name="bash")
-            frontier = mem.get_frontier_nodes()
-            self.assertTrue(frontier)
-            node_id = frontier[0]["node_id"]
-            mem.close()
-
-            # 1. toc
-            r_toc = _run_py_module("harness.memory_cli", ["--db", str(db_path), "toc"])
-            self.assertEqual(r_toc.returncode, 0, r_toc.stderr)
-            toc_data = json.loads(r_toc.stdout)
-            self.assertTrue(toc_data["ok"])
-            self.assertGreaterEqual(toc_data["count"], 10)
-
-            # 2. search-contract
-            r_search = _run_py_module(
-                "harness.memory_cli",
-                ["search-contract", "--db", str(db_path), "--query", "Guaranteed Maximum Price mark-up"],
-            )
-            self.assertEqual(r_search.returncode, 0, r_search.stderr)
-            search_data = json.loads(r_search.stdout)
-            self.assertTrue(search_data["ok"])
-            self.assertIn(90, [h["page_number"] for h in search_data["hits"]])
-
-            # 3. read-page (using --pages directly as well)
-            r_page = _run_py_module(
-                "harness.memory_cli",
-                ["read-page", "--pages", str(CONTRACT_PAGES_PATH), "--page", "90"],
-            )
-            self.assertEqual(r_page.returncode, 0, r_page.stderr)
-            page_data = json.loads(r_page.stdout)
-            self.assertTrue(page_data["ok"])
-            self.assertEqual(page_data["page_number"], 90)
-            self.assertIn("11.8.4", page_data["text"])
-
-            # 4. expand blob_id
-            r_blob = _run_py_module(
-                "harness.memory_cli",
-                ["expand", "--db", str(db_path), "--blob-id", blob_id, "--start-line", "1", "--max-lines", "5"],
-            )
-            self.assertEqual(r_blob.returncode, 0, r_blob.stderr)
-            blob_data = json.loads(r_blob.stdout)
-            self.assertTrue(blob_data["ok"])
-            self.assertIn("LINE2_EXACT_BLOB_TOKEN", blob_data["content"])
-
-            # 5. expand node_id
-            r_node = _run_py_module(
-                "harness.memory_cli",
-                ["expand", "--db", str(db_path), "--node-id", node_id],
-            )
-            self.assertEqual(r_node.returncode, 0, r_node.stderr)
-            node_data = json.loads(r_node.stdout)
-            self.assertTrue(node_data["ok"])
-            self.assertIn(blob_id, node_data["blob_ids"])
-
-
 class TestStandaloneCLI(unittest.TestCase):
     def test_cli_health_contract_search_page_and_classify(self) -> None:
         # 1. health
@@ -407,8 +187,6 @@ class TestStandaloneCLI(unittest.TestCase):
         h = json.loads(r_health.stdout)
         self.assertIn("ollama", h)
         self.assertIn("system1", h)
-        self.assertIn("bwrap", h)
-        self.assertTrue(h["bwrap"]["available"])
         laya_up = _laya_reachable()
         if laya_up:
             self.assertTrue(h["system1"]["ok"], f"Expected live Laya :8797 ok: {h}")
@@ -1050,15 +828,7 @@ class TestMCPServerStdio(unittest.TestCase):
             else:
                 os.environ["HARNESS_S1_BACKEND"] = old_env
 
-        # S-C2: CLI `run --no-bwrap` requires `--i-understand-unsandboxed`
         with tempfile.TemporaryDirectory() as td:
-            r_nobwrap = _run_py_module(
-                "harness.cli",
-                ["run", "--workspace", td, "--task", "echo hi", "--no-bwrap"],
-            )
-            self.assertEqual(r_nobwrap.returncode, 2)
-            self.assertIn("--i-understand-unsandboxed", r_nobwrap.stderr)
-
             # B-C3 & A4: CLI `validate-rulebook` and `audit-rulebook --strict` exit non-zero on errored rule
             db_path = Path(td) / "ledger.sqlite"
             conn = sqlite3.connect(str(db_path))
