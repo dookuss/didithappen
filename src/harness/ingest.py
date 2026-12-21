@@ -44,6 +44,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 from ._util import atomic_write_text, sanitize_fts_query
+from .pay_app import extract_pay_apps_from_documents
 
 logger = logging.getLogger(__name__)
 
@@ -2986,6 +2987,7 @@ def ingest_folder(
     _init_documents_db(docs_conn)
 
     all_files = _walk_input_files(in_path, warnings)
+    doc_source_paths: dict[str, Path] = {}
     skipped_count = 0
     error_count = 0
 
@@ -3108,6 +3110,7 @@ def ingest_folder(
         )
 
         doc_summaries.append(ds)
+        doc_source_paths[rel_path] = fpath
         page_dicts = [p.to_dict() for p in pages]
         all_doc_records.append({**ds.to_dict(), "pages": page_dicts})
         all_flat_pages.extend(page_dicts)
@@ -3179,6 +3182,42 @@ def ingest_folder(
                         "warnings": warnings[file_warnings_before:],
                     }
                 )
+
+        # Extract structured AIA G702 / G703 Pay Application tables from PDFs/docs into SQLite
+        if all_flat_pages:
+            g702_rows, g703_rows = extract_pay_apps_from_documents(
+                all_flat_pages,
+                source_paths=doc_source_paths,
+                subprocess_env=_subprocess_env(),
+            )
+            for pa_table_base, pa_rows in (("pay_app_summary", g702_rows), ("pay_app_sov", g703_rows)):
+                if not pa_rows:
+                    continue
+                pa_tname = _make_unique_name(pa_table_base, used_table_names)
+                pa_headers = [k for k in pa_rows[0].keys() if not k.startswith("_")]
+                pa_raw_rows = [
+                    (int(r.get("_source_row") or (idx + 1)), [r.get(h) for h in pa_headers])
+                    for idx, r in enumerate(pa_rows)
+                ]
+                src_label = str(pa_rows[0].get("_source_file") or pa_table_base)
+                col_defs, sq_rows, summary, ent_obs, row_dicts = _prepare_normalized_table(
+                    table_name=pa_tname,
+                    source_file=src_label,
+                    sheet_name="AIA_PDF_EXTRACTED",
+                    raw_headers=pa_headers,
+                    raw_rows=pa_raw_rows,
+                )
+                # Preserve exact per-row _source_file when multiple pay-app PDFs are dropped together
+                for idx_r, r in enumerate(pa_rows):
+                    if idx_r < len(sq_rows):
+                        sq_rows[idx_r] = tuple(list(sq_rows[idx_r][:-2]) + [str(r.get("_source_file") or src_label), int(r.get("_source_row") or (idx_r + 1))])
+                    if idx_r < len(row_dicts):
+                        row_dicts[idx_r]["_source_file"] = str(r.get("_source_file") or src_label)
+                        row_dicts[idx_r]["_source_row"] = int(r.get("_source_row") or (idx_r + 1))
+                _write_table_to_ledger(ledger_conn, pa_tname, col_defs, sq_rows, summary)
+                table_summaries.append(summary)
+                table_row_dicts_map[pa_tname] = row_dicts
+                all_entity_observations.extend(ent_obs)
 
         # Build Vendor / Entity Normalization Table (`_entity_clusters`)
         cluster_rows, cluster_summaries = cluster_entities(all_entity_observations)

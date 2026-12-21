@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from ._util import atomic_write_text, open_readonly_sqlite
+from .pay_app import detect_g703_table_map, synthesize_pay_app_rules
 from .rulebook import DEFAULT_SCHEMA_VERSION, ContractCitation, DocumentCorpus, validate_rulebook
 from .rulebook_creator import (
     _CLAUSE_MUST_KEEP_RE,
@@ -328,7 +329,7 @@ def _profile_table_capabilities(
 
             exp_col = _pick_col_matching(
                 cols,
-                ("billed_total", "claimed_amount", "total_amount", "line_amount", "amount_usd", "total_usd", "amount", "billed", "total"),
+                ("billed_total", "claimed_amount", "work_this_period", "total_amount", "line_amount", "amount_usd", "total_usd", "amount", "billed", "total"),
                 exclude=("pct", "percent", "rate", "qty", "quantity", "hour", "tax", "cap", "budget", "base"),
             )
             consent_col = _pick_col_matching(
@@ -1112,12 +1113,15 @@ def _run_fulltable_exclusion_probe(
 ) -> list[dict[str, Any]]:
     """Scan line-item / expense tables across ALL unique descriptions (NEVER truncated at LIMIT 120!)
     using ModernBERT v2 ($0.00) with adaptive zero-FP threshold calibration."""
-    # Prefer line-item / expense detail tables with rich text descriptions
+    # Prefer line-item / expense detail / AIA G703 SOV tables with rich text descriptions
     target_tables = [
         (tname, tcap)
         for tname, tcap in caps.items()
-        if tcap["text_cols"] and tcap["row_count"] >= 20
-        and any(k in tname.lower() for k in ("line", "item", "expense", "cost", "detail", "entry", "transaction", "ledger"))
+        if tcap["text_cols"]
+        and (
+            (tcap["row_count"] >= 20 and any(k in tname.lower() for k in ("line", "item", "expense", "cost", "detail", "entry", "transaction", "ledger")))
+            or (tcap["row_count"] >= 5 and any(k in tname.lower() for k in ("sov", "pay_app", "schedule_of_values")))
+        )
     ]
     if not target_tables:
         target_tables = [(tname, tcap) for tname, tcap in caps.items() if len(tcap["text_cols"]) >= 2 and tcap["row_count"] >= 20]
@@ -1209,7 +1213,8 @@ def _run_fulltable_exclusion_probe(
             for rev_t, hi_t, max_rate in ladder:
                 flagged_n = sum(1 for p in row_probs if p >= rev_t)
                 rate = flagged_n / len(row_probs)
-                if 0 < flagged_n and rate <= max_rate:
+                small_table_ok = len(row_probs) < 20 and flagged_n <= 2 and max(row_probs) >= 0.70 and rate <= 0.16
+                if 0 < flagged_n and (rate <= max_rate or small_table_ok):
                     chosen_rev, chosen_hi = rev_t, hi_t
                     break
             if chosen_rev is None:
@@ -1287,7 +1292,7 @@ def create_rulebook_draft_offline_schema_driven(
                 cnames = [str(c.get("name") or "") for c in ti.get("columns", [])]
                 descs.append(f"Table: {tn} ({ti.get('row_count', 0)} rows)\nColumns: {', '.join(cnames)}")
             res_t = s1_tbl.noul_batch(items=descs, statement=_TABLE_BOUNCER_STATEMENT, batch_size=16)
-            kept_t = [tn for tn, r in zip(all_tables, res_t) if float(r.probability) >= 0.40]
+            kept_t = [tn for tn, r in zip(all_tables, res_t) if float(r.probability) >= 0.40 or tn in ("pay_app_summary", "pay_app_sov")]
             if kept_t:
                 primary_tables = kept_t
             stats.s1_page_calls += s1_tbl.stats.calls
@@ -1331,11 +1336,21 @@ def create_rulebook_draft_offline_schema_driven(
 
         caps = _profile_table_capabilities(ledger_db, ledger_profile, primary_tables)
 
+        # Identify AIA G702/G703 tables so generic invariants don't double-report pay-app math/caps
+        payapp_tables: set[str] = set()
+        for tn in primary_tables:
+            ti = (ledger_profile.get("tables") or {}).get(tn) or {}
+            tcols = [str(c.get("name") or "") for c in (ti.get("columns") or [])]
+            if tn == "pay_app_summary" or detect_g703_table_map(tn, tcols) is not None:
+                payapp_tables.add(tn)
+        generic_tables = [tn for tn in primary_tables if tn not in payapp_tables]
+        generic_caps = {tn: c for tn, c in caps.items() if tn not in payapp_tables}
+
         # Phase 2: Deterministic Zero-FP Ledger Invariants (Duplicates + Accounting Rollups + Col-vs-Col Caps)
         rules: list[dict[str, Any]] = _synthesize_ledger_invariants(
             ledger_db=ledger_db,
             ledger_profile=ledger_profile,
-            primary_tables=primary_tables,
+            primary_tables=generic_tables,
             clauses=anchor_clauses,
             existing_rules=[],
             contract_doc=primary_doc,
@@ -1347,9 +1362,23 @@ def create_rulebook_draft_offline_schema_driven(
             "verbatim_quote": anchor_clauses[0].verbatim_quote if anchor_clauses else "",
         }
         col_cap_rules, covered_cols = _synthesize_col_vs_col_invariants(
-            ledger_db, caps, cap_units, fallback_cite, corpus, primary_doc
+            ledger_db, generic_caps, cap_units, fallback_cite, corpus, primary_doc
         )
         rules.extend(col_cap_rules)
+
+        # Phase 2b: Deterministic Code-Mode AIA G702/G703 Pay-App & Draw-over-Draw Rules (Blackboard-grounded)
+        rules.extend(
+            synthesize_pay_app_rules(
+                ledger_db=ledger_db,
+                ledger_profile=ledger_profile,
+                primary_tables=primary_tables,
+                all_units=body_units,
+                fallback_cite=fallback_cite,
+                pick_quote_fn=_pick_verbatim_quote,
+                corpus=corpus,
+                primary_doc=primary_doc,
+            )
+        )
 
         # Phase 3: Run ModernBERT v2 Full-Table Exclusions FIRST while GPU VRAM is 100% free (3s on CUDA vs 180s on CPU!),
         # then run Boundary-Grounded Deadlines + Boundary-Grounded Caps via Ollama!

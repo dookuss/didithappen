@@ -734,6 +734,58 @@ _INLINE_JS = r"""(function() {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
 
+  // 1-Click GC / Vendor Dispute Memo Export
+  const disputeBtn = document.getElementById("export-dispute-btn");
+  if (disputeBtn) {
+    disputeBtn.addEventListener("click", function() {
+      const approved = FINDINGS.filter(f => getReview(f.finding_id).status === "approved");
+      const active = approved.length
+        ? approved
+        : FINDINGS.filter(f => getReview(f.finding_id).status !== "dismissed" && f.bucket === "HIGH_CONFIDENCE");
+      const totalDed = active.reduce((acc, f) => acc + Number(f.overcharge_usd || 0), 0);
+      const today = new Date().toISOString().slice(0, 10);
+      const lines = [
+        "PAYMENT APPLICATION / BILLING DISPUTE NOTICE",
+        "Date: " + today,
+        "Audit Reference: " + (REPORT.title || REPORT.rulebook_id || "Contract Compliance Audit"),
+        "Verification Receipt: sha256:" + (REPORT.receipt_sha256 || "n/a"),
+        "Total Disputed / Deducted Amount: " + fmtUsd(totalDed) + " across " + active.length + " item(s)",
+        "",
+        "Dear Contractor / Vendor,",
+        "",
+        "During our contract compliance and pay application review, the following " + active.length + " line item(s) could not be certified for payment as submitted. Please revise and resubmit with supporting documentation or credit adjustments:",
+        ""
+      ];
+      active.forEach((f, idx) => {
+        const cit = f.citation || {};
+        const rev = getReview(f.finding_id);
+        const pages = Array.isArray(cit.pages) && cit.pages.length ? ("p." + cit.pages.join(",")) : "";
+        const quote = cit.verified_quote || cit.claimed_quote || "";
+        lines.push((idx + 1) + ". [" + (f.record_id || f.finding_id) + "] " + fmtUsd(f.overcharge_usd) + " — " + (f.summary || f.category));
+        if (f.formula) lines.push("   Calculation: " + f.formula);
+        if (cit.clause_ref || cit.doc || pages) {
+          lines.push("   Contract Authority: " + [cit.clause_ref, cit.doc, pages].filter(Boolean).join(" | "));
+        }
+        if (quote) lines.push('   Verbatim Quote: "' + quote + '"');
+        if (rev.note) lines.push("   Reviewer Note: " + rev.note);
+        lines.push("");
+      });
+      if (!active.length) {
+        lines.push("No open disputed exceptions selected.");
+      }
+      lines.push("Please confirm revised billing totals prior to disbursement.");
+      const blob = new Blob([lines.join("\r\n")], { type: "text/plain;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = (REPORT.rulebook_id || "audit") + "_dispute_memo.txt";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
+  }
+
   buildFilterPills();
   updateStagedReadout();
   renderTable();
@@ -1395,6 +1447,7 @@ details.rules-footer summary {{
   </div>
   <div class="hdr-actions">
     <span class="staged-readout" id="staged-readout">Approved: <strong>$0.00</strong> (0)</span>
+    <button class="btn" id="export-dispute-btn" type="button" title="Download ready-to-send Contractor/Vendor Dispute Memo">Dispute Memo</button>
     <button class="btn btn-primary" id="export-csv-btn" type="button">Export Reviewed CSV</button>
     <button class="btn" id="theme-btn" type="button" title="Toggle Dark/Light Theme">Dark</button>
   </div>

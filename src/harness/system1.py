@@ -612,17 +612,19 @@ class ModernBertLocalBackend(System1Backend):
                     dev = "cuda" if free_bytes >= 1_500 * 1024 * 1024 else "cpu"
                 except Exception:
                     dev = "cuda"
+            elif getattr(torch.backends, "mps", None) is not None and torch.backends.mps.is_available():
+                dev = "mps"
             else:
                 dev = "cpu"
         self._device = dev
-        dtype = torch.float16 if dev.startswith("cuda") else torch.float32
+        dtype = torch.float16 if dev.startswith(("cuda", "mps")) else torch.float32
         self._tok = AutoTokenizer.from_pretrained(self.model_path)
         try:
             self._model = AutoModelForSequenceClassification.from_pretrained(
                 self.model_path, dtype=dtype, use_kernels=False
             ).to(dev)
         except Exception:
-            if dev.startswith("cuda"):
+            if dev.startswith(("cuda", "mps")):
                 self._device = "cpu"
                 self._model = AutoModelForSequenceClassification.from_pretrained(
                     self.model_path, dtype=torch.float32, use_kernels=False
