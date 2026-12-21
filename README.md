@@ -1,7 +1,7 @@
 # DidItHappen — Zero-Dependency Forensic Document & Ledger Audit Engine
 
 [![CI](https://github.com/dookuss/didithappen/actions/workflows/ci.yml/badge.svg)](https://github.com/dookuss/didithappen/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 
 **DidItHappen** turns chaotic folders of contracts, policies, spreadsheets, bills, and scanned PDFs into deterministic, citation-verified, offline review packets — running **100% locally (`$0.00`)** via **ModernBERT v2 + O(log N) Blackboard + local Ollama** (with zero third-party Python dependencies required for the core SQLite engine). Every flagged violation pins straight to exact math/dates and the verbatim governing PDF page quote.
 
@@ -128,5 +128,9 @@ DidItHappen synthesizes and builds directly on published ideas and open-source w
 - **LOTUS (`arXiv:2407.11418`) & DocETL (`arXiv:2410.12185`)** — Declarative semantic operators over structured tables and LLM-powered document ETL pipelines.
 - **Google [LangExtract](https://github.com/google/langextract)** — Structured extraction grounded in verbatim source spans.
 - **[Great Expectations](https://greatexpectations.io/)** — Declarative expectation suites and data-quality validation reports.
+
+## License
+
+**DidItHappen** is licensed under the **GNU Affero General Public License v3.0 (`AGPL-3.0`)** — see [LICENSE](LICENSE). Free to run locally, audit, and self-host; commercial licensing for closed-source or hosted SaaS embedding is available on request.
 
 See [HANDOFF.md](HANDOFF.md) for operational state, MCP wiring, and architecture map.

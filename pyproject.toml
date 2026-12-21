@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "DidItHappen: Zero-dependency forensic document & ledger audit engine — drop messy contracts and spreadsheets, run deterministic SQL + calibrated System-1 rulebooks, and get offline clickable proof packets pinned to verbatim PDF quotes."
 readme = "README.md"
 requires-python = ">=3.10"
-license = "MIT"
+license = "AGPL-3.0-only"
 license-files = ["LICENSE"]
 authors = [
   { name = "DidItHappen Contributors" }
