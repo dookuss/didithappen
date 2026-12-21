@@ -89,11 +89,74 @@ _RE_EXCLUSION_CUE = re.compile(
     r"(?i)\b(?:not\s+reimbursable|non-?reimbursable|excluded|shall\s+not\s+include|prohibited|"
     r"disallowed|unallowable|not\s+allowable|not\s+payable|home\s+office|general\s+conditions|"
     r"capital\s+expenditure|clerical|secretarial|block\s+billing|entertainment|alcohol|"
-    r"first[- ]class|luxury|personal\s+expense|fines?\s+or\s+penalties|unauthorized|gift|rebate)\b"
+    r"first[- ]class|luxury|personal\s+expense|fines?\s+or\s+penalties|unauthorized|gift|rebate|"
+    r"lobbying|political\s+activity|club\s+memberships?|48\s+cfr|31\.205)\b"
 )
 _RE_CONSENT_CLAUSE = re.compile(
     r"(?i)\b(?:prior\s+written\s+(?:consent|approval)|written\s+(?:consent|approval|authorization)|without\s+(?:prior\s+)?(?:consent|approval))\b"
 )
+_RE_TOC_LEADERS = re.compile(r"(?:\.{4,}|(?:\.\s*){4,}\d+)")
+_COST_EXCLUSION_KEYWORDS = (
+    "reimburs", "unallowable", "disallowed", "non-reimbursable", "not reimbursable",
+    "entertainment", "alcohol", "first class", "first-class", "club membership",
+    "luxury", "personal", "lobbying", "political", "donation", "fines", "penalties",
+    "overhead", "home office", "48 cfr", "31.205", "cost", "expense", "exclude",
+)
+_BILLING_ANCHOR_KEYWORDS = (
+    "invoice", "payment", "progress payment", "billing", "reimburse", "audit",
+    "cap", "not to exceed", "maximum", "records", "books", "payable",
+)
+_NOISE_CAP_CUES = (
+    "voting or economic interest", "voting interest", "ownership interest", "equity irr",
+    "refinancing", "change in control", "transfer of interest", "collateral agent",
+    "election to terminate", "termination will take effect",
+)
+
+
+def _is_toc_unit(text: str) -> bool:
+    """Return True if a clause block is a Table-of-Contents / dotted-leader index page."""
+    raw = (text or "").strip()
+    if not raw:
+        return True
+    if len(_RE_TOC_LEADERS.findall(raw)) >= 2:
+        return True
+    if re.search(r"(?i)^\s*table\s+of\s+contents\b", raw):
+        return True
+    if ".........." in raw:
+        return True
+    return False
+
+
+def _column_context_stems(table: str, col: str) -> set[str]:
+    """Extract informative lowercase word stems from a table and column name for whole-doc clause ranking."""
+    stop = {"usd", "pct", "percent", "date", "sent", "total", "amount", "val", "num", "id", "or", "of", "the", "and"}
+    toks = [t for t in re.split(r"[^a-z0-9]+", f"{table}_{col}".lower()) if len(t) >= 3 and t not in stop]
+    stems: set[str] = set()
+    for t in toks:
+        stems.add(t)
+        if len(t) >= 5:
+            stems.add(t[:5])
+    return stems
+
+
+def _clause_relevance_for_col(text: str, table: str, col: str, mode: str) -> float:
+    """Score how well a candidate contract clause governs `(table, col)` across a long (200+ page) contract."""
+    low = (text or "").lower()
+    stems = _column_context_stems(table, col)
+    stem_hits = sum(1 for st in stems if st in low)
+    score = stem_hits * 4.5
+    if mode == "deadline":
+        score += sum(2.5 for kw in ("notice", "written", "claim", "compensation event", "dispute", "within", "days after", "days of") if kw in low)
+        if any(kw in low for kw in ("extinguished", "barred", "waived", "forfeited", "deadline")):
+            score += 4.0
+    else:
+        score += sum(2.5 for kw in ("not to exceed", "not exceed", "shall not exceed", "maximum", "capped", "cap", "markup", "overhead", "administer", "fee", "cost", "reimburse", "royalty", "retainage", "rate") if kw in low)
+    # Penalize unrelated corporate-governance/termination/financing boilerplate unless table/col mentions it
+    ctx_l = f"{table}_{col}".lower()
+    for noise in _NOISE_CAP_CUES:
+        if noise in low and noise.split()[0] not in ctx_l:
+            score -= 6.0
+    return score
 
 
 def _extract_day_values(text: str) -> list[int]:
@@ -611,10 +674,10 @@ def _run_boundary_deadline_probe(
 ) -> list[dict[str, Any]]:
     """Find exact contractual day-count clauses that sit cleanly on a date pair's compliance boundary,
     then verify semantically with a single laser-focused local LLM check."""
-    # Index EVERY verbatim day-value in the entire contract (zero top_k=10 blind spots!)
+    # Index EVERY verbatim day-value in the entire contract (skipping TOC dotted-leader pages!)
     day_clauses_by_val: dict[int, list[dict[str, Any]]] = {}
     for u in all_units:
-        if not _RE_DEADLINE_CUE.search(u["text"]):
+        if _is_toc_unit(u["text"]) or not _RE_DEADLINE_CUE.search(u["text"]):
             continue
         for dv in _extract_day_values(u["text"]):
             day_clauses_by_val.setdefault(dv, []).append(u)
@@ -637,7 +700,7 @@ def _run_boundary_deadline_probe(
             # Find contractual day limits L sitting strictly in the sharp compliance boundary:
             #   - >=85% of rows satisfy elapsed_days <= L
             #   - 0 < violators / n <= 0.12 (true tail anomalies, not population noise!)
-            #   - sharp jump: compliant max is close to p95 while violators jump clearly above L!
+            #   - tight to compliant bulk: small headroom above max(comp) AND small tail_bloat above p95!
             best_for_pair: list[tuple[float, float, int, int, dict[str, Any]]] = []
             bloat_cap = max(5.0, 0.25 * dp["p95_days"])
             for dv, ulist in day_clauses_by_val.items():
@@ -650,15 +713,18 @@ def _run_boundary_deadline_probe(
                 v_rate = len(viol) / n
                 if v_rate > 0.12:
                     continue
-                # Sharpness score: real contractual ceilings sit right above p95 of the compliant bulk
-                # (max(comp) ≈ p95) with a clean jump to ALL late violators — reject bloated ceilings like 60d
-                # that swallow a 48d outlier far above p95=28d into `comp` whenever a tight boundary exists!
                 gap = min(viol) - max(comp)
                 tail_bloat = max(0.0, max(comp) - dp["p95_days"])
-                for u in ulist[:2]:
-                    txt_l = u["text"].lower()
-                    rel_bonus = sum(1 for kw in ("notice", "written", "claim", "dispute", "cure", "payment", "invoice", "days", "within") if kw in txt_l)
-                    score = gap * 2.0 - tail_bloat * 4.0 + rel_bonus * 3.0 - v_rate * 40.0
+                headroom = max(0.0, dv - max(comp))
+                # Rank ALL clauses mentioning `dv` across the entire contract by relevance to (table, date_cols)
+                ranked_u = sorted(
+                    ulist,
+                    key=lambda u: _clause_relevance_for_col(u["text"], tname, f"{e_col}_{l_col}", "deadline"),
+                    reverse=True,
+                )
+                for u in ranked_u[:2]:
+                    rel_score = _clause_relevance_for_col(u["text"], tname, f"{e_col}_{l_col}", "deadline")
+                    score = gap * 1.5 - tail_bloat * 4.0 - headroom * 2.5 + rel_score - v_rate * 40.0
                     best_for_pair.append((score, tail_bloat, dv, len(viol), u))
 
             if not best_for_pair:
@@ -668,6 +734,13 @@ def _run_boundary_deadline_probe(
             tight = [x for x in best_for_pair if x[1] <= bloat_cap]
             if tight:
                 best_for_pair = tight
+            # If multiple day values separate the EXACT same violator count (e.g., 30d vs 45d when max_comp=27d, min_viol=47d),
+            # keep ONLY the tightest contractual ceiling for that violator count so loose higher limits never hijack the citation!
+            min_dv_by_vcnt: dict[int, int] = {}
+            for _sc, _bloat, dv, v_cnt, _u in best_for_pair:
+                if v_cnt not in min_dv_by_vcnt or dv < min_dv_by_vcnt[v_cnt]:
+                    min_dv_by_vcnt[v_cnt] = dv
+            best_for_pair = [x for x in best_for_pair if x[2] == min_dv_by_vcnt[x[3]]]
             best_for_pair.sort(key=lambda x: x[0], reverse=True)
             # Keep top 2 distinct day values per date pair for LLM confirmation
             seen_dv: set[int] = set()
@@ -806,7 +879,7 @@ def _run_boundary_cap_probe(
     pct_clauses: dict[float, list[dict[str, Any]]] = {}
     dol_clauses: dict[float, list[dict[str, Any]]] = {}
     for u in all_units:
-        if not _RE_CAP_RATE_CUE.search(u["text"]):
+        if _is_toc_unit(u["text"]) or not _RE_CAP_RATE_CUE.search(u["text"]):
             continue
         for pv in _extract_pct_values(u["text"]):
             pct_clauses.setdefault(pv, []).append(u)
@@ -859,13 +932,21 @@ def _run_boundary_cap_probe(
                 if not is_pct_col and any(k in low for k in ("line_amount", "unit_rate")) and rel_gap < 0.25:
                     continue
                 tail_bloat = max(0.0, max(comp) - nstat["p95"])
-                for u in ulist[:2]:
-                    txt_l = u["text"].lower()
-                    rel_bonus = sum(
-                        1 for kw in ("exceed", "cap", "maximum", "limit", "fee", "markup", "royalty", "rate", "retainage", "percent", "share", "charge")
-                        if kw in txt_l
+                headroom_ratio = max(0.0, lim - max(comp)) / max(1.0, abs(max(comp)))
+                ranked_u = sorted(
+                    ulist,
+                    key=lambda u: _clause_relevance_for_col(u["text"], tname, col, "cap"),
+                    reverse=True,
+                )
+                for u in ranked_u[:2]:
+                    rel_score = _clause_relevance_for_col(u["text"], tname, col, "cap")
+                    score = (
+                        rel_gap * 25.0
+                        - (tail_bloat / max(1.0, abs(nstat["p95"]))) * 25.0
+                        - headroom_ratio * 35.0
+                        + rel_score
+                        - v_rate * 50.0
                     )
-                    score = rel_gap * 30.0 - (tail_bloat / max(1.0, abs(nstat["p95"]))) * 25.0 + rel_bonus * 2.5 - v_rate * 50.0
                     best_for_col.append((score, tail_bloat, lim, len(viol), round(rel_gap * 100.0, 1), u))
 
             if not best_for_col:
@@ -873,6 +954,13 @@ def _run_boundary_cap_probe(
             tight_caps = [x for x in best_for_col if x[1] <= bloat_cap]
             if tight_caps:
                 best_for_col = tight_caps
+            # If multiple limits separate the EXACT same violator count (e.g. 10% admin cap vs 15% Equity IRR
+            # when max_comp=9.8% and min_viol=15.2%), keep ONLY the tightest ceiling for that violator count!
+            min_lim_by_vcnt: dict[int, float] = {}
+            for _sc, _bloat, lim, v_cnt, _gp, _u in best_for_col:
+                if v_cnt not in min_lim_by_vcnt or lim < min_lim_by_vcnt[v_cnt]:
+                    min_lim_by_vcnt[v_cnt] = lim
+            best_for_col = [x for x in best_for_col if x[2] == min_lim_by_vcnt[x[3]]]
             best_for_col.sort(key=lambda x: x[0], reverse=True)
             seen_lim: set[float] = set()
             for sc, _bloat, lim, v_cnt, gap_pct, u in best_for_col:
@@ -1004,7 +1092,8 @@ def _run_boundary_cap_probe(
 
 _UNIVERSAL_EXCLUSION_QUESTION = (
     "Does this invoice line item represent an excluded, non-reimbursable, personal, luxury, "
-    "entertainment, or corporate-overhead cost rather than a valid direct contract deliverable?"
+    "entertainment, lobbying, political, fine/penalty, or corporate-overhead cost rather than "
+    "a valid direct contract deliverable?"
 )
 
 
@@ -1032,10 +1121,16 @@ def _run_fulltable_exclusion_probe(
     if not target_tables:
         return []
 
-    # Find best contract exclusion / prohibition clause from the Blackboard
-    excl_cands = [u for u in all_units if _RE_EXCLUSION_CUE.search(u["text"])]
+    # Find best contract exclusion / prohibition clause across the ENTIRE document (no page-80 [:40] cutoff!)
+    excl_cands = [u for u in all_units if not _is_toc_unit(u["text"]) and _RE_EXCLUSION_CUE.search(u["text"])]
     if not excl_cands:
-        excl_cands = all_units[:5]
+        excl_cands = [u for u in all_units if not _is_toc_unit(u["text"])][:5] or all_units[:5]
+
+    def _cost_excl_density(u: dict[str, Any]) -> int:
+        low = u["text"].lower()
+        return sum(1 for kw in _COST_EXCLUSION_KEYWORDS if kw in low)
+
+    excl_cands.sort(key=_cost_excl_density, reverse=True)
 
     # Evict Ollama cleanly so ModernBERT v2 runs on fast CUDA!
     if hasattr(llm, "unload"):
@@ -1045,17 +1140,22 @@ def _run_fulltable_exclusion_probe(
     rules: list[dict[str, Any]] = []
     conn = open_readonly_sqlite(ledger_db, timeout_s=10.0)
     try:
-        # Rank exclusion clauses with ModernBERT v2 to pick the clearest real cost-exclusion citation
+        # Rank top cost-exclusion clauses across the whole document with ModernBERT v2
         best_excl_unit = excl_cands[0]
-        if len(excl_cands) > 1 and s1_backend != "heuristic":
+        top_excl = excl_cands[:60]
+        if len(top_excl) > 1 and s1_backend != "heuristic":
             try:
-                ex_texts = [f"[Page {u['page']}]\n{u['text'][:1000]}" for u in excl_cands[:40]]
+                ex_texts = [f"[Page {u['page']}]\n{u['text'][:1200]}" for u in top_excl]
                 ex_scores = s1.noul_batch(
                     items=ex_texts,
-                    statement="Does this contract clause prohibit or exclude non-reimbursable, overhead, entertainment, luxury, personal, or disallowed expenses?",
+                    statement="Does this contract clause prohibit or exclude non-reimbursable expenses such as overhead, entertainment, luxury travel, club memberships, lobbying, alcohol, fines, or personal costs?",
                     batch_size=32,
                 )
-                best_excl_unit = max(zip(excl_cands[:40], ex_scores), key=lambda pr: float(pr[1].probability))[0]
+                # Blend semantic probability with cost-exclusion keyword density so financing/transfer prohibitions never beat real cost-exclusion lists
+                best_excl_unit = max(
+                    zip(top_excl, ex_scores),
+                    key=lambda pr: float(pr[1].probability) + min(_cost_excl_density(pr[0]), 6) * 0.08,
+                )[0]
             except Exception:
                 pass
 
@@ -1202,8 +1302,14 @@ def create_rulebook_draft_offline_schema_driven(
     primary_doc = (doc_names[0] if doc_names else next(iter(flagged_by_doc.keys()), ""))
 
     try:
-        # Build verified anchor clauses for invariant citations (100% corpus-verified!)
-        cap_units = [u for u in all_units if _RE_CAP_RATE_CUE.search(u["text"])] or all_units[:5]
+        # Build verified anchor clauses for invariant citations (skipping TOC dotted-leader pages!)
+        body_units = [u for u in all_units if not _is_toc_unit(u["text"])] or all_units
+        cap_units = [u for u in body_units if _RE_CAP_RATE_CUE.search(u["text"])] or body_units[:10]
+        cap_units = sorted(
+            cap_units,
+            key=lambda u: sum(1 for kw in _BILLING_ANCHOR_KEYWORDS if kw in u["text"].lower()),
+            reverse=True,
+        )
         anchor_clauses: list[AtomicClause] = []
         for u in cap_units[:15]:
             q_ver = _pick_verbatim_quote(u["text"], corpus=corpus, doc=u["doc"] or primary_doc, page=int(u["page"]))

@@ -131,11 +131,13 @@ def segment_document_clauses(
             rough_blocks.extend(subparts or [p_clean])
 
         # Merge tiny standalone headings/headers into active heading or next block
+        # (never capture Table-of-Contents dotted-leader lines like "ARTICLE 6 ... 17"!)
         idx = 0
         while idx < len(rough_blocks):
             blk = rough_blocks[idx]
             first_line = blk.splitlines()[0].strip() if blk.splitlines() else blk
-            if len(blk) < 110 and _HEADING_RE.match(first_line):
+            is_toc_line = bool(re.search(r"\.{4,}|(?:\.\s*){4,}\d+\s*$", first_line))
+            if not is_toc_line and len(blk) < 110 and _HEADING_RE.match(first_line):
                 current_heading = first_line[:120]
                 # Attach heading to following block if short; skip pure running headers
                 if idx + 1 < len(rough_blocks) and len(blk) < 75:

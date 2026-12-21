@@ -16,6 +16,7 @@ from harness.offline_audit import (
     _extract_day_values,
     _extract_dollar_values,
     _extract_pct_values,
+    _is_toc_unit,
     _pick_verbatim_quote,
     create_rulebook_draft_offline_schema_driven,
 )
@@ -193,6 +194,71 @@ class OfflineAuditEngineTests(unittest.TestCase):
             self.assertEqual(draft.rulebook.get("rulebook_id"), "offline_schema_driven_v2")
             self.assertEqual(draft.validation_errors, [])
             self.assertGreaterEqual(len(draft.rulebook.get("rules") or []), 4)
+
+    def test_long_contract_toc_filter_and_tight_boundary_selection(self) -> None:
+        """Ensure TOC dotted-leader pages are never cited and tighter limits (10%, 30d) beat looser earlier limits (15%, 45d)."""
+        self.assertTrue(_is_toc_unit("TABLE OF CONTENTS\nARTICLE 6. FEES ............ 17\nSection 7.04 Revenue ........ 20"))
+        self.assertFalse(_is_toc_unit("Section 8.01 Monthly progress payments shall include an admin fee not to exceed 10% of costs."))
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            pages = [
+                {
+                    "page": 1,
+                    "text": (
+                        "TABLE OF CONTENTS\n"
+                        "ARTICLE 6. BASE CASE FINANCIAL MODEL ................................ 17\n"
+                        "Section 7.04 Revenue Sharing Payments ................................ 20\n"
+                        "Section 7.05 Concession Fee .......................................... 21\n"
+                    ),
+                },
+                {
+                    "page": 2,
+                    "text": (
+                        "Section 4.02 Refinancing Gain.\n"
+                        "The Developer will not achieve an Equity IRR greater than 15% from refinancing.\n"
+                        "Within 45 days of non-monetary review, the Department may respond.\n"
+                    ),
+                },
+                {
+                    "page": 3,
+                    "text": (
+                        "Section 8.01 Progress Invoices and Admin Markup.\n"
+                        "All progress invoices must reconcile accurately and not exceed approved caps.\n"
+                        "Monthly progress payments include reasonable costs to administer the work not to exceed 10% of direct costs.\n"
+                    ),
+                },
+                {
+                    "page": 4,
+                    "text": (
+                        "Section 14.01 Compensation Event Notice.\n"
+                        "Developer must deliver written notice within 30 days after the occurrence of a Compensation Event.\n"
+                    ),
+                },
+            ]
+            pages_path = tmp / "long_contract.json"
+            pages_path.write_text(json.dumps({"doc_id": "long_contract.pdf", "pages": pages}), encoding="utf-8")
+
+            # Build fixture ledger where compliant claims are <=27d and <=9.8%, while traps are >=48d and >=16%
+            _, db_path = self._build_fixture(tmp)
+            mock_llm = _MockOllamaLLM()
+            draft = create_rulebook_draft_offline_schema_driven(
+                docs_source=pages_path,
+                ledger_db=db_path,
+                llm=mock_llm,
+                s1_backend="heuristic",
+            )
+            self.assertEqual(draft.validation_errors, [])
+            for r in draft.rulebook["rules"]:
+                cite = r["contract_citation"]
+                self.assertNotIn(1, cite["pages"], f"Rule {r['rule_id']} cited TOC page 1!")
+                self.assertNotIn("..........", cite["verbatim_quote"])
+                if r["rule_id"].startswith("BB_DEADLINE_"):
+                    self.assertIn("> 30", r["params"]["sql"])
+                    self.assertEqual(cite["pages"], [4])
+                if r["rule_id"].startswith("BB_CAP_"):
+                    self.assertIn("> 10.01", r["params"]["sql"])
+                    self.assertEqual(cite["pages"], [3])
 
 
 if __name__ == "__main__":
