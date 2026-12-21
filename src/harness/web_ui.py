@@ -269,6 +269,16 @@ class DidItHappenUIApp:
             "session_id": sid,
             "rulebook": draft.rulebook,
             "coverage_summary": draft.coverage_summary,
+            "contract_clauses": [
+                {
+                    "clause_id": getattr(c, "clause_id", ""),
+                    "clause_ref": getattr(c, "clause_ref", ""),
+                    "title": getattr(c, "title", ""),
+                    "pages": list(getattr(c, "pages", []) or []),
+                    "verbatim_quote": getattr(c, "verbatim_quote", ""),
+                }
+                for c in (draft.atomic_clauses or [])
+            ],
             "human_gate_checklist": draft.human_gate_checklist,
             "unmapped_clauses": [u.to_dict() for u in draft.unmapped_clauses],
             "validation_errors": draft.validation_errors,
@@ -532,8 +542,13 @@ _UI_HTML_TEMPLATE = r"""<!DOCTYPE html>
     /* Collapsible Rules Drawer */
     .rules-drawer {
       padding: 14px 24px 16px; background: var(--subtle); border-bottom: 1px solid var(--border);
-      max-height: 280px; overflow-y: auto;
+      max-height: 360px; overflow-y: auto;
     }
+    .clauses-drop { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
+    .clauses-drop summary { cursor: pointer; font-size: 12px; font-weight: 600; color: var(--muted); }
+    .clause-row { padding: 7px 0; border-top: 1px solid var(--border); font-size: 12px; }
+    .clause-row:first-of-type { border-top: 0; }
+    .clause-q { color: var(--muted); font-style: italic; margin-top: 2px; }
     .rules-drawer-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
     .rule-item {
       display: flex; align-items: flex-start; gap: 10px; padding: 7px 0;
@@ -695,7 +710,7 @@ _UI_HTML_TEMPLATE = r"""<!DOCTYPE html>
         <span id="res-meta" class="res-meta"></span>
       </div>
       <div class="res-actions">
-        <button id="btn-rules-toggle" class="btn sm" type="button">Rules (0)</button>
+        <button id="btn-rules-toggle" class="btn sm" type="button">Checks Triggered (0)</button>
         <a id="a-html" class="btn sm" target="_blank" rel="noopener">Full Packet</a>
         <a id="a-csv" class="btn sm" download="audit_export.csv">CSV</a>
         <button id="btn-dispute" class="btn primary sm" type="button">Dispute Memo</button>
@@ -704,10 +719,14 @@ _UI_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
     <div id="rules-drawer" class="rules-drawer hidden">
       <div class="rules-drawer-top">
-        <strong style="font-size:12.5px">Rules Checked — uncheck any rule to hide it and re-run</strong>
+        <strong style="font-size:12.5px">Billing Checks Triggered — uncheck any rule to hide it and re-run</strong>
         <button id="btn-rerun" class="btn primary sm" type="button">Re-run Selected</button>
       </div>
       <div id="rules-list"></div>
+      <details id="clauses-drop" class="clauses-drop hidden">
+        <summary id="clauses-sum">Other Key Contract Clauses Read (0)</summary>
+        <div id="clauses-list" style="margin-top:6px"></div>
+      </details>
     </div>
 
     <div class="split">
@@ -735,6 +754,8 @@ _UI_HTML_TEMPLATE = r"""<!DOCTYPE html>
       sid: null,
       rulebook: null,
       customRulebook: null,
+      coverage: null,
+      contractClauses: [],
       audit: null,
       findings: [],
       reviews: {},        // finding_id -> { status: "pending"|"dispute"|"ignored", note: "" }
@@ -896,6 +917,8 @@ _UI_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
         setStep(2);
         let rb = st.customRulebook;
+        st.coverage = null;
+        st.contractClauses = [];
         if (!rb) {
           const draft = await apiPost("/api/create-rulebook", {
             session_id: st.sid,
@@ -903,6 +926,8 @@ _UI_HTML_TEMPLATE = r"""<!DOCTYPE html>
             ollama_model: $("ollama-model").value,
           });
           rb = draft.rulebook;
+          st.coverage = draft.coverage_summary || null;
+          st.contractClauses = draft.contract_clauses || [];
         }
         st.rulebook = rb;
         if (!rb || !(rb.rules || []).length) {
@@ -939,12 +964,24 @@ _UI_HTML_TEMPLATE = r"""<!DOCTYPE html>
       st.selectedIdx = 0;
 
       const rules = (st.rulebook && st.rulebook.rules) || [];
-      $("btn-rules-toggle").textContent = `Rules (${rules.length})`;
+      $("btn-rules-toggle").textContent = `Checks Triggered (${rules.length})`;
       $("rules-list").innerHTML = rules.map((r) => `
         <label class="rule-item">
           <input type="checkbox" class="rule-chk" value="${esc(r.rule_id)}" checked />
           <div><strong>${esc(r.title || r.rule_id)}</strong><div class="sub-hint">${esc((r.contract_citation || {}).clause_ref || "")}</div></div>
         </label>`).join("");
+
+      const clauses = st.contractClauses || [];
+      if (clauses.length) {
+        $("clauses-drop").classList.remove("hidden");
+        $("clauses-sum").textContent = `All Key Contract Clauses Read (${clauses.length} clauses across ${st.coverage?.pages_total || "all"} pages)`;
+        $("clauses-list").innerHTML = clauses.map((c) => {
+          const pg = Array.isArray(c.pages) && c.pages.length ? `p.${c.pages.join(",")}` : "";
+          return `<div class="clause-row"><strong>${esc(c.clause_ref || c.title || "Clause")}</strong> <span class="sub-hint">${esc(pg)}</span>${c.verbatim_quote ? `<div class="clause-q">“${esc(c.verbatim_quote)}”</div>` : ""}</div>`;
+        }).join("");
+      } else {
+        $("clauses-drop").classList.add("hidden");
+      }
 
       $("a-html").href = aud.artifact_urls.html;
       $("a-csv").href = aud.artifact_urls.csv;
@@ -969,9 +1006,10 @@ _UI_HTML_TEMPLATE = r"""<!DOCTYPE html>
       $("res-amt").textContent = `${fmtUsd(total)} to dispute`;
       const ver = st.audit?.verified_citations_count ?? 0;
       const tot = st.findings.length;
+      const pgTxt = st.coverage?.pages_total ? `${st.coverage.pages_total} pages scanned · ` : "";
       $("res-meta").textContent = tot
-        ? `${tot} issue${tot === 1 ? "" : "s"} found · ${ver} verified contract quote${ver === 1 ? "" : "s"} · ${(Number(st.audit?.runtime_ms || 0) / 1000).toFixed(1)}s`
-        : "No billing issues found.";
+        ? `${pgTxt}${tot} issue${tot === 1 ? "" : "s"} found · ${ver} verified contract quote${ver === 1 ? "" : "s"} · ${(Number(st.audit?.runtime_ms || 0) / 1000).toFixed(1)}s`
+        : `${pgTxt}No billing issues found.`;
     }
 
     function renderIssueList() {
