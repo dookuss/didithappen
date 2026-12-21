@@ -32,9 +32,9 @@ class TestDidItHappenWebUI(unittest.TestCase):
             body = r.read().decode("utf-8")
             self.assertEqual(r.status, 200)
             self.assertIn("DidItHappen", body)
-            self.assertIn("Private Local Mode ($0.00)", body)
+            self.assertIn("Private · Offline ($0.00)", body)
+            self.assertIn("Check My Bills", body)
             self.assertIn("ModernBERT v2 + Ollama", body)
-            self.assertIn("drop-prog", body)
             self.assertNotIn("https://", body)
             conn.close()
 
@@ -106,6 +106,7 @@ class TestDidItHappenWebUI(unittest.TestCase):
             self.assertEqual(aud_res["high_confidence_count"], 1)
             self.assertAlmostEqual(aud_res["total_flagged_exposure_usd"], 300.0, places=2)
             self.assertEqual(aud_res["verified_citations_count"], 1)
+            self.assertEqual(len(aud_res["findings"]), 1)
             conn.close()
 
             # 4. Download real proof_packet.html artifact

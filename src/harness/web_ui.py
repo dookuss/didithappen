@@ -311,9 +311,11 @@ class DidItHappenUIApp:
             env_file=self.env_file,
         )
         render_proof_packet(report, sess["out_dir"])
+        report_dict = report.to_dict()
         return {
             "ok": report.failed_rules_count == 0,
             "session_id": sid,
+            "title": report_dict.get("title") or rb_to_run.get("title") or "Contract Audit",
             "records_scanned": report.records_scanned,
             "high_confidence_count": report.high_confidence_count,
             "needs_review_count": report.needs_review_count,
@@ -325,6 +327,8 @@ class DidItHappenUIApp:
             "runtime_ms": round(report.runtime_ms, 2),
             "s1_estimated_cost_usd": round(report.s1_estimated_cost_usd, 6),
             "receipt_sha256": report.receipt_sha256,
+            "findings": report_dict.get("findings") or [],
+            "rule_summaries": report_dict.get("rule_summaries") or [],
             "artifact_urls": {
                 "html": f"/api/session/{sid}/artifact/proof_packet.html",
                 "csv": f"/api/session/{sid}/artifact/audit_export.csv",
@@ -361,233 +365,499 @@ class DidItHappenUIApp:
         return _UI_HTML_TEMPLATE.replace("__BOOT_META__", safe_meta)
 
 
-_UI_HTML_TEMPLATE = """<!DOCTYPE html>
+_UI_HTML_TEMPLATE = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>DidItHappen — Local Forensic Audit</title>
+  <title>DidItHappen</title>
   <style>
     :root {
       color-scheme: light dark;
-      --bg: #fafafa; --card: #ffffff; --border: #e5e7eb; --fg: #111827; --muted: #6b7280;
-      --primary: #111827; --primary-fg: #ffffff; --ok: #059669; --warn: #d97706; --err: #dc2626;
+      --bg: #fafaf9; --surface: #ffffff; --subtle: #f4f4f2; --border: #e7e5e4; --border-strong: #d6d3d1;
+      --fg: #18181b; --muted: #71717a; --faint: #a1a1aa;
+      --accent: #18181b; --accent-fg: #ffffff;
+      --ok: #15803d; --ok-bg: #f0fdf4; --warn: #b45309; --warn-bg: #fffbeb;
+      --err: #b91c1c; --err-bg: #fef2f2;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
     }
     @media (prefers-color-scheme: dark) {
       :root {
-        --bg: #0b0d12; --card: #13161e; --border: #232836; --fg: #f3f4f6; --muted: #9ca3af;
-        --primary: #f3f4f6; --primary-fg: #0b0d12; --ok: #34d399; --warn: #fbbf24; --err: #f87171;
+        --bg: #0c0c0e; --surface: #141417; --subtle: #1c1c21; --border: #27272a; --border-strong: #3f3f46;
+        --fg: #f4f4f5; --muted: #a1a1aa; --faint: #71717a;
+        --accent: #f4f4f5; --accent-fg: #09090b;
+        --ok: #4ade80; --ok-bg: #052e16; --warn: #fbbf24; --warn-bg: #2e1f05;
+        --err: #f87171; --err-bg: #2a0d0d;
       }
     }
     * { box-sizing: border-box; }
-    body { margin: 0; font: 14px/1.5 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: var(--bg); color: var(--fg); }
-    .wrap { max-width: 1080px; margin: 0 auto; padding: 28px 20px 64px; }
-    header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-bottom: 24px; }
-    .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 15px; cursor: pointer; background: none; border: 0; color: inherit; padding: 0; }
-    .mark { width: 28px; height: 28px; border-radius: 8px; background: var(--primary); color: var(--primary-fg); display: inline-flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; }
-    .controls { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--muted); }
-    select, input[type=text] { background: var(--card); color: var(--fg); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-size: 12px; }
-    .hero { text-align: center; max-width: 540px; margin: 18px auto 28px; }
-    .hero h1 { font-size: 24px; letter-spacing: -0.02em; margin: 0 0 8px; }
-    .hero p { margin: 0; color: var(--muted); font-size: 13px; }
-    .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; max-width: 780px; margin: 0 auto; }
-    .drop { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; border: 1.5px dashed var(--border); border-radius: 16px; background: var(--card); padding: 38px 20px; cursor: pointer; transition: border-color .15s, transform .15s; }
-    .drop:hover, .drop.over { border-color: var(--primary); transform: scale(1.01); }
-    .drop strong { font-size: 14px; margin-bottom: 4px; }
-    .drop span { font-size: 12px; color: var(--muted); }
-    .files { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
-    .chip { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); font-size: 12px; }
-    .chip button { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 14px; }
-    .chip button:hover { color: var(--err); }
-    .actions { display: flex; flex-direction: column; align-items: center; gap: 12px; margin-top: 24px; }
-    .btn { border: 1px solid var(--border); background: var(--card); color: var(--fg); border-radius: 10px; padding: 9px 16px; font-size: 13px; font-weight: 600; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
-    .btn.primary { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
-    .btn:disabled { opacity: 0.4; cursor: not-allowed; }
-    .card { border: 1px solid var(--border); border-radius: 14px; background: var(--card); padding: 20px; }
+    html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: 14px/1.5 var(--sans); -webkit-font-smoothing: antialiased; }
+    .num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
     .hidden { display: none !important; }
-    .errbox { margin-top: 14px; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--err); color: var(--err); font-size: 12px; }
-    .rule-row { display: flex; align-items: flex-start; gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--border); }
-    .rule-row:last-child { border-bottom: 0; }
-    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
-    .muted { color: var(--muted); font-size: 12px; }
-    .ok { color: var(--ok); }
-    .warn { color: var(--warn); }
-    .quote { margin: 6px 0 0; padding: 8px 10px; border-left: 2px solid var(--ok); background: var(--bg); border-radius: 6px; font-size: 12px; font-style: italic; }
-    .topbar-res { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
-    iframe.packet { width: 100%; height: 76vh; border: 1px solid var(--border); border-radius: 14px; background: #fff; }
-    .row-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-    .pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--card); font-size: 12px; color: var(--fg); }
-    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); display: inline-block; }
-    details.adv { position: relative; }
-    details.adv summary { list-style: none; cursor: pointer; padding: 4px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--muted); font-size: 12px; }
-    details.adv summary::-webkit-details-marker { display: none; }
-    details.adv .adv-pop { position: absolute; right: 0; top: 32px; z-index: 20; min-width: 260px; padding: 12px; border-radius: 12px; border: 1px solid var(--border); background: var(--card); box-shadow: 0 8px 24px rgba(0,0,0,.14); display: flex; flex-direction: column; gap: 8px; }
-    .prog-wrap { width: 100%; max-width: 520px; margin-top: 8px; }
-    .prog-bar { height: 6px; border-radius: 999px; background: var(--border); overflow: hidden; }
-    .prog-fill { height: 100%; width: 35%; border-radius: 999px; background: var(--primary); animation: slide 1.3s ease-in-out infinite; }
-    @keyframes slide { 0% { transform: translateX(-110%); } 100% { transform: translateX(310%); } }
-    .prog-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 6px; font-size: 12px; color: var(--muted); }
+
+    /* Top Bar */
+    header {
+      position: sticky; top: 0; z-index: 30;
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      height: 54px; padding: 0 24px;
+      background: var(--bg); border-bottom: 1px solid var(--border);
+    }
+    .brand {
+      display: inline-flex; align-items: center; gap: 9px;
+      background: none; border: 0; padding: 0; color: inherit; cursor: pointer;
+      font-weight: 600; font-size: 14px; letter-spacing: -0.01em;
+    }
+    .mark {
+      width: 24px; height: 24px; border-radius: 6px;
+      background: var(--accent); color: var(--accent-fg);
+      display: inline-flex; align-items: center; justify-content: center;
+      font-size: 11px; font-weight: 700; letter-spacing: -0.03em;
+    }
+    .hdr-right { display: flex; align-items: center; gap: 10px; }
+    .status-pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      font-size: 12px; color: var(--muted); padding: 4px 10px;
+      border-radius: 999px; border: 1px solid var(--border); background: var(--surface);
+    }
+    .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); }
+    details.gear { position: relative; }
+    details.gear summary {
+      list-style: none; cursor: pointer; padding: 5px 10px; border-radius: 8px;
+      border: 1px solid var(--border); background: var(--surface); color: var(--muted); font-size: 12px;
+    }
+    details.gear summary::-webkit-details-marker { display: none; }
+    details.gear summary:hover { color: var(--fg); border-color: var(--border-strong); }
+    .gear-pop {
+      position: absolute; right: 0; top: 34px; z-index: 40; width: 270px;
+      padding: 14px; border-radius: 12px; border: 1px solid var(--border);
+      background: var(--surface); box-shadow: 0 12px 32px rgba(0,0,0,.12);
+      display: flex; flex-direction: column; gap: 10px;
+    }
+    .gear-pop label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .gear-pop select {
+      width: 100%; padding: 7px 9px; border-radius: 8px;
+      border: 1px solid var(--border); background: var(--bg); color: var(--fg); font-size: 12px;
+    }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      padding: 8px 14px; border-radius: 8px; font-size: 13px; font-weight: 500;
+      border: 1px solid var(--border); background: var(--surface); color: var(--fg);
+      cursor: pointer; text-decoration: none; transition: border-color .12s, background .12s, opacity .12s;
+      white-space: nowrap;
+    }
+    .btn:hover:not(:disabled) { border-color: var(--border-strong); background: var(--subtle); }
+    .btn.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+    .btn.primary:hover:not(:disabled) { opacity: 0.9; background: var(--accent); }
+    .btn.sm { padding: 5px 10px; font-size: 12px; }
+    .btn.ok { color: var(--ok); border-color: var(--ok); background: var(--ok-bg); }
+    .btn.ghost { border-color: transparent; background: transparent; color: var(--muted); }
+    .btn.ghost:hover { color: var(--fg); background: var(--subtle); }
+    .btn:disabled { opacity: 0.35; cursor: not-allowed; }
+    .kbd {
+      font-family: var(--mono); font-size: 10px; padding: 1px 5px; border-radius: 4px;
+      border: 1px solid currentColor; opacity: 0.55; margin-left: 2px;
+    }
+
+    /* Phase 1: Single Calm Drop Screen */
+    .center-stage { max-width: 620px; margin: 0 auto; padding: 64px 20px 80px; }
+    .hero { text-align: center; margin-bottom: 28px; }
+    .hero h1 { margin: 0 0 8px; font-size: 26px; font-weight: 600; letter-spacing: -0.025em; }
+    .hero p { margin: 0; font-size: 14px; color: var(--muted); }
+
+    .dropzone {
+      position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      text-align: center; padding: 48px 24px; border-radius: 16px;
+      border: 1.5px dashed var(--border-strong); background: var(--surface);
+      cursor: pointer; transition: border-color .15s, background .15s;
+    }
+    .dropzone:hover, .dropzone.over { border-color: var(--accent); background: var(--subtle); }
+    .drop-icon {
+      width: 38px; height: 38px; border-radius: 10px; margin-bottom: 12px;
+      background: var(--subtle); border: 1px solid var(--border);
+      display: inline-flex; align-items: center; justify-content: center; font-size: 18px; color: var(--muted);
+    }
+    .dropzone strong { font-size: 14px; font-weight: 600; margin-bottom: 4px; }
+    .dropzone span { font-size: 12px; color: var(--muted); }
+
+    .file-list { margin-top: 14px; display: flex; flex-direction: column; gap: 6px; }
+    .file-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 8px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface);
+      font-size: 13px;
+    }
+    .file-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .role-tag {
+      font-size: 11px; font-weight: 500; padding: 2px 8px; border-radius: 999px;
+      border: 1px solid var(--border); background: var(--subtle); color: var(--fg); cursor: pointer;
+    }
+    .role-tag.contract { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+    .rm-btn { border: 0; background: none; color: var(--faint); cursor: pointer; font-size: 16px; padding: 0 4px; }
+    .rm-btn:hover { color: var(--err); }
+
+    .cta-row { margin-top: 22px; display: flex; flex-direction: column; align-items: center; gap: 12px; }
+    .cta-row .btn.primary { width: 100%; max-width: 280px; padding: 11px 20px; font-size: 14px; border-radius: 10px; }
+    .sub-hint { font-size: 12px; color: var(--faint); }
+    .errbox {
+      width: 100%; margin-top: 12px; padding: 10px 14px; border-radius: 10px;
+      border: 1px solid var(--err); background: var(--err-bg); color: var(--err); font-size: 12.5px;
+    }
+
+    /* Phase 2: Calm 3-Step Auto Progress */
+    .progress-card {
+      margin-top: 40px; padding: 28px; border-radius: 16px;
+      border: 1px solid var(--border); background: var(--surface);
+    }
+    .prog-track { height: 3px; border-radius: 999px; background: var(--border); overflow: hidden; margin-bottom: 22px; }
+    .prog-fill { height: 100%; width: 32%; background: var(--accent); border-radius: 999px; animation: glide 1.2s ease-in-out infinite; }
+    @keyframes glide { 0% { transform: translateX(-110%); } 100% { transform: translateX(330%); } }
+    .step-row { display: flex; align-items: center; justify-content: space-between; padding: 9px 0; font-size: 13.5px; color: var(--faint); }
+    .step-row.active { color: var(--fg); font-weight: 500; }
+    .step-row.done { color: var(--ok); }
+    .step-left { display: flex; align-items: center; gap: 10px; }
+
+    /* Phase 3: Linear / Mercury Split-View Results */
+    .results-shell { display: flex; flex-direction: column; height: calc(100vh - 54px); }
+    .res-bar {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 14px 24px; background: var(--surface); border-bottom: 1px solid var(--border);
+    }
+    .res-hero { display: flex; align-items: baseline; flex-wrap: wrap; gap: 12px; }
+    .res-amount { font-size: 22px; font-weight: 600; letter-spacing: -0.02em; }
+    .res-meta { font-size: 12.5px; color: var(--muted); }
+    .res-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+    /* Collapsible Rules Drawer */
+    .rules-drawer {
+      padding: 14px 24px 16px; background: var(--subtle); border-bottom: 1px solid var(--border);
+      max-height: 280px; overflow-y: auto;
+    }
+    .rules-drawer-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+    .rule-item {
+      display: flex; align-items: flex-start; gap: 10px; padding: 7px 0;
+      border-top: 1px solid var(--border); font-size: 12.5px;
+    }
+    .rule-item:first-child { border-top: 0; }
+
+    /* Split Panes */
+    .split { display: grid; grid-template-columns: minmax(300px, 40%) 1fr; flex: 1; min-height: 0; }
+    @media (max-width: 820px) { .split { grid-template-columns: 1fr; } }
+
+    .pane-list {
+      border-right: 1px solid var(--border); background: var(--bg);
+      display: flex; flex-direction: column; min-height: 0;
+    }
+    .list-filters {
+      display: flex; align-items: center; gap: 6px; padding: 10px 14px;
+      border-bottom: 1px solid var(--border); background: var(--surface); overflow-x: auto;
+    }
+    .fpill {
+      padding: 4px 10px; border-radius: 999px; font-size: 12px;
+      border: 1px solid transparent; background: transparent; color: var(--muted); cursor: pointer;
+    }
+    .fpill:hover { background: var(--subtle); color: var(--fg); }
+    .fpill.on { background: var(--accent); color: var(--accent-fg); }
+    .list-scroll { overflow-y: auto; flex: 1; padding: 8px; display: flex; flex-direction: column; gap: 4px; }
+
+    .issue-card {
+      text-align: left; width: 100%; padding: 12px 14px; border-radius: 10px;
+      border: 1px solid transparent; background: transparent; color: inherit; cursor: pointer;
+      transition: background .1s, border-color .1s;
+    }
+    .issue-card:hover { background: var(--surface); border-color: var(--border); }
+    .issue-card.sel { background: var(--surface); border-color: var(--border-strong); box-shadow: 0 1px 3px rgba(0,0,0,.04); }
+    .issue-card.dim { opacity: 0.45; }
+    .ic-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 3px; }
+    .ic-amt { font-weight: 600; font-size: 14px; }
+    .ic-title { font-size: 13px; font-weight: 500; color: var(--fg); margin-bottom: 4px; }
+    .ic-sub { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; color: var(--muted); }
+    .sev-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-right: 6px; }
+    .sev-high { background: var(--err); }
+    .sev-med { background: var(--warn); }
+    .badge {
+      font-size: 10.5px; font-weight: 600; padding: 1px 7px; border-radius: 999px;
+      border: 1px solid var(--border); color: var(--muted);
+    }
+    .badge.dispute { color: var(--ok); background: var(--ok-bg); border-color: transparent; }
+    .badge.ignored { color: var(--faint); }
+
+    /* Right Detail Pane */
+    .pane-detail { overflow-y: auto; padding: 28px 32px 48px; background: var(--surface); }
+    .detail-empty { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--muted); text-align: center; }
+    .detail-eyebrow { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 6px; }
+    .detail-head { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
+    .detail-head h2 { margin: 0; font-size: 19px; font-weight: 600; letter-spacing: -0.015em; }
+    .detail-amt { font-size: 22px; font-weight: 600; color: var(--err); }
+    .detail-summary { font-size: 14px; line-height: 1.6; color: var(--fg); margin: 0 0 18px; }
+    .math-box {
+      padding: 12px 14px; border-radius: 10px; background: var(--subtle); border: 1px solid var(--border);
+      font-family: var(--mono); font-size: 12.5px; margin-bottom: 20px; overflow-x: auto;
+    }
+    .proof-box {
+      padding: 16px 18px; border-radius: 12px; border: 1px solid var(--border); background: var(--bg);
+      margin-bottom: 22px;
+    }
+    .proof-hdr { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; font-size: 12px; }
+    .proof-ver { color: var(--ok); font-weight: 600; }
+    .proof-unver { color: var(--warn); font-weight: 600; }
+    .proof-quote { margin: 0; font-size: 13.5px; line-height: 1.6; color: var(--fg); border-left: 2.5px solid var(--ok); padding-left: 12px; }
+    .decision-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding-top: 16px; border-top: 1px solid var(--border); }
+    .note-inp {
+      width: 100%; margin-top: 12px; padding: 9px 12px; border-radius: 8px;
+      border: 1px solid var(--border); background: var(--bg); color: var(--fg); font: 13px var(--sans);
+    }
+    details.raw-src { margin-top: 18px; font-size: 12px; color: var(--muted); }
+    details.raw-src pre {
+      margin-top: 8px; padding: 12px; border-radius: 8px; background: var(--subtle);
+      border: 1px solid var(--border); overflow-x: auto; font-family: var(--mono); font-size: 11.5px; color: var(--fg);
+    }
   </style>
 </head>
 <body>
-  <div class="wrap">
-    <header>
-      <button id="home-btn" class="brand" type="button">
-        <span class="mark">DH</span>
-        <span>DidItHappen</span>
-      </button>
-      <div class="controls">
-        <span class="pill"><span class="dot"></span>Private Local Mode ($0.00)</span>
-        <details class="adv">
-          <summary>Advanced</summary>
-          <div class="adv-pop">
-            <label class="muted">Audit Engine</label>
+  <header>
+    <button id="home-btn" class="brand" type="button">
+      <span class="mark">DH</span>
+      <span>DidItHappen</span>
+    </button>
+    <div class="hdr-right">
+      <span class="status-pill"><span class="dot"></span>Private · Offline ($0.00)</span>
+      <details class="gear">
+        <summary>Settings</summary>
+        <div class="gear-pop">
+          <div>
+            <label for="backend">Local Engine</label>
             <select id="backend">
               <option value="modernbert">Offline · ModernBERT v2 + Ollama ($0.00)</option>
               <option value="heuristic">Offline · Heuristic + Ollama ($0.00)</option>
               <option value="laya">Offline · Laya 421M + Ollama ($0.00)</option>
               <option value="gemini_decision_2">Cloud · Gemini API</option>
             </select>
-            <label class="muted">Local Ollama Model</label>
+          </div>
+          <div id="ollama-wrap">
+            <label for="ollama-model">Local Model</label>
             <select id="ollama-model" title="Local Ollama model"></select>
           </div>
-        </details>
-        <button id="reset-btn" class="btn hidden" type="button" style="padding:5px 10px;font-size:12px">New audit</button>
-      </div>
-    </header>
-
-    <!-- PHASE 1: DROP FILES -->
-    <main id="p-drop">
-      <div class="hero">
-        <h1>Check any records against any contract.</h1>
-        <p>Drop your contract PDF and messy spreadsheets/scans. Runs 100% offline ($0.00) on your own machine.</p>
-      </div>
-
-      <div class="grid2">
-        <div>
-          <label id="z-contract" class="drop">
-            <strong>Drop contract or policy</strong>
-            <span>PDF, DOCX, TXT, MD, or JSON</span>
-            <input id="i-contract" type="file" accept=".pdf,.docx,.txt,.md,.json" multiple hidden />
-          </label>
-          <div id="l-contract" class="files"></div>
-        </div>
-        <div>
-          <label id="z-other" class="drop">
-            <strong>Drop everything else</strong>
-            <span>CSV, XLSX, SQLite, OCR PDF, DOCX, JSON</span>
-            <input id="i-other" type="file" accept=".xlsx,.csv,.sqlite,.db,.pdf,.docx,.json,.txt" multiple hidden />
-          </label>
-          <div id="l-other" class="files"></div>
-        </div>
-      </div>
-
-      <div class="actions">
-        <div class="row-inline">
-          <button id="btn-ingest" class="btn primary" type="button" disabled>Ingest &amp; Continue</button>
-        </div>
-        <div id="drop-prog" class="prog-wrap hidden">
-          <div class="prog-bar"><div class="prog-fill"></div></div>
-          <div class="prog-row"><span id="drop-status"></span><span id="drop-elapsed" class="mono">0s</span></div>
-        </div>
-        <div id="drop-err" class="errbox hidden"></div>
-      </div>
-    </main>
-
-    <!-- PHASE 2: 60-SECOND HUMAN GATE -->
-    <section id="p-gate" class="hidden">
-      <div class="card" style="margin-bottom:16px">
-        <div class="topbar-res">
-          <div>
-            <strong id="gate-title">Ingested workspace ready</strong>
-            <div id="gate-sub" class="muted"></div>
-          </div>
-          <div class="row-inline">
-            <select id="example-rb"><option value="">Load example rulebook…</option></select>
-            <label class="btn" style="padding:7px 12px;font-size:12px">
-              Upload rulebook JSON
+          <div style="border-top:1px solid var(--border);padding-top:10px;display:flex;flex-direction:column;gap:8px">
+            <label>Custom Rulebook (Optional)</label>
+            <select id="example-rb"><option value="">Auto-read from contract</option></select>
+            <label class="btn sm" style="justify-content:center;text-transform:none;letter-spacing:0;color:var(--fg)">
+              Upload JSON rulebook
               <input id="i-rb" type="file" accept=".json" hidden />
             </label>
-            <button id="btn-auto-rb" class="btn primary" type="button" style="padding:7px 12px;font-size:12px">Auto-Compile Rules</button>
+            <span id="custom-rb-badge" class="sub-hint hidden"></span>
           </div>
         </div>
-        <div id="gate-prog" class="prog-wrap hidden" style="max-width:none;margin-top:12px">
-          <div class="prog-bar"><div class="prog-fill"></div></div>
-          <div class="prog-row"><span id="gate-status"></span><span id="gate-elapsed" class="mono">0s</span></div>
-        </div>
-        <div id="gate-err" class="errbox hidden"></div>
-      </div>
+      </details>
+      <button id="reset-btn" class="btn sm hidden" type="button">New Check</button>
+    </div>
+  </header>
 
-      <div id="rules-card" class="card hidden">
-        <div class="topbar-res">
-          <div>
-            <strong>60-Second Human Gate — Approve Rules</strong>
-            <div id="cov-line" class="muted"></div>
-          </div>
-          <button id="btn-run-audit" class="btn primary" type="button">Run Deterministic Audit</button>
-        </div>
-        <div id="rules-list"></div>
-        <div id="unmapped-wrap" class="hidden" style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border)">
-          <strong class="warn" style="font-size:12px">Explicitly Unmapped Clauses (Zero Silent Drops)</strong>
-          <div id="unmapped-list" class="muted" style="margin-top:6px"></div>
-        </div>
-      </div>
-    </section>
+  <!-- VIEW 1: SINGLE CALM DROPZONE -->
+  <main id="v-drop" class="center-stage">
+    <div class="hero">
+      <h1>Check bills against your contract.</h1>
+      <p>Drop a contract PDF along with your pay apps, invoices, or spreadsheets. Everything stays on your computer.</p>
+    </div>
 
-    <!-- PHASE 3: LIVE PROOF PACKET -->
-    <section id="p-results" class="hidden">
-      <div class="topbar-res">
-        <div>
-          <strong id="res-head" style="font-size:18px"></strong>
-          <div id="res-sub" class="muted"></div>
-        </div>
-        <div class="row-inline">
-          <a id="a-html" class="btn primary" target="_blank" rel="noopener">Open Full Packet</a>
-          <a id="a-csv" class="btn" download="audit_export.csv">CSV</a>
-          <a id="a-json" class="btn" download="audit_report.json">JSON</a>
-        </div>
+    <label id="dropzone" class="dropzone">
+      <span class="drop-icon">↑</span>
+      <strong>Drop files here, or click to browse</strong>
+      <span>Contracts (.pdf, .docx) + Pay Apps, Invoices &amp; Spreadsheets (.pdf, .xlsx, .csv)</span>
+      <input id="file-input" type="file" accept=".pdf,.docx,.xlsx,.csv,.tsv,.txt,.md,.json,.sqlite,.db" multiple hidden />
+    </label>
+
+    <div id="file-list" class="file-list"></div>
+
+    <div class="cta-row">
+      <button id="btn-go" class="btn primary" type="button" disabled>Check My Bills</button>
+      <span id="role-hint" class="sub-hint hidden">Click any tag above to switch between Contract and Bills.</span>
+    </div>
+    <div id="drop-err" class="errbox hidden"></div>
+  </main>
+
+  <!-- VIEW 2: CALM 3-STEP LIVE PROGRESS -->
+  <section id="v-run" class="center-stage hidden">
+    <div class="progress-card">
+      <div class="prog-track"><div class="prog-fill"></div></div>
+      <div id="st-1" class="step-row"><span class="step-left"><span class="st-ico">○</span> Reading contracts, pay apps &amp; spreadsheets</span><span id="t-elapsed" class="num">0s</span></div>
+      <div id="st-2" class="step-row"><span class="step-left"><span class="st-ico">○</span> Finding contract rules, caps &amp; retainage terms</span><span></span></div>
+      <div id="st-3" class="step-row"><span class="step-left"><span class="st-ico">○</span> Checking math, duplicates &amp; verifying PDF quotes</span><span></span></div>
+    </div>
+  </section>
+
+  <!-- VIEW 3: LINEAR / MERCURY SPLIT-VIEW RESULTS -->
+  <section id="v-results" class="results-shell hidden">
+    <div class="res-bar">
+      <div class="res-hero">
+        <span id="res-amt" class="res-amount num">$0.00 flagged</span>
+        <span id="res-meta" class="res-meta"></span>
       </div>
-      <iframe id="packet-frame" class="packet" title="DidItHappen Proof Packet"></iframe>
-    </section>
-  </div>
+      <div class="res-actions">
+        <button id="btn-rules-toggle" class="btn sm" type="button">Rules (0)</button>
+        <a id="a-html" class="btn sm" target="_blank" rel="noopener">Full Packet</a>
+        <a id="a-csv" class="btn sm" download="audit_export.csv">CSV</a>
+        <button id="btn-dispute" class="btn primary sm" type="button">Dispute Memo</button>
+      </div>
+    </div>
+
+    <div id="rules-drawer" class="rules-drawer hidden">
+      <div class="rules-drawer-top">
+        <strong style="font-size:12.5px">Rules Checked — uncheck any rule to hide it and re-run</strong>
+        <button id="btn-rerun" class="btn primary sm" type="button">Re-run Selected</button>
+      </div>
+      <div id="rules-list"></div>
+    </div>
+
+    <div class="split">
+      <aside class="pane-list">
+        <div class="list-filters" id="filter-bar">
+          <button class="fpill on" data-f="all" type="button">All</button>
+          <button class="fpill" data-f="high" type="button">High Priority</button>
+          <button class="fpill" data-f="dispute" type="button">In Dispute</button>
+          <button class="fpill" data-f="ignored" type="button">Ignored</button>
+        </div>
+        <div id="issue-list" class="list-scroll"></div>
+      </aside>
+
+      <article id="detail-pane" class="pane-detail">
+        <div class="detail-empty">Select an item on the left to inspect its math and contract proof.</div>
+      </article>
+    </div>
+  </section>
 
   <script id="boot-meta" type="application/json">__BOOT_META__</script>
   <script>
     const BOOT = JSON.parse(document.getElementById("boot-meta").textContent);
-    const st = { contracts: [], others: [], sid: null, rulebook: null, checklist: [], unmapped: [] };
+    const st = {
+      files: [],          // { file: File, role: "contract" | "other" }
+      sid: null,
+      rulebook: null,
+      customRulebook: null,
+      audit: null,
+      findings: [],
+      reviews: {},        // finding_id -> { status: "pending"|"dispute"|"ignored", note: "" }
+      filter: "all",
+      selectedIdx: 0,
+    };
     const $ = (id) => document.getElementById(id);
     const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    const fmtUsd = (n) => "$" + Number(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
+    // Initialize local engine settings cleanly
     const caps = BOOT.offline_caps || {};
     const oSel = $("ollama-model");
     const oModels = (caps.ollama_models && caps.ollama_models.length) ? caps.ollama_models : ["qwen2.5-coder:7b"];
-    oModels.forEach((m) => {
-      const opt = document.createElement("option");
-      opt.value = m;
-      opt.textContent = m;
-      oSel.appendChild(opt);
-    });
+    oModels.forEach((m) => { const o = document.createElement("option"); o.value = m; o.textContent = m; oSel.appendChild(o); });
     if (caps.default_ollama_model) oSel.value = caps.default_ollama_model;
 
-    if (caps.modernbert_ok && caps.ollama_ok) {
-      $("backend").value = "modernbert";
-    } else if (caps.ollama_ok) {
-      $("backend").value = "heuristic";
-    } else if (BOOT.has_gemini_key) {
-      $("backend").value = "gemini_decision_2";
-    } else {
-      $("backend").value = "heuristic";
-    }
-    const syncOllamaVis = () => oSel.classList.toggle("hidden", $("backend").value === "gemini_decision_2");
-    $("backend").addEventListener("change", syncOllamaVis);
-    syncOllamaVis();
+    if (caps.modernbert_ok && caps.ollama_ok) $("backend").value = "modernbert";
+    else if (caps.ollama_ok) $("backend").value = "heuristic";
+    else if (BOOT.has_gemini_key) $("backend").value = "gemini_decision_2";
+    else $("backend").value = "heuristic";
+
+    const syncEngine = () => $("ollama-wrap").classList.toggle("hidden", $("backend").value === "gemini_decision_2");
+    $("backend").addEventListener("change", syncEngine);
+    syncEngine();
 
     (BOOT.example_rulebooks || []).forEach((rb) => {
-      const opt = document.createElement("option");
-      opt.value = rb.id;
-      opt.textContent = `${rb.title} (${rb.domain})`;
-      $("example-rb").appendChild(opt);
+      const o = document.createElement("option");
+      o.value = rb.id;
+      o.textContent = rb.title;
+      $("example-rb").appendChild(o);
     });
+
+    function guessRole(file) {
+      const n = String(file.name || "").toLowerCase();
+      if (/\.(csv|tsv|xlsx|xls|sqlite|db|json)$/.test(n)) return "other";
+      if (/(pay.?app|g702|g703|draw|invoice|inv[_-]|receipt|ledger|sov|billing|scan)/.test(n)) return "other";
+      if (/\.(pdf|docx|txt|md)$/.test(n)) return "contract";
+      return "other";
+    }
+
+    function addFiles(fileList) {
+      Array.from(fileList || []).forEach((f) => st.files.push({ file: f, role: guessRole(f) }));
+      renderFiles();
+    }
+
+    function renderFiles() {
+      $("file-list").innerHTML = st.files.map((item, i) => `
+        <div class="file-row">
+          <span class="file-name">${esc(item.file.name)}</span>
+          <button type="button" class="role-tag ${item.role === "contract" ? "contract" : ""}" data-flip="${i}">
+            ${item.role === "contract" ? "Contract" : "Bills / Pay App"}
+          </button>
+          <button type="button" class="rm-btn" data-rm="${i}" title="Remove">×</button>
+        </div>`).join("");
+      $("btn-go").disabled = st.files.length === 0;
+      $("role-hint").classList.toggle("hidden", st.files.length === 0);
+    }
+
+    const dz = $("dropzone"), finp = $("file-input");
+    finp.addEventListener("change", (e) => { addFiles(e.target.files); finp.value = ""; });
+    ["dragenter", "dragover"].forEach((ev) => dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.add("over"); }));
+    ["dragleave", "drop"].forEach((ev) => dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.remove("over"); }));
+    dz.addEventListener("drop", (e) => addFiles(e.dataTransfer?.files));
+
+    $("file-list").addEventListener("click", (e) => {
+      const fl = e.target.closest("[data-flip]");
+      if (fl) {
+        const idx = Number(fl.dataset.flip);
+        st.files[idx].role = st.files[idx].role === "contract" ? "other" : "contract";
+        renderFiles();
+        return;
+      }
+      const rm = e.target.closest("[data-rm]");
+      if (rm) { st.files.splice(Number(rm.dataset.rm), 1); renderFiles(); }
+    });
+
+    $("example-rb").addEventListener("change", async (e) => {
+      const id = e.target.value;
+      if (!id) { st.customRulebook = null; $("custom-rb-badge").classList.add("hidden"); return; }
+      try {
+        const r = await fetch(`/api/example-rulebook/${encodeURIComponent(id)}`);
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || "Could not load rulebook");
+        st.customRulebook = d.rulebook;
+        $("custom-rb-badge").textContent = `Using: ${d.rulebook.title || id}`;
+        $("custom-rb-badge").classList.remove("hidden");
+      } catch (err) { showDropErr(err); }
+    });
+
+    $("i-rb").addEventListener("change", async (e) => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      try {
+        st.customRulebook = JSON.parse(await f.text());
+        $("custom-rb-badge").textContent = `Using: ${f.name}`;
+        $("custom-rb-badge").classList.remove("hidden");
+      } catch (err) { showDropErr(`Invalid JSON: ${err.message}`); }
+      e.target.value = "";
+    });
+
+    function showView(name) {
+      $("v-drop").classList.toggle("hidden", name !== "drop");
+      $("v-run").classList.toggle("hidden", name !== "run");
+      $("v-results").classList.toggle("hidden", name !== "results");
+      $("reset-btn").classList.toggle("hidden", name === "drop");
+    }
+
+    function showDropErr(err) {
+      $("drop-err").textContent = String(err?.message || err);
+      $("drop-err").classList.remove("hidden");
+    }
+
+    function setStep(n) {
+      [1, 2, 3].forEach((k) => {
+        const row = $(`st-${k}`);
+        row.classList.remove("active", "done");
+        const ico = row.querySelector(".st-ico");
+        if (k < n) { row.classList.add("done"); ico.textContent = "✓"; }
+        else if (k === n) { row.classList.add("active"); ico.textContent = "●"; }
+        else { ico.textContent = "○"; }
+      });
+    }
 
     async function apiPost(path, body) {
       const res = await fetch(path, {
@@ -603,217 +873,275 @@ _UI_HTML_TEMPLATE = """<!DOCTYPE html>
     function fileToB64(file) {
       return new Promise((resolve, reject) => {
         const fr = new FileReader();
-        fr.onload = () => {
-          const s = String(fr.result || "");
-          resolve(s.includes(",") ? s.split(",", 2)[1] : s);
-        };
-        fr.onerror = () => reject(new Error(`Failed to read ${file.name}`));
+        fr.onload = () => { const s = String(fr.result || ""); resolve(s.includes(",") ? s.split(",", 2)[1] : s); };
+        fr.onerror = () => reject(new Error(`Could not read ${file.name}`));
         fr.readAsDataURL(file);
       });
     }
 
-    function renderChips() {
-      const draw = (el, arr, key) => {
-        el.innerHTML = arr.map((f, i) => `<div class="chip"><span>${esc(f.name)}</span><button type="button" data-rm="${key}:${i}">×</button></div>`).join("");
-      };
-      draw($("l-contract"), st.contracts, "contracts");
-      draw($("l-other"), st.others, "others");
-      $("btn-ingest").disabled = (st.contracts.length + st.others.length) === 0;
-    }
-
-    function wireZone(zId, iId, key) {
-      const z = $(zId), inp = $(iId);
-      inp.addEventListener("change", (e) => {
-        Array.from(e.target.files || []).forEach((f) => st[key].push(f));
-        inp.value = ""; renderChips();
-      });
-      ["dragenter", "dragover"].forEach((ev) => z.addEventListener(ev, (e) => { e.preventDefault(); z.classList.add("over"); }));
-      ["dragleave", "drop"].forEach((ev) => z.addEventListener(ev, (e) => { e.preventDefault(); z.classList.remove("over"); }));
-      z.addEventListener("drop", (e) => {
-        Array.from(e.dataTransfer?.files || []).forEach((f) => st[key].push(f));
-        renderChips();
-      });
-    }
-    wireZone("z-contract", "i-contract", "contracts");
-    wireZone("z-other", "i-other", "others");
-
-    document.addEventListener("click", (e) => {
-      const rm = e.target.closest("[data-rm]");
-      if (rm) {
-        const [k, idx] = rm.dataset.rm.split(":");
-        st[k].splice(Number(idx), 1);
-        renderChips();
-      }
-    });
-
-    function showPhase(name) {
-      $("p-drop").classList.toggle("hidden", name !== "drop");
-      $("p-gate").classList.toggle("hidden", name !== "gate");
-      $("p-results").classList.toggle("hidden", name !== "results");
-      $("reset-btn").classList.toggle("hidden", name === "drop");
-    }
-
-    function renderGateRules(rb, cov, unmapped, checklist, stats) {
-      st.rulebook = rb;
-      $("rules-card").classList.remove("hidden");
-      const rules = rb.rules || [];
-      const chkById = {};
-      (checklist || []).forEach((c) => { chkById[c.rule_id] = c; });
-      const wallTxt = stats && stats.wall_ms ? ` · ${(stats.wall_ms / 1000).toFixed(1)}s · $${Number(stats.total_cost_usd || 0).toFixed(2)}` : "";
-      $("cov-line").textContent = cov
-        ? `Screened ${cov.pages_screened}/${cov.pages_total} pages (${cov.page_coverage_pct}%) · ${rules.length} compiled rules (${cov.verified_rule_citations ?? rules.length} verified quotes) · ${(unmapped || []).length} unmapped${wallTxt}`
-        : `${rules.length} rules loaded from ${rb.rulebook_id || "rulebook"}`;
-      $("rules-list").innerHTML = rules.map((r) => {
-        const cite = r.contract_citation || {};
-        const chk = chkById[r.rule_id] || {};
-        const verBadge = chk.citation_verified === true
-          ? `<span class="ok">✓ Verified PDF quote</span>`
-          : (chk.citation_verified === false ? `<span class="warn">⚠ Unverified quote</span>` : "");
-        const hitsTxt = (chk.dry_run_hits !== undefined)
-          ? ` · <span>${chk.dry_run_hits} preview hit(s) ($${Number(chk.dry_run_exposure_usd || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })})</span>`
-          : "";
-        const q = cite.verbatim_quote ? `<div class="quote">“${esc(cite.verbatim_quote)}” — ${esc(cite.clause_ref || "")} p.${esc((cite.pages || []).join(","))}</div>` : "";
-        return `
-          <label class="rule-row">
-            <input type="checkbox" class="rule-chk" value="${esc(r.rule_id)}" checked />
-            <div style="flex:1;min-width:0">
-              <div><strong>${esc(r.title || r.rule_id)}</strong> <span class="mono muted">${esc(r.check_type)} · ${esc(r.severity || "medium")}</span> ${verBadge}<span class="muted">${hitsTxt}</span></div>
-              ${q}
-            </div>
-          </label>`;
-      }).join("");
-      if (unmapped && unmapped.length) {
-        $("unmapped-wrap").classList.remove("hidden");
-        $("unmapped-list").innerHTML = unmapped.map((u) => `<div style="margin-bottom:6px">• <strong>${esc(u.clause_ref || u.title)}</strong>: ${esc(u.reason)}</div>`).join("");
-      } else {
-        $("unmapped-wrap").classList.add("hidden");
-      }
-    }
-
-    function startProgress(prefix, msg) {
-      const wrap = $(`${prefix}-prog`), txt = $(`${prefix}-status`), el = $(`${prefix}-elapsed`);
-      const t0 = Date.now();
-      txt.textContent = msg;
-      el.textContent = "0s";
-      wrap.classList.remove("hidden");
-      const timer = setInterval(() => { el.textContent = `${Math.floor((Date.now() - t0) / 1000)}s`; }, 500);
-      return () => { clearInterval(timer); wrap.classList.add("hidden"); txt.textContent = ""; };
-    }
-
-    $("btn-ingest").addEventListener("click", async () => {
+    // ONE-CLICK FULL FLOW: Ingest -> Find Rules -> Verify & Show Results
+    $("btn-go").addEventListener("click", async () => {
       $("drop-err").classList.add("hidden");
-      $("btn-ingest").disabled = true;
-      const stopProg = startProgress("drop", "Reading contract pages & spreadsheets into local SQLite…");
+      showView("run");
+      setStep(1);
+      const t0 = Date.now();
+      const timer = setInterval(() => { $("t-elapsed").textContent = `${Math.floor((Date.now() - t0) / 1000)}s`; }, 500);
       try {
         const payloadFiles = [];
-        for (const f of st.contracts) payloadFiles.push({ name: f.name, role: "contract", content_b64: await fileToB64(f) });
-        for (const f of st.others) payloadFiles.push({ name: f.name, role: "other", content_b64: await fileToB64(f) });
-        const data = await apiPost("/api/ingest", { files: payloadFiles, ocr: true });
-        st.sid = data.session_id;
-        $("gate-title").textContent = `Ingested ${data.stats.files_ingested} file(s) · ${data.stats.total_rows} rows · ${data.stats.total_pages} PDF pages`;
-        $("gate-sub").textContent = `Tables: ${(data.tables || []).join(", ") || "none"} · Docs: ${(data.documents || []).join(", ") || "none"}`;
-        showPhase("gate");
-      } catch (err) {
-        $("drop-err").textContent = String(err.message || err);
-        $("drop-err").classList.remove("hidden");
-      } finally {
-        stopProg();
-        $("btn-ingest").disabled = false;
-      }
-    });
-
-    $("example-rb").addEventListener("change", async (e) => {
-      const id = e.target.value;
-      if (!id) return;
-      $("gate-err").classList.add("hidden");
-      try {
-        const res = await fetch(`/api/example-rulebook/${encodeURIComponent(id)}`);
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || "Failed to load rulebook");
-        renderGateRules(data.rulebook, null, []);
-      } catch (err) {
-        $("gate-err").textContent = String(err.message || err);
-        $("gate-err").classList.remove("hidden");
-      }
-    });
-
-    $("i-rb").addEventListener("change", async (e) => {
-      const f = e.target.files?.[0];
-      if (!f) return;
-      $("gate-err").classList.add("hidden");
-      try {
-        const rb = JSON.parse(await f.text());
-        renderGateRules(rb, null, []);
-      } catch (err) {
-        $("gate-err").textContent = `Invalid JSON rulebook: ${err.message}`;
-        $("gate-err").classList.remove("hidden");
-      }
-      e.target.value = "";
-    });
-
-    $("btn-auto-rb").addEventListener("click", async () => {
-      $("gate-err").classList.add("hidden");
-      $("btn-auto-rb").disabled = true;
-      const stopProg = startProgress("gate", "Reading contract clauses & verifying math/cap rules locally…");
-      try {
-        const data = await apiPost("/api/create-rulebook", {
-          session_id: st.sid,
-          backend: $("backend").value,
-          ollama_model: $("ollama-model").value,
-        });
-        renderGateRules(data.rulebook, data.coverage_summary, data.unmapped_clauses, data.human_gate_checklist, data.stats);
-        if (data.validation_errors?.length) {
-          $("gate-err").textContent = `Validation warnings: ${data.validation_errors.join("; ")}`;
-          $("gate-err").classList.remove("hidden");
+        for (const item of st.files) {
+          payloadFiles.push({ name: item.file.name, role: item.role, content_b64: await fileToB64(item.file) });
         }
+        const ing = await apiPost("/api/ingest", { files: payloadFiles, ocr: true });
+        st.sid = ing.session_id;
+
+        setStep(2);
+        let rb = st.customRulebook;
+        if (!rb) {
+          const draft = await apiPost("/api/create-rulebook", {
+            session_id: st.sid,
+            backend: $("backend").value,
+            ollama_model: $("ollama-model").value,
+          });
+          rb = draft.rulebook;
+        }
+        st.rulebook = rb;
+        if (!rb || !(rb.rules || []).length) {
+          throw new Error("No billing or contract rules matched these files. Try dropping both a contract PDF and a pay app or spreadsheet.");
+        }
+
+        setStep(3);
+        const aud = await apiPost("/api/audit", {
+          session_id: st.sid,
+          rulebook: rb,
+          backend: $("backend").value,
+        });
+        if (!aud.ok && aud.validation_errors?.length) {
+          throw new Error(aud.validation_errors.join("; "));
+        }
+        hydrateResults(aud);
+        showView("results");
       } catch (err) {
-        $("gate-err").textContent = String(err.message || err);
-        $("gate-err").classList.remove("hidden");
+        showView("drop");
+        showDropErr(err);
       } finally {
-        stopProg();
-        $("btn-auto-rb").disabled = false;
+        clearInterval(timer);
       }
     });
 
-    $("btn-run-audit").addEventListener("click", async () => {
-      $("gate-err").classList.add("hidden");
-      $("btn-run-audit").disabled = true;
-      const stopProg = startProgress("gate", "Running deterministic SQL checks & verifying PDF quotes…");
+    function hydrateResults(aud) {
+      st.audit = aud;
+      st.findings = (aud.findings || []).slice().sort((a, b) => Number(b.overcharge_usd || 0) - Number(a.overcharge_usd || 0));
+      st.reviews = {};
+      st.findings.forEach((f) => {
+        st.reviews[f.finding_id] = { status: f.bucket === "HIGH_CONFIDENCE" ? "dispute" : "pending", note: "" };
+      });
+      st.filter = "all";
+      st.selectedIdx = 0;
+
+      const rules = (st.rulebook && st.rulebook.rules) || [];
+      $("btn-rules-toggle").textContent = `Rules (${rules.length})`;
+      $("rules-list").innerHTML = rules.map((r) => `
+        <label class="rule-item">
+          <input type="checkbox" class="rule-chk" value="${esc(r.rule_id)}" checked />
+          <div><strong>${esc(r.title || r.rule_id)}</strong><div class="sub-hint">${esc((r.contract_citation || {}).clause_ref || "")}</div></div>
+        </label>`).join("");
+
+      $("a-html").href = aud.artifact_urls.html;
+      $("a-csv").href = aud.artifact_urls.csv;
+      renderSummaryBar();
+      renderIssueList();
+      renderDetail();
+    }
+
+    function filteredFindings() {
+      return st.findings.filter((f) => {
+        const rv = st.reviews[f.finding_id] || { status: "pending" };
+        if (st.filter === "high") return f.bucket === "HIGH_CONFIDENCE";
+        if (st.filter === "dispute") return rv.status === "dispute";
+        if (st.filter === "ignored") return rv.status === "ignored";
+        return true;
+      });
+    }
+
+    function renderSummaryBar() {
+      const disputed = st.findings.filter((f) => (st.reviews[f.finding_id] || {}).status === "dispute");
+      const total = disputed.reduce((s, f) => s + Number(f.overcharge_usd || 0), 0);
+      $("res-amt").textContent = `${fmtUsd(total)} to dispute`;
+      const ver = st.audit?.verified_citations_count ?? 0;
+      const tot = st.findings.length;
+      $("res-meta").textContent = tot
+        ? `${tot} issue${tot === 1 ? "" : "s"} found · ${ver} verified contract quote${ver === 1 ? "" : "s"} · ${(Number(st.audit?.runtime_ms || 0) / 1000).toFixed(1)}s`
+        : "No billing issues found.";
+    }
+
+    function renderIssueList() {
+      const items = filteredFindings();
+      if (!items.length) {
+        $("issue-list").innerHTML = `<div class="detail-empty" style="padding:40px 16px">No issues in this view.</div>`;
+        return;
+      }
+      if (st.selectedIdx >= items.length) st.selectedIdx = 0;
+      $("issue-list").innerHTML = items.map((f, i) => {
+        const rv = st.reviews[f.finding_id] || { status: "pending" };
+        const sevCls = f.severity === "high" ? "sev-high" : "sev-med";
+        const badgeTxt = rv.status === "dispute" ? "Dispute" : (rv.status === "ignored" ? "Ignored" : "Review");
+        const niceCat = String(f.category || "Issue").replace(/_/g, " ");
+        return `
+          <button type="button" class="issue-card ${i === st.selectedIdx ? "sel" : ""} ${rv.status === "ignored" ? "dim" : ""}" data-idx="${i}">
+            <div class="ic-top">
+              <span class="ic-amt num"><span class="sev-dot ${sevCls}"></span>${fmtUsd(f.overcharge_usd)}</span>
+              <span class="badge ${rv.status}">${badgeTxt}</span>
+            </div>
+            <div class="ic-title">${esc(f.summary || niceCat)}</div>
+            <div class="ic-sub"><span>${esc(f.record_id || "")}</span><span>${esc(niceCat)}</span></div>
+          </button>`;
+      }).join("");
+    }
+
+    function renderDetail() {
+      const items = filteredFindings();
+      const f = items[st.selectedIdx];
+      if (!f) {
+        $("detail-pane").innerHTML = `<div class="detail-empty">All clear — no billing issues to review.</div>`;
+        return;
+      }
+      const rv = st.reviews[f.finding_id] || { status: "pending", note: "" };
+      const cit = f.citation || {};
+      const pages = Array.isArray(cit.pages) && cit.pages.length ? `p.${cit.pages.join(",")}` : "";
+      const quote = cit.verified_quote || cit.claimed_quote || "";
+      const catLabel = String(f.category || "Finding").replace(/_/g, " ");
+      $("detail-pane").innerHTML = `
+        <div class="detail-eyebrow">${esc(catLabel)} · ${esc(f.record_id || "")}</div>
+        <div class="detail-head">
+          <h2>${esc(cit.clause_ref || catLabel)}</h2>
+          <span class="detail-amt num">${fmtUsd(f.overcharge_usd)}</span>
+        </div>
+        <p class="detail-summary">${esc(f.summary || "")}</p>
+        ${f.formula ? `<div class="math-box">${esc(f.formula)}</div>` : ""}
+        <div class="proof-box">
+          <div class="proof-hdr">
+            <span><strong>${esc(cit.doc || "Contract")}</strong> ${esc(pages)}</span>
+            <span class="${cit.verified ? "proof-ver" : "proof-unver"}">${cit.verified ? "✓ Exact PDF quote verified" : "Check quote"}</span>
+          </div>
+          <blockquote class="proof-quote">${esc(quote || "No quote attached.")}</blockquote>
+        </div>
+        <div class="decision-bar">
+          <button id="d-approve" class="btn ${rv.status === "dispute" ? "ok" : ""}" type="button">Include in Dispute <span class="kbd">A</span></button>
+          <button id="d-ignore" class="btn ${rv.status === "ignored" ? "primary" : ""}" type="button">Ignore <span class="kbd">D</span></button>
+        </div>
+        <input id="d-note" class="note-inp" type="text" placeholder="Add an optional note for the contractor…" value="${esc(rv.note || "")}" />
+        <details class="raw-src">
+          <summary style="cursor:pointer">Source row &amp; technical details</summary>
+          <pre>${esc(JSON.stringify({ source_file: f.source_file, source_row: f.source_row, rule_id: f.rule_id, confidence: f.confidence, evidence: f.evidence }, null, 2))}</pre>
+        </details>
+      `;
+
+      $("d-approve").addEventListener("click", () => setDecision("dispute"));
+      $("d-ignore").addEventListener("click", () => setDecision("ignored"));
+      $("d-note").addEventListener("input", (e) => { st.reviews[f.finding_id].note = e.target.value; });
+    }
+
+    function setDecision(status) {
+      const items = filteredFindings();
+      const f = items[st.selectedIdx];
+      if (!f) return;
+      st.reviews[f.finding_id].status = status;
+      renderSummaryBar();
+      renderIssueList();
+      renderDetail();
+    }
+
+    $("issue-list").addEventListener("click", (e) => {
+      const c = e.target.closest("[data-idx]");
+      if (!c) return;
+      st.selectedIdx = Number(c.dataset.idx);
+      renderIssueList();
+      renderDetail();
+    });
+
+    $("filter-bar").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-f]");
+      if (!b) return;
+      st.filter = b.dataset.f;
+      st.selectedIdx = 0;
+      document.querySelectorAll(".fpill").forEach((el) => el.classList.toggle("on", el === b));
+      renderIssueList();
+      renderDetail();
+    });
+
+    // Keyboard-first Linear navigation (J/K or Up/Down, A dispute, D ignore)
+    document.addEventListener("keydown", (e) => {
+      if ($("v-results").classList.contains("hidden")) return;
+      if (e.target && ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName)) return;
+      const items = filteredFindings();
+      if (!items.length) return;
+      if (e.key === "j" || e.key === "ArrowDown") { e.preventDefault(); st.selectedIdx = Math.min(items.length - 1, st.selectedIdx + 1); renderIssueList(); renderDetail(); }
+      else if (e.key === "k" || e.key === "ArrowUp") { e.preventDefault(); st.selectedIdx = Math.max(0, st.selectedIdx - 1); renderIssueList(); renderDetail(); }
+      else if (e.key.toLowerCase() === "a") { e.preventDefault(); setDecision("dispute"); }
+      else if (e.key.toLowerCase() === "d") { e.preventDefault(); setDecision("ignored"); }
+    });
+
+    // Rules drawer toggle + instant re-run
+    $("btn-rules-toggle").addEventListener("click", () => $("rules-drawer").classList.toggle("hidden"));
+    $("btn-rerun").addEventListener("click", async () => {
+      const enabled = Array.from(document.querySelectorAll(".rule-chk:checked")).map((el) => el.value);
+      if (!enabled.length) return;
+      $("btn-rerun").disabled = true;
       try {
-        const enabled = Array.from(document.querySelectorAll(".rule-chk:checked")).map((el) => el.value);
-        const data = await apiPost("/api/audit", {
+        const aud = await apiPost("/api/audit", {
           session_id: st.sid,
           rulebook: st.rulebook,
           enabled_rule_ids: enabled,
           backend: $("backend").value,
         });
-        if (!data.ok && data.validation_errors?.length) {
-          throw new Error(`Rulebook validation failed: ${data.validation_errors.join("; ")}`);
-        }
-        $("res-head").textContent = `$${Number(data.total_flagged_exposure_usd || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })} flagged · ${data.high_confidence_count} high confidence · ${data.needs_review_count} review`;
-        $("res-sub").textContent = `${data.records_scanned} rule evaluations · ${data.verified_citations_count} verified PDF citations · ${data.failed_rules_count} failed rules · ${data.runtime_ms}ms`;
-        $("a-html").href = data.artifact_urls.html;
-        $("a-csv").href = data.artifact_urls.csv;
-        $("a-json").href = data.artifact_urls.json;
-        $("packet-frame").src = data.artifact_urls.html;
-        showPhase("results");
-      } catch (err) {
-        $("gate-err").textContent = String(err.message || err);
-        $("gate-err").classList.remove("hidden");
-      } finally {
-        stopProg();
-        $("btn-run-audit").disabled = false;
-      }
+        $("rules-drawer").classList.add("hidden");
+        hydrateResults(aud);
+      } catch (err) { alert(err.message || err); }
+      finally { $("btn-rerun").disabled = false; }
+    });
+
+    // 1-Click Dispute Memo Download
+    $("btn-dispute").addEventListener("click", () => {
+      const chosen = st.findings.filter((f) => (st.reviews[f.finding_id] || {}).status === "dispute");
+      const total = chosen.reduce((s, f) => s + Number(f.overcharge_usd || 0), 0);
+      const today = new Date().toISOString().slice(0, 10);
+      const lines = [
+        "PAYMENT APPLICATION / BILLING DISPUTE NOTICE",
+        `Date: ${today}`,
+        `Total Disputed Amount: ${fmtUsd(total)} (${chosen.length} item${chosen.length === 1 ? "" : "s"})`,
+        `Audit Receipt: sha256:${st.audit?.receipt_sha256 || "n/a"}`,
+        "",
+        "Please review and revise the following flagged billing items prior to approval:",
+        "",
+      ];
+      chosen.forEach((f, idx) => {
+        const cit = f.citation || {};
+        const rv = st.reviews[f.finding_id] || {};
+        const pgs = Array.isArray(cit.pages) && cit.pages.length ? `p.${cit.pages.join(",")}` : "";
+        lines.push(`${idx + 1}. [${f.record_id || f.finding_id}] ${fmtUsd(f.overcharge_usd)} — ${f.summary || f.category}`);
+        if (f.formula) lines.push(`   Math: ${f.formula}`);
+        if (cit.clause_ref || cit.doc) lines.push(`   Contract: ${[cit.clause_ref, cit.doc, pgs].filter(Boolean).join(" | ")}`);
+        if (cit.verified_quote || cit.claimed_quote) lines.push(`   Quote: "${cit.verified_quote || cit.claimed_quote}"`);
+        if (rv.note) lines.push(`   Note: ${rv.note}`);
+        lines.push("");
+      });
+      const blob = new Blob([lines.join("\r\n")], { type: "text/plain;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "didithappen_dispute_memo.txt";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
     });
 
     function resetAll() {
-      st.contracts = []; st.others = []; st.sid = null; st.rulebook = null;
-      $("rules-card").classList.add("hidden");
+      st.files = []; st.sid = null; st.rulebook = null; st.audit = null; st.findings = []; st.reviews = {};
       $("drop-err").classList.add("hidden");
-      $("gate-err").classList.add("hidden");
-      $("example-rb").value = "";
-      renderChips();
-      showPhase("drop");
+      $("rules-drawer").classList.add("hidden");
+      renderFiles();
+      showView("drop");
     }
     $("home-btn").addEventListener("click", resetAll);
     $("reset-btn").addEventListener("click", resetAll);
@@ -821,7 +1149,6 @@ _UI_HTML_TEMPLATE = """<!DOCTYPE html>
 </body>
 </html>
 """
-
 
 def make_handler(app: DidItHappenUIApp) -> type[http.server.BaseHTTPRequestHandler]:
     class _Handler(http.server.BaseHTTPRequestHandler):
