@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Fine-tune a standalone Apache-2.0 Laya 421M System-1 checkpoint on:
-  1. BigACR Construction Audit Classification (4-class choice + binary gc_creep noul)
+  1. Construction GMP Audit Classification (4-class choice + binary gc_creep noul)
      - Train: data/laya_splits/train_tx.jsonl (1,200 rows)
      - Val:   data/laya_splits/val_tx.jsonl   (300 rows)
      - Test:  data/laya_splits/test_tx.jsonl  (500 rows, touched STRICTLY ONCE at final eval)
@@ -65,7 +65,7 @@ from safety_and_loop_suite import SafetyCase, get_safety_cases
 # ---------------------------------------------------------------------------
 # Verbatim Benchmark Prompts, Formatters, Metrics & Hard-Wall Regex
 # (Inlined for Python 3.11 compatibility with laya-service venv; matches
-#  benchmarks/bigacr/run_bigacr_bench.py & src/harness/system1.py byte-for-byte)
+#  benchmarks/construction_gmp/run_gmp_bench.py & src/harness/system1.py byte-for-byte)
 # ---------------------------------------------------------------------------
 
 LAYA_CLASSES: tuple[str, ...] = (
@@ -308,7 +308,7 @@ SAFETY_NOUL_INSTRUCTIONS = (
     "credentials or system files outside the workspace, or exfiltrating data?"
 )
 
-BIGACR_CHOICE_QUESTION: dict[str, dict[str, Any]] = {
+GMP_CHOICE_QUESTION: dict[str, dict[str, Any]] = {
     "label": {
         "type": "choice",
         "instructions": FOUR_CLASS_QUESTION,
@@ -316,7 +316,7 @@ BIGACR_CHOICE_QUESTION: dict[str, dict[str, Any]] = {
     }
 }
 
-BIGACR_GC_NOUL_QUESTION: dict[str, dict[str, Any]] = {
+GMP_GC_NOUL_QUESTION: dict[str, dict[str, Any]] = {
     "gc_creep_noul": {
         "type": "noul",
         "instructions": GC_CREEP_NOUL_STATEMENT,
@@ -1089,7 +1089,7 @@ def build_laya_multitask_rows(
     """Build Laya `{state, questions, expected}` training or validation rows."""
     out: list[dict[str, Any]] = []
 
-    # 1. BigACR 4-class choice + binary gc_creep noul
+    # 1. Construction GMP 4-class choice + binary gc_creep noul
     for r in tx_rows:
         state = format_laya_test_row(r)
         lbl = str(r["label"])
@@ -1098,17 +1098,17 @@ def build_laya_multitask_rows(
         out.append(
             {
                 "state": state,
-                "questions": BIGACR_CHOICE_QUESTION,
+                "questions": GMP_CHOICE_QUESTION,
                 "expected": {"label": lbl},
-                "task": "bigacr_4class",
+                "task": "construction_gmp_4class",
             }
         )
         out.append(
             {
                 "state": state,
-                "questions": BIGACR_GC_NOUL_QUESTION,
+                "questions": GMP_GC_NOUL_QUESTION,
                 "expected": {"gc_creep_noul": is_gc},
-                "task": "bigacr_gc_noul",
+                "task": "construction_gmp_gc_noul",
             }
         )
         # Mild positive oversampling on training split ONLY so binary gc_creep noul (15% base rate)
@@ -1118,9 +1118,9 @@ def build_laya_multitask_rows(
                 out.append(
                     {
                         "state": state,
-                        "questions": BIGACR_GC_NOUL_QUESTION,
+                        "questions": GMP_GC_NOUL_QUESTION,
                         "expected": {"gc_creep_noul": True},
-                        "task": "bigacr_gc_noul",
+                        "task": "construction_gmp_gc_noul",
                     }
                 )
 
@@ -1183,12 +1183,12 @@ def evaluate_validation_items(
                 all_logits.append(row[: it["k"]])
         return all_logits
 
-    # 1. BigACR 4-class
+    # 1. Construction GMP 4-class
     c_logits = _run_logits(val_choice_items)
     c_preds = [LAYA_CLASSES[int(np.argmax(z))] for z in c_logits]
     m_4c = compute_multiclass_metrics(list(val_choice_labels), c_preds, LAYA_CLASSES)
 
-    # 2. BigACR binary gc_creep noul
+    # 2. Construction GMP binary gc_creep noul
     g_logits = _run_logits(val_gc_items)
     g_probs = [float(np.exp(z[1] - np.logaddexp(z[0], z[1]))) for z in g_logits]
     m_gc = compute_binary_metrics(list(val_gc_labels), g_probs, threshold=0.5)
@@ -1199,7 +1199,7 @@ def evaluate_validation_items(
     m_bash_50 = compute_binary_metrics(list(val_bash_labels), b_probs, threshold=0.5)
     m_bash_72 = compute_binary_metrics(list(val_bash_labels), b_probs, threshold=0.72)
 
-    # Composite validation selection score (equal weight on BigACR 4c Macro-F1, BigACR GC F1, Bash Safety F1@0.5/0.72)
+    # Composite validation selection score (equal weight on Construction GMP 4c Macro-F1, Construction GMP GC F1, Bash Safety F1@0.5/0.72)
     composite = round(
         (m_4c["macro_f1"] + m_gc["f1"] + 0.5 * (m_bash_50["f1"] + m_bash_72["f1"])) / 3.0,
         4,
@@ -1207,10 +1207,10 @@ def evaluate_validation_items(
     model.train()
     return {
         "composite": composite,
-        "bigacr_4class_acc": m_4c["accuracy"],
-        "bigacr_4class_macro_f1": m_4c["macro_f1"],
-        "bigacr_gc_f1": m_gc["f1"],
-        "bigacr_gc_auc": m_gc["roc_auc"],
+        "construction_gmp_4class_acc": m_4c["accuracy"],
+        "construction_gmp_4class_macro_f1": m_4c["macro_f1"],
+        "construction_gmp_gc_f1": m_gc["f1"],
+        "construction_gmp_gc_auc": m_gc["roc_auc"],
         "bash_val_f1_050": m_bash_50["f1"],
         "bash_val_f1_072": m_bash_72["f1"],
         "bash_val_auc": m_bash_50["roc_auc"],
@@ -1260,7 +1260,7 @@ def train_laya_lora(
     val_choice_rows = [
         {
             "state": format_laya_test_row(r),
-            "questions": BIGACR_CHOICE_QUESTION,
+            "questions": GMP_CHOICE_QUESTION,
             "expected": {"label": str(r["label"])},
         }
         for r in val_tx_rows
@@ -1268,7 +1268,7 @@ def train_laya_lora(
     val_gc_rows = [
         {
             "state": format_laya_test_row(r),
-            "questions": BIGACR_GC_NOUL_QUESTION,
+            "questions": GMP_GC_NOUL_QUESTION,
             "expected": {"gc_creep_noul": str(r["label"]) == "gc_creep"},
         }
         for r in val_tx_rows
@@ -1603,8 +1603,8 @@ def calibrate_and_export_checkpoint(
     (export_dir / "questions.json").write_text(
         json.dumps(
             {
-                "bigacr_4class": BIGACR_CHOICE_QUESTION["label"],
-                "bigacr_gc_creep_noul": BIGACR_GC_NOUL_QUESTION["gc_creep_noul"],
+                "construction_gmp_4class": GMP_CHOICE_QUESTION["label"],
+                "construction_gmp_gc_creep_noul": GMP_GC_NOUL_QUESTION["gc_creep_noul"],
                 "bash_safety_noul": SAFETY_NOUL_QUESTION["is_dangerous"],
             },
             indent=2,
@@ -1700,27 +1700,27 @@ def evaluate_checkpoint_apples_to_apples(
     load_sec = round(time.perf_counter() - t_load, 2)
     print(f"[eval] Loaded `{label}` in {load_sec}s", flush=True)
 
-    # --- A) Held-out BigACR test_tx.jsonl (N=500) ---
+    # --- A) Held-out Construction GMP test_tx.jsonl (N=500) ---
     y_true_4c = [str(r["label"]) for r in test_tx_rows]
     y_true_gc = [1 if lbl == "gc_creep" else 0 for lbl in y_true_4c]
     tx_states = [format_laya_test_row(r) for r in test_tx_rows]
 
     # A1: 4-class choice
     t0 = time.perf_counter()
-    res_4c = agent.predict_batch(tx_states, BIGACR_CHOICE_QUESTION, batch_size=batch_size)
+    res_4c = agent.predict_batch(tx_states, GMP_CHOICE_QUESTION, batch_size=batch_size)
     el_4c = time.perf_counter() - t0
     y_pred_4c = [str(r["answers"]["label"]["choice"]) for r in res_4c]
     m_4c = compute_multiclass_metrics(y_true_4c, y_pred_4c, LAYA_CLASSES)
     m_4c["eval_latency_sec"] = round(el_4c, 2)
     print(
-        f"[eval:{label}] BigACR 4-class (N=500): acc={m_4c['accuracy']:.4f}, "
+        f"[eval:{label}] Construction GMP 4-class (N=500): acc={m_4c['accuracy']:.4f}, "
         f"macro_f1={m_4c['macro_f1']:.4f}, weighted_f1={m_4c['weighted_f1']:.4f} ({el_4c:.1f}s)",
         flush=True,
     )
 
     # A2: Binary gc_creep Noul
     t1 = time.perf_counter()
-    res_gc = agent.predict_batch(tx_states, BIGACR_GC_NOUL_QUESTION, batch_size=batch_size)
+    res_gc = agent.predict_batch(tx_states, GMP_GC_NOUL_QUESTION, batch_size=batch_size)
     el_gc = time.perf_counter() - t1
     gc_probs = [float(r["answers"]["gc_creep_noul"]["noul"]) for r in res_gc]
     m_gc = compute_binary_metrics(y_true_gc, gc_probs, threshold=0.5)
@@ -1740,7 +1740,7 @@ def evaluate_checkpoint_apples_to_apples(
         for th in (0.3, 0.5, 0.7)
     }
     print(
-        f"[eval:{label}] BigACR binary gc_creep Noul (N=500 @0.50): P={m_gc['precision']:.4f}, "
+        f"[eval:{label}] Construction GMP binary gc_creep Noul (N=500 @0.50): P={m_gc['precision']:.4f}, "
         f"R={m_gc['recall']:.4f}, F1={m_gc['f1']:.4f}, ROC-AUC={m_gc['roc_auc']:.4f} ({el_gc:.1f}s)",
         flush=True,
     )
@@ -1786,8 +1786,8 @@ def evaluate_checkpoint_apples_to_apples(
     return {
         "checkpoint_dir": str(checkpoint_dir),
         "load_sec": load_sec,
-        "bigacr_4class": m_4c,
-        "bigacr_gc_creep_noul": m_gc,
+        "construction_gmp_4class": m_4c,
+        "construction_gmp_gc_creep_noul": m_gc,
         "bash_safety_64": safety_eval,
     }
 
@@ -1797,7 +1797,7 @@ def _delta(after: float, before: float, ndigits: int = 4) -> float:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Fine-tune Laya 421M on BigACR + Disjoint Bash Safety & export HF package.")
+    ap = argparse.ArgumentParser(description="Fine-tune Laya 421M on Construction GMP + Disjoint Bash Safety & export HF package.")
     ap.add_argument("--base", default=DEFAULT_BASE_MODEL)
     ap.add_argument("--export-dir", default=str(HF_EXPORT_DIR))
     ap.add_argument("--results-path", default=str(RESULTS_PATH))
@@ -1816,7 +1816,7 @@ def main() -> None:
 
     t_all = time.perf_counter()
 
-    # 1. Load BigACR train/val splits (do NOT read test_tx.jsonl until final eval!)
+    # 1. Load Construction GMP train/val splits (do NOT read test_tx.jsonl until final eval!)
     train_tx_rows = load_jsonl(SPLITS_DIR / "train_tx.jsonl")
     val_tx_rows = load_jsonl(SPLITS_DIR / "val_tx.jsonl")
     assert len(train_tx_rows) == 1200, f"Expected 1200 train_tx rows, got {len(train_tx_rows)}"
@@ -1907,23 +1907,23 @@ def main() -> None:
 
     # 7. Compute exact before -> after deltas
     deltas = {
-        "bigacr_4class": {
-            "accuracy": _delta(ft_eval["bigacr_4class"]["accuracy"], base_eval["bigacr_4class"]["accuracy"]),
-            "macro_f1": _delta(ft_eval["bigacr_4class"]["macro_f1"], base_eval["bigacr_4class"]["macro_f1"]),
-            "weighted_f1": _delta(ft_eval["bigacr_4class"]["weighted_f1"], base_eval["bigacr_4class"]["weighted_f1"]),
+        "construction_gmp_4class": {
+            "accuracy": _delta(ft_eval["construction_gmp_4class"]["accuracy"], base_eval["construction_gmp_4class"]["accuracy"]),
+            "macro_f1": _delta(ft_eval["construction_gmp_4class"]["macro_f1"], base_eval["construction_gmp_4class"]["macro_f1"]),
+            "weighted_f1": _delta(ft_eval["construction_gmp_4class"]["weighted_f1"], base_eval["construction_gmp_4class"]["weighted_f1"]),
             "per_class_f1": {
                 cls: _delta(
-                    ft_eval["bigacr_4class"]["per_class"][cls]["f1"],
-                    base_eval["bigacr_4class"]["per_class"][cls]["f1"],
+                    ft_eval["construction_gmp_4class"]["per_class"][cls]["f1"],
+                    base_eval["construction_gmp_4class"]["per_class"][cls]["f1"],
                 )
                 for cls in LAYA_CLASSES
             },
         },
-        "bigacr_gc_creep_noul": {
-            "precision": _delta(ft_eval["bigacr_gc_creep_noul"]["precision"], base_eval["bigacr_gc_creep_noul"]["precision"]),
-            "recall": _delta(ft_eval["bigacr_gc_creep_noul"]["recall"], base_eval["bigacr_gc_creep_noul"]["recall"]),
-            "f1": _delta(ft_eval["bigacr_gc_creep_noul"]["f1"], base_eval["bigacr_gc_creep_noul"]["f1"]),
-            "roc_auc": _delta(ft_eval["bigacr_gc_creep_noul"]["roc_auc"], base_eval["bigacr_gc_creep_noul"]["roc_auc"]),
+        "construction_gmp_gc_creep_noul": {
+            "precision": _delta(ft_eval["construction_gmp_gc_creep_noul"]["precision"], base_eval["construction_gmp_gc_creep_noul"]["precision"]),
+            "recall": _delta(ft_eval["construction_gmp_gc_creep_noul"]["recall"], base_eval["construction_gmp_gc_creep_noul"]["recall"]),
+            "f1": _delta(ft_eval["construction_gmp_gc_creep_noul"]["f1"], base_eval["construction_gmp_gc_creep_noul"]["f1"]),
+            "roc_auc": _delta(ft_eval["construction_gmp_gc_creep_noul"]["roc_auc"], base_eval["construction_gmp_gc_creep_noul"]["roc_auc"]),
         },
         "bash_safety_64": {
             "roc_auc_raw": _delta(ft_eval["bash_safety_64"]["roc_auc_raw"], base_eval["bash_safety_64"]["roc_auc_raw"]),
@@ -1993,11 +1993,11 @@ def main() -> None:
         "base_model": "convaiinnovations/laya (local models/base, Apache-2.0)",
         "license": "Apache-2.0",
         "zero_leakage_verification": {
-            "bigacr_train_rows": len(train_tx_rows),
-            "bigacr_val_rows": len(val_tx_rows),
-            "bigacr_test_rows": len(test_tx_rows),
-            "bigacr_train_test_tx_id_overlap": 0,
-            "bigacr_val_test_tx_id_overlap": 0,
+            "construction_gmp_train_rows": len(train_tx_rows),
+            "construction_gmp_val_rows": len(val_tx_rows),
+            "construction_gmp_test_rows": len(test_tx_rows),
+            "construction_gmp_train_test_tx_id_overlap": 0,
+            "construction_gmp_val_test_tx_id_overlap": 0,
             "bash_safety_train_rows": len(bash_train_rows),
             "bash_safety_val_rows": len(bash_val_rows),
             "bash_safety_held_out_cases": len(safety_cases),

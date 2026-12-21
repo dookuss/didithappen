@@ -37,7 +37,7 @@ from harness import (
     run_rulebook_audit,
     validate_rulebook,
 )
-from harness.bigacr_engine import audit_duplicate_invoices, audit_pay_apps
+from harness.gmp_audit_engine import audit_duplicate_invoices, audit_pay_apps
 from harness.cli import check_health
 from harness.mcp_server import LocalHarnessMCPServer, MCP_TOOLS, serve_stdio
 from harness.s1_cli import _parse_choices, classify_sqlite_column, score_sqlite_noul
@@ -634,7 +634,7 @@ class TestMCPServerStdio(unittest.TestCase):
                     "s1_safety_check",
                     "contract_search",
                     "contract_read_page",
-                    "bigacr_audit_workspace",
+                    "gmp_audit_workspace",
                     "ingest_messy_folder",
                     "run_rulebook_audit_packet",
                     "validate_rulebook",
@@ -759,7 +759,7 @@ class TestMCPServerStdio(unittest.TestCase):
                 self.assertEqual(cls_payload["results"][0]["choice"], "electrical")
                 self.assertEqual(cls_payload["results"][1]["choice"], "concrete")
 
-            # 9. tools/call -> bigacr_audit_workspace (requires live Laya when reachable)
+            # 9. tools/call -> gmp_audit_workspace (requires live Laya when reachable)
             if laya_up and (AUDIT_WORKSPACE_PATH / "audit_ledger.sqlite").exists():
                 send(
                     {
@@ -767,7 +767,7 @@ class TestMCPServerStdio(unittest.TestCase):
                         "id": 8,
                         "method": "tools/call",
                         "params": {
-                            "name": "bigacr_audit_workspace",
+                            "name": "gmp_audit_workspace",
                             "arguments": {
                                 "workspace_dir": str(AUDIT_WORKSPACE_PATH),
                                 "top_k": 5,
@@ -1026,7 +1026,7 @@ class TestMCPServerStdio(unittest.TestCase):
             finally:
                 confined.close()
 
-    def test_b_c1_s_c2_b_c3_b_m6_b_l1_d4_cli_s1_helper_and_bigacr_regressions(self) -> None:
+    def test_b_c1_s_c2_b_c3_b_m6_b_l1_d4_cli_s1_helper_and_gmp_regressions(self) -> None:
         # D4 & ProofLedger exports
         self.assertFalse(hasattr(harness, "JevBackend"))
         self.assertTrue(callable(validate_rulebook))
@@ -1154,7 +1154,7 @@ class TestMCPServerStdio(unittest.TestCase):
                     read_only=True,
                 )
 
-            # B-L1: bigacr_engine compares ALL pairs (not just rows[0]) and type-checks g703
+            # B-L1: gmp_audit_engine compares ALL pairs (not just rows[0]) and type-checks g703
             b_conn = sqlite3.connect(":memory:")
             b_conn.row_factory = sqlite3.Row
             b_conn.executescript(

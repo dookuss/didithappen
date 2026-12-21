@@ -18,9 +18,8 @@ from .agent import (
     RunResult,
     build_arm0_bloated_tools,
 )
-from .bigacr_engine import (
+from .gmp_audit_engine import (
     collect_page_proofs,
-    run_bigacr_audit,
     run_construction_gmp_audit,
 )
 from .checkpoints import (
@@ -61,6 +60,7 @@ from .system1 import (
     HeuristicBackend,
     LayaBackend,
     LoopVerdict,
+    ModernBertLocalBackend,
     NoulResult,
     SafetyVerdict,
     System1Backend,
@@ -95,6 +95,7 @@ __all__ = [
     "LocalHarnessMCPServer",
     "LoopVerdict",
     "MCP_TOOLS",
+    "ModernBertLocalBackend",
     "NoulResult",
     "OpenAICompatibleClient",
     "ReceiptLedger",
@@ -125,7 +126,6 @@ __all__ = [
     "parse_verification_signal",
     "profile_ledger_sqlite",
     "render_proof_packet",
-    "run_bigacr_audit",
     "run_construction_gmp_audit",
     "run_rulebook_audit",
     "screen_contract_pages",

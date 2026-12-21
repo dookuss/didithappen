@@ -32,7 +32,9 @@ class TestDidItHappenWebUI(unittest.TestCase):
             body = r.read().decode("utf-8")
             self.assertEqual(r.status, 200)
             self.assertIn("DidItHappen", body)
+            self.assertIn("Private Local Mode ($0.00)", body)
             self.assertIn("ModernBERT v2 + Ollama", body)
+            self.assertIn("drop-prog", body)
             self.assertNotIn("https://", body)
             conn.close()
 

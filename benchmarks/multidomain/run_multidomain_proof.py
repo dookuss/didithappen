@@ -12,7 +12,7 @@ end-to-end across 4 distinct public audit domains:
      (1-command `ingest_folder()` directly on .xlsx + BOM ragged .csv + .docx + text .pdf + 300-DPI OCR .pdf)
   4. Construction GMP Audit (Texas Tech UGSC 110p + 53,058 project ledger rows, 74 traps)
      Executed LIVE through `benchmarks/multidomain/rulebooks/construction_gmp_rulebook.json`
-     and graded LIVE with `benchmarks/bigacr/grade_audit.py`.
+     and graded LIVE with `benchmarks/construction_gmp/grade_audit.py`.
 
 All rulebooks are loaded strictly from `benchmarks/multidomain/rulebooks/*.json` and
 validated via `harness.rulebook.validate_rulebook()` prior to execution.
@@ -39,11 +39,11 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SRC_DIR = REPO_ROOT / "src"
-BIGACR_BENCH_DIR = REPO_ROOT / "benchmarks" / "bigacr"
+GMP_BENCH_DIR = REPO_ROOT / "benchmarks" / "construction_gmp"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
-if str(BIGACR_BENCH_DIR) not in sys.path:
-    sys.path.insert(0, str(BIGACR_BENCH_DIR))
+if str(GMP_BENCH_DIR) not in sys.path:
+    sys.path.insert(0, str(GMP_BENCH_DIR))
 
 from grade_audit import grade_predictions as grade_gmp_predictions  # noqa: E402
 from harness._util import open_readonly_sqlite  # noqa: E402
@@ -1463,7 +1463,7 @@ def run_domain4_construction_gmp(
 
     ledger_db_path = REPO_ROOT / "data" / "audit_workspace" / "audit_ledger.sqlite"
     contract_pages_path = REPO_ROOT / "data" / "audit_workspace" / "contract_pages.json"
-    truth_path = REPO_ROOT / "data" / "ground_truth" / "bigacr_truth.json"
+    truth_path = REPO_ROOT / "data" / "ground_truth" / "construction_gmp_truth.json"
     rb_path = _load_and_validate_rulebook(RULEBOOKS_DIR / "construction_gmp_rulebook.json", ledger_db_path)
 
     unique_records, table_counts = _count_unique_ledger_records(ledger_db_path)
@@ -1485,12 +1485,12 @@ def run_domain4_construction_gmp(
     empty_pay_app_rows = [f.record_id for f in pay_app_findings if len(f.raw_record) < 4]
     assert not empty_pay_app_rows, f"Empty pay_apps raw_record(s): {empty_pay_app_rows}"
 
-    # Render clickable Proof Packet (preserving path results/proof_packets/bigacr_texas_tech for compatibility)
-    packet_dir = PROOF_PACKETS_DIR / "bigacr_texas_tech"
+    # Render clickable Proof Packet (preserving path results/proof_packets/construction_gmp_texas_tech for compatibility)
+    packet_dir = PROOF_PACKETS_DIR / "construction_gmp_texas_tech"
     packet_paths = render_proof_packet(report, packet_dir)
     js_check = _check_html_inline_js(Path(packet_paths["html"]))
 
-    # Grade LIVE against separated bigacr_truth.json using hardened benchmarks/bigacr/grade_audit.py
+    # Grade LIVE against separated construction_gmp_truth.json using hardened benchmarks/construction_gmp/grade_audit.py
     truth_data = json.loads(truth_path.read_text(encoding="utf-8"))
 
     def _to_gmp_preds(findings_list: list[AuditFinding]) -> list[dict[str, Any]]:
@@ -1561,7 +1561,7 @@ def run_domain4_construction_gmp(
 
     return {
         "domain_id": "domain_4_construction_gmp",
-        "legacy_domain_id": "domain_4_bigacr_texas_tech",
+        "legacy_domain_id": "domain_4_gmp_texas_tech",
         "title": "Construction GMP Audit — Texas Tech UGSC (110p) + 53,058 Project Ledger Rows (LIVE Rulebook)",
         "rulebook_path": str(rb_path),
         "truth_path": str(truth_path),
@@ -1612,7 +1612,7 @@ def run_domain4_construction_gmp(
 
 
 # Backward-compatible function alias
-run_domain4_bigacr_texas_tech = run_domain4_construction_gmp
+run_domain4_construction_gmp_texas_tech = run_domain4_construction_gmp
 
 
 # ---------------------------------------------------------------------------

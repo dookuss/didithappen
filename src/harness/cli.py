@@ -5,7 +5,7 @@ Subcommands:
 - `local-harness ingest <input_dir> --out <output_dir> [--no-ocr] [--json]`
 - `local-harness validate-rulebook --rulebook <rulebook.json|yaml> [--ledger <ingested_ledger.sqlite>]`
 - `local-harness audit-rulebook --rulebook <rulebook.json|yaml> --ledger <ingested_ledger.sqlite> [--docs <documents.sqlite|documents_pages.json>] --out-dir <proof_packet_dir> [--backend gemini_decision_2|laya|heuristic] [--env-file <path>]`
-- `local-harness audit-bigacr --workspace <dir> --out <findings.json>`
+- `didithappen audit-gmp --workspace <dir> --out <findings.json>`
 - `local-harness classify --db <sqlite> --table <tbl> --col <col> --out-col <col> ...`
 - `local-harness contract-search --pages <contract_pages.json> --query <q>`
 - `local-harness contract-page --pages <contract_pages.json> --page <N>`
@@ -25,7 +25,7 @@ from typing import Any, Sequence
 
 from ._util import default_external_state_dir, load_env_file_if_unset, validate_url
 from .agent import ARM_3_FULL_TRIO, VALID_ARMS, HarnessAgent, HarnessConfig
-from .bigacr_engine import run_bigacr_audit
+from .gmp_audit_engine import run_construction_gmp_audit
 from .ingest import ingest_folder
 from .llm_client import OpenAICompatibleClient
 from .proof_packet import render_proof_packet
@@ -159,10 +159,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Exit with code 1 if any component (Ollama, System 1, bwrap) is unhealthy",
     )
 
-    # 2. audit-bigacr
+    # 2. audit-gmp
     p_audit = sub.add_parser(
-        "audit-bigacr",
-        help="Run the DidItHappen / BigACR Hybrid Mode forensic construction GMP audit engine",
+        "audit-gmp",
+        help="Run the DidItHappen Hybrid Mode forensic construction GMP audit engine",
     )
     p_audit.add_argument("--workspace", required=True, type=Path, help="Audit workspace directory")
     p_audit.add_argument("--out", required=True, type=Path, help="Output path for findings JSON")
@@ -489,8 +489,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
         return 0
 
-    if args.cmd == "audit-bigacr":
-        res = run_bigacr_audit(
+    if args.cmd == "audit-gmp":
+        res = run_construction_gmp_audit(
             workspace_dir=args.workspace,
             out_path=args.out,
             laya_url=args.laya_url,

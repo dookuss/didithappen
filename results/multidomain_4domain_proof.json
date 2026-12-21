@@ -650,14 +650,14 @@
     },
     "domain_4_construction_gmp": {
       "domain_id": "domain_4_construction_gmp",
-      "legacy_domain_id": "domain_4_bigacr_texas_tech",
+      "legacy_domain_id": "domain_4_gmp_texas_tech",
       "title": "Construction GMP Audit \u2014 Texas Tech UGSC (110p) + 53,058 Project Ledger Rows (LIVE Rulebook)",
       "rulebook_path": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/benchmarks/multidomain/rulebooks/construction_gmp_rulebook.json",
-      "truth_path": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/data/ground_truth/bigacr_truth.json",
+      "truth_path": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/data/ground_truth/construction_gmp_truth.json",
       "proof_packet_paths": {
-        "html": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/results/proof_packets/bigacr_texas_tech/proof_packet.html",
-        "csv": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/results/proof_packets/bigacr_texas_tech/audit_export.csv",
-        "json": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/results/proof_packets/bigacr_texas_tech/audit_report.json"
+        "html": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/results/proof_packets/construction_gmp_texas_tech/proof_packet.html",
+        "csv": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/results/proof_packets/construction_gmp_texas_tech/audit_export.csv",
+        "json": "/home/dookus/.gemini/antigravity/scratch/local-system1-harness/results/proof_packets/construction_gmp_texas_tech/audit_report.json"
       },
       "html_js_check": {
         "ok": true,
@@ -725,7 +725,7 @@
           "truth_citation_exact_subset_pct": 100.0
         },
         "gmp_grader_hc_full": {
-          "benchmark": "BigACR Construction Audit Benchmark",
+          "benchmark": "Construction GMP Audit Benchmark",
           "counts": {
             "total_truth": 74,
             "total_pred": 111,

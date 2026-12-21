@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
 Download real, messy public construction datasets (~133,000+ rows) and a real
-public 110-page GMP/CMAR construction contract PDF for the BigACR benchmark.
+public 110-page GMP/CMAR construction contract PDF for the Construction GMP benchmark.
 
 Zero logins, zero CAPTCHAs, zero third-party Python dependencies (uses Python 3
 stdlib + poppler `pdftotext`/`pdfinfo`).
 
 Usage:
-    python3 benchmarks/bigacr/download_data.py [--force]
+    python3 benchmarks/construction_gmp/download_data.py [--force]
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RAW_DIR = REPO_ROOT / "data" / "raw"
-USER_AGENT = "LocalSystem1Harness-BigACR/1.0 (+https://github.com/local-system1-harness)"
+USER_AGENT = "LocalSystem1Harness-Construction GMP/1.0 (+https://github.com/local-system1-harness)"
 
 SOCRATA_DATASETS = [
     {
@@ -541,7 +541,7 @@ def extract_contract_pages(pdf_path: Path, pages_json_path: Path) -> dict[str, A
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Download real public BigACR construction datasets + GMP contract.")
+    parser = argparse.ArgumentParser(description="Download real public Construction GMP construction datasets + GMP contract.")
     parser.add_argument("--force", action="store_true", help="Re-download existing files.")
     args = parser.parse_args()
 
@@ -561,9 +561,9 @@ def main() -> int:
 
     total_rows = sum(m["row_count"] for m in dataset_metas)
     manifest = {
-        "benchmark": "BigACR Public Construction Audit Corpus",
+        "benchmark": "Construction GMP Public Construction Audit Corpus",
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
-        "reproduce_command": "python3 benchmarks/bigacr/download_data.py",
+        "reproduce_command": "python3 benchmarks/construction_gmp/download_data.py",
         "raw_dir": str(RAW_DIR.resolve()),
         "total_public_rows": total_rows,
         "datasets": dataset_metas,

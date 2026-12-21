@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """ProofLedger Construction GMP Audit — Hybrid Engine CLI Wrapper.
 
-Thin CLI wrapper delegating to `harness.bigacr_engine.run_construction_gmp_audit`
-(backward-compatible alias `run_bigacr_audit`) so all forensic audit logic lives
-in a single canonical module (`src/harness/bigacr_engine.py`) with zero duplication.
+Thin CLI wrapper delegating to `harness.gmp_audit_engine.run_construction_gmp_audit`
+(backward-compatible alias `run_construction_gmp_audit`) so all forensic audit logic lives
+in a single canonical module (`src/harness/gmp_audit_engine.py`) with zero duplication.
 """
 
 from __future__ import annotations
@@ -17,9 +17,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from harness.bigacr_engine import (  # noqa: E402
+from harness.gmp_audit_engine import (  # noqa: E402
     discover_contract_citations,
-    run_bigacr_audit,
+    run_construction_gmp_audit,
     run_construction_gmp_audit,
 )
 
@@ -29,7 +29,7 @@ run_audit = run_construction_gmp_audit
 __all__ = [
     "discover_contract_citations",
     "run_audit",
-    "run_bigacr_audit",
+    "run_construction_gmp_audit",
     "run_construction_gmp_audit",
     "main",
 ]
@@ -48,7 +48,7 @@ def main() -> None:
     parser.add_argument(
         "--out",
         type=Path,
-        default=REPO_ROOT / "results" / "bigacr_arm4_findings.json",
+        default=REPO_ROOT / "results" / "construction_gmp_arm4_findings.json",
         help="Output path for findings JSON",
     )
     parser.add_argument(

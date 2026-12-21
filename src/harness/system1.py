@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 import json
 import math
 import os
+from pathlib import Path
 import re
 import time
 from typing import Any, Callable, Sequence
@@ -575,15 +576,16 @@ class ModernBertLocalBackend(System1Backend):
         max_length: int = 512,
         batch_size: int = 16,
     ) -> None:
+        default_candidates = [
+            Path(__file__).resolve().parents[2] / "models" / "modernbert_v2_multi",
+            Path.home() / ".didithappen" / "models" / "modernbert_v2_multi",
+        ]
+        default_path = next((str(p) for p in default_candidates if p.exists()), str(default_candidates[-1]))
         resolved = (
             model_path
             or os.environ.get("DIDITHAPPEN_MODERNBERT_PATH")
             or os.environ.get("MODERNBERT_MODEL_PATH")
-            or str(
-                os.path.expanduser(
-                    "~/.gemini/antigravity/brain/01db8f15-824e-435a-bcc8-128c3e544dbc/scratch/decision_shootout/checkpoints/modernbert_v2_multi"
-                )
-            )
+            or default_path
         )
         self.model_path = resolved
         self.requested_device = device or os.environ.get("DIDITHAPPEN_MODERNBERT_DEVICE")

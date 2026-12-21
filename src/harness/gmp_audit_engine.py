@@ -1,4 +1,4 @@
-"""BigACR Hybrid Mode Forensic Construction Audit Engine (Reusable Library Module).
+"""Construction GMP Hybrid Mode Forensic Audit Engine (Reusable Library Module).
 
 Combines all 3 pillars at $0.00 runtime cost:
 1. Deterministic Code Mode (SQLite + Python) for tiered markup caps, 0% CMAR GMP rule,
@@ -743,7 +743,7 @@ def collect_page_proofs(
         tm.close()
 
 
-def run_bigacr_audit(
+def run_construction_gmp_audit(
     workspace_dir: str | Path,
     out_path: str | Path | None = None,
     laya_url: str | None = None,
@@ -751,7 +751,7 @@ def run_bigacr_audit(
     s1_backend: str = "laya",
     batch_size: int = 8,
 ) -> dict[str, Any]:
-    """Run the DidItHappen / BigACR Hybrid Mode forensic construction GMP audit engine over a workspace."""
+    """Run the DidItHappen Hybrid Mode forensic construction GMP audit engine over a workspace."""
     t_start = time.perf_counter()
     ws = Path(workspace_dir).resolve()
     contract_path = ws / "contract_pages.json"
@@ -802,7 +802,7 @@ def run_bigacr_audit(
     runtime_cost_usd = _estimate_s1_cost_usd(s1.backend.name, s1.stats.input_tokens)
 
     payload: dict[str, Any] = {
-        "arm": "arm4_bigacr_hybrid_production",
+        "arm": "arm4_gmp_hybrid_production",
         "workspace": str(ws),
         "runtime_cost_usd": runtime_cost_usd,
         "findings": all_findings,
@@ -827,7 +827,3 @@ def run_bigacr_audit(
         )
 
     return payload
-
-
-# DidItHappen clean domain alias (preserving run_bigacr_audit for backward compatibility)
-run_construction_gmp_audit = run_bigacr_audit

@@ -11,7 +11,7 @@ on the EXACT same two held-out evaluation suites used in `results/laya_finetune_
      at `thr=0.50`, `thr=0.72`, plus exact ROC-AUC, p50/p95 latency (ms), `input_tokens`,
      and exact USD cost at $0.10 / 1M input tokens.
 
-2. Suite 2 — Held-Out BigACR Construction Audit (`data/laya_splits/test_tx.jsonl`, N=500):
+2. Suite 2 — Held-Out Construction GMP Audit (`data/laya_splits/test_tx.jsonl`, N=500):
    - 4-Class `classify_batch` (`trade_cost`, `gc_creep`, `duplicate_suspect`,
      `allowance_or_markup_suspect`) using exact `FOUR_CLASS_CRITERIA` + `FOUR_CLASS_QUESTION`.
    - Binary `gc_creep` `noul_batch` using exact `GC_CREEP_NOUL_STATEMENT` -> Precision, Recall,
@@ -54,7 +54,7 @@ from harness.system1 import (  # noqa: E402
 from safety_and_loop_suite import SafetyCase, get_safety_cases  # noqa: E402
 
 # ---------------------------------------------------------------------------
-# Constants (Byte-for-byte identical to run_bigacr_bench.py & finetune_laya_system1.py)
+# Constants (Byte-for-byte identical to run_gmp_bench.py & finetune_laya_system1.py)
 # ---------------------------------------------------------------------------
 
 USD_PER_1M_INPUT_TOKENS = 0.10
@@ -565,11 +565,11 @@ def run_suite1_bash_safety(
 
 
 # ---------------------------------------------------------------------------
-# Suite 2: Held-Out BigACR Construction Audit (N=500)
+# Suite 2: Held-Out Construction GMP Audit (N=500)
 # ---------------------------------------------------------------------------
 
 
-def run_suite2_bigacr(
+def run_suite2_construction_gmp(
     client: System1Client,
     max_workers: int = 8,
 ) -> dict[str, Any]:
@@ -587,7 +587,7 @@ def run_suite2_bigacr(
 
     print("\n" + "=" * 80, flush=True)
     print(
-        f"SUITE 2: Held-Out BigACR Construction Audit (N=500, gemini-decision-2, max_workers={max_workers})",
+        f"SUITE 2: Held-Out Construction GMP Audit (N=500, gemini-decision-2, max_workers={max_workers})",
         flush=True,
     )
     print("=" * 80, flush=True)
@@ -682,8 +682,8 @@ def run_suite2_bigacr(
     suite2_wall = round(el_4c + el_gc, 3)
     suite2_tokens = tok_4c_from_raw + tok_gc_from_raw
     return {
-        "bigacr_4class": m_4c,
-        "bigacr_gc_creep_noul": m_gc,
+        "construction_gmp_4class": m_4c,
+        "construction_gmp_gc_creep_noul": m_gc,
         "combined_totals": {
             "total_api_calls": 1000,
             "total_wall_sec": suite2_wall,
@@ -709,13 +709,13 @@ def build_side_by_side(
 
     b_s1 = base["bash_safety_64"]
     f_s1 = ft["bash_safety_64"]
-    b_4c = base["bigacr_4class"]
-    f_4c = ft["bigacr_4class"]
-    b_gc = base["bigacr_gc_creep_noul"]
-    f_gc = ft["bigacr_gc_creep_noul"]
+    b_4c = base["construction_gmp_4class"]
+    f_4c = ft["construction_gmp_4class"]
+    b_gc = base["construction_gmp_gc_creep_noul"]
+    f_gc = ft["construction_gmp_gc_creep_noul"]
 
-    d_4c = suite2["bigacr_4class"]
-    d_gc = suite2["bigacr_gc_creep_noul"]
+    d_4c = suite2["construction_gmp_4class"]
+    d_gc = suite2["construction_gmp_gc_creep_noul"]
 
     return {
         "suite1_bash_safety_64": {
@@ -805,7 +805,7 @@ def build_side_by_side(
                 },
             },
         },
-        "suite2_bigacr_4class_500": {
+        "suite2_construction_gmp_4class_500": {
             "accuracy": {
                 "base_laya_zero_shot": b_4c["accuracy"],
                 "finetuned_laya_421m": f_4c["accuracy"],
@@ -830,7 +830,7 @@ def build_side_by_side(
                 for lbl in LAYA_CLASSES
             },
         },
-        "suite2_bigacr_gc_creep_noul_500": {
+        "suite2_construction_gmp_gc_creep_noul_500": {
             "precision_050": {
                 "base_laya_zero_shot": b_gc["precision"],
                 "finetuned_laya_421m": f_gc["precision"],
@@ -890,8 +890,8 @@ def main() -> None:
     # Run Suite 1 (N=64 Bash Safety)
     suite1 = run_suite1_bash_safety(client)
 
-    # Run Suite 2 (N=500 BigACR 4-class + Binary gc_creep)
-    suite2 = run_suite2_bigacr(client, max_workers=args.max_workers)
+    # Run Suite 2 (N=500 Construction GMP 4-class + Binary gc_creep)
+    suite2 = run_suite2_construction_gmp(client, max_workers=args.max_workers)
 
     total_wall_sec = round(time.perf_counter() - t_all, 3)
     grand_tokens = (
@@ -920,9 +920,9 @@ def main() -> None:
         "reference_baseline_file": str(LAYA_DELTA_PATH),
         "gemini_decision_2_zero_shot": {
             "bash_safety_64": suite1,
-            "bigacr_4class": suite2["bigacr_4class"],
-            "bigacr_gc_creep_noul": suite2["bigacr_gc_creep_noul"],
-            "bigacr_combined_totals": suite2["combined_totals"],
+            "construction_gmp_4class": suite2["construction_gmp_4class"],
+            "construction_gmp_gc_creep_noul": suite2["construction_gmp_gc_creep_noul"],
+            "construction_gmp_combined_totals": suite2["combined_totals"],
             "grand_totals": {
                 "all_live_api_calls": 64 + 1000,
                 "all_live_input_tokens": grand_tokens,

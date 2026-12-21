@@ -3,7 +3,7 @@
 [![CI](https://github.com/dookuss/didithappen/actions/workflows/ci.yml/badge.svg)](https://github.com/dookuss/didithappen/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**DidItHappen** turns chaotic folders of contracts, policies, spreadsheets, bills, and scanned PDFs into deterministic, citation-verified, offline review packets — with **zero third-party Python dependencies** in `src/harness/`. Every flagged violation pins straight to exact math/dates and the verbatim governing PDF page quote.
+**DidItHappen** turns chaotic folders of contracts, policies, spreadsheets, bills, and scanned PDFs into deterministic, citation-verified, offline review packets — running **100% locally (`$0.00`)** via **ModernBERT v2 + O(log N) Blackboard + local Ollama** (with zero third-party Python dependencies required for the core SQLite engine). Every flagged violation pins straight to exact math/dates and the verbatim governing PDF page quote.
 
 ![DidItHappen Offline Proof Packet Preview](assets/proof_packet_preview.png)
 
@@ -13,17 +13,13 @@ Messy Folder (.pdf / OCR scans / .xlsx / BOM .csv / .docx)
         ▼  1. ingest_folder()  [stdlib + pdftotext/tesseract]
 Normalized SQLite Ledger (_entity_clusters + _document_pages/_sections) + FTS5 Doc Store
         │
-        ▼  2. run_rulebook_audit()  [schema-validated JSON/YAML rulebooks]
-Deterministic SQL Math + Calibrated System-1 3-Bucket Triage (gemini-decision-2 or offline Laya 421M)
+        ▼  2. create_rulebook_draft() / run_rulebook_audit()  [O(log N) Blackboard + JSON/YAML rulebooks]
+Deterministic SQL Math + ModernBERT v2 (395M, Apache-2.0) + Local Ollama ($0.00) or Cloud Gemini
    + Dynamic Verbatim PDF Citation Verification (≥12-char word-bounded quotes, zero hallucinated pages)
         │
         ▼  3. render_proof_packet()  [zero-CDN, CSP-hardened HTML + formula-safe CSV + SHA-256 JSON]
 Offline Clickable proof_packet.html + audit_export.csv + audit_report.json
 ```
-
-> **Naming Note:** Earlier experimental commits referred to the construction audit test domain as "BigACR." To avoid colliding with the commercial platform `bigacr.com`, the project is branded **DidItHappen** (`didithappen`), and the Texas Tech Construction GMP corpus (`benchmarks/bigacr/`) is framed accurately as **one of four benchmark test domains** (*Construction GMP Audit*). Existing directory paths (`benchmarks/bigacr/`), CLI aliases (`local-harness`, `audit-bigacr`), and MCP tool names (`bigacr_audit_workspace`) are preserved for backward compatibility.
-
----
 
 ## Core Artifacts & Differentiators
 
@@ -33,9 +29,10 @@ Offline Clickable proof_packet.html + audit_export.csv + audit_report.json
    - **`proof_packet.py`**: Generates a self-contained, zero-CDN, CSP-hardened offline clickable **`proof_packet.html`** (exact math formula, verified verbatim PDF page quote, raw source row, local Stage/Dismiss review state, formula-safe CSV export) plus `audit_export.csv` and SHA-256 `audit_report.json`.
    - **`rulebook_creator.py`**: Multi-stage autonomous rulebook compiler — screens 100% of contract pages, runs a 2-pass adversarial atomic clause hunt, profiles the SQLite ledger, auto-repairs SQL/citations, guarantees **zero silently dropped clauses** (`compiled_rules ∪ unmapped_clauses == all_extracted_clauses`), and outputs a 60-second Human Gate approval checklist (`didithappen create-rulebook` & MCP `create_rulebook`).
    - **`web_ui.py`**: Zero-dependency, 100% offline local web UI (`didithappen ui` on `127.0.0.1` with CSRF protection & zero external CDNs) — drop contracts + messy files, approve rules at the Human Gate, and inspect/export the live `proof_packet.html`.
-   - **`cli.py` & `mcp_server.py`**: Standalone `didithappen` CLI (`ui`, `ingest`, `create-rulebook`, `validate-rulebook`, `audit-rulebook`, `audit-bigacr`, `classify`, `contract-search`, `contract-page`, `health`, `run`) and zero-dependency 9-tool stdio MCP server (`didithappen-mcp`).
-2. **Open Fine-Tuned System-1 Checkpoint (`laya-system1-harness-421m`, Apache-2.0):**
-   - Local 421M-parameter non-autoregressive classifier fine-tuned in 13.1 minutes on a single RTX 2060 (811 MiB peak VRAM, `hf_export/laya-system1-harness-421m/`), swappable seamlessly with Google's zero-VRAM `gemini-decision-2` (`/v1beta/decisions`) or offline `heuristic` backend via `src/harness/system1.py`.
+   - **`offline_audit.py`**: Ledger-First Boundary-Grounded `O(log N)` Blackboard compiler — runs `ModernBERT v2` table bouncer + full-table excluded-expense scan on local GPU, deterministic math/duplicate/cap invariants, and local Ollama (`qwen2.5-coder:7b`) boundary-grounded deadline & cap verification at `$0.00` API cost (`95.7%` recall, `99.0%` precision, `0.973` F1, `100.0%` verified citations across `27` unseen multi-industry contracts / `969` pages at `13.6s/doc`).
+   - **`cli.py` & `mcp_server.py`**: Standalone `didithappen` CLI (`ui`, `ingest`, `create-rulebook`, `validate-rulebook`, `audit-rulebook`, `audit-gmp`, `classify`, `contract-search`, `contract-page`, `health`, `run`) and zero-dependency 9-tool stdio MCP server (`didithappen-mcp`).
+2. **Open Local System-1 Models (`ModernBERT v2` 395M & `Laya` 421M, Apache-2.0):**
+   - Local `ModernBERT v2` (395M, Apache-2.0, auto-discovered from `./models/modernbert_v2_multi` or `~/.didithappen/models/modernbert_v2_multi`) delivers `99.0%` audit recall on sealed CUAD clauses, `1.0000` AUC on Construction GMP / Table Bouncer / Bash Safety, and swaps seamlessly with `gemini-decision-2` or zero-VRAM `heuristic` via `src/harness/system1.py`.
 3. **Optional / Secondary Module — Sandboxed 1-Tool Bash Agent (`HarnessAgent`):**
    - `src/harness/agent.py`, `sandbox.py`, `tree_memory.py`, and `checkpoints.py` provide an optional `mini-swe-agent`-style 1-tool `bwrap` coding/analysis agent with pre-exec System-1 safety gating, budget-gated `O(log N)` lossless Tree Memory, and symlink-safe workspace checkpointing.
 
@@ -106,7 +103,7 @@ PYTHONPATH=src python3 -m harness.cli audit-rulebook \
   --strict --backend heuristic
 
 # 5. Optional: generate an un-scrubbed hard-negative Construction GMP split
-python3 benchmarks/bigacr/build_audit_dataset.py --unscrubbed
+python3 benchmarks/construction_gmp/build_audit_dataset.py --unscrubbed
 ```
 
 ---

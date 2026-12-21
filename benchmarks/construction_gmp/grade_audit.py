@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
-Deterministic grader for the BigACR Construction Audit Benchmark.
+Deterministic grader for the Construction GMP Audit Benchmark.
 
 Usage:
-  python3 benchmarks/bigacr/grade_audit.py \
+  python3 benchmarks/construction_gmp/grade_audit.py \
       --pred <findings.json> \
-      --truth data/ground_truth/bigacr_truth.json
+      --truth data/ground_truth/construction_gmp_truth.json
 
 Outputs a human-readable audit scorecard plus exact structured JSON metrics.
 """
@@ -427,13 +427,13 @@ def format_human_summary(result: dict[str, Any]) -> str:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Deterministic BigACR Construction Audit Grader")
+    parser = argparse.ArgumentParser(description="Deterministic Construction GMP Audit Grader")
     parser.add_argument("--pred", required=True, type=Path, help="Path to agent findings JSON")
     parser.add_argument(
         "--truth",
-        default=Path("data/ground_truth/bigacr_truth.json"),
+        default=Path("data/ground_truth/construction_gmp_truth.json"),
         type=Path,
-        help="Path to bigacr_truth.json",
+        help="Path to construction_gmp_truth.json",
     )
     parser.add_argument("--json-out", type=Path, default=None, help="Optional path to write JSON scorecard")
     parser.add_argument("--json-only", action="store_true", help="Print only JSON output to stdout")

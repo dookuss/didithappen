@@ -8,7 +8,7 @@ Tools exposed:
 2. `s1_safety_check`           - DidItHappen Hard-Wall + System 1 bash command safety risk check
 3. `contract_search`           - DidItHappen FTS5 + System 1 reranked search over any 1-indexed contract_pages.json
 4. `contract_read_page`        - DidItHappen exact verbatim 1-indexed page quote retrieval
-5. `bigacr_audit_workspace`    - DidItHappen construction GMP forensic audit engine (backward-compatible BigACR name)
+5. `gmp_audit_workspace`       - DidItHappen construction GMP forensic audit engine
 6. `ingest_messy_folder`       - DidItHappen messy-folder ingester -> SQLite Ledger + FTS5 Document Tree + Data Quality X-Ray
 7. `run_rulebook_audit_packet` - DidItHappen declarative rulebook audit + verified citations + clickable offline Proof Packet
 8. `validate_rulebook`         - DidItHappen rulebook schema, SQL safety, and optional ledger column validator
@@ -32,7 +32,7 @@ import sys
 from typing import Any, BinaryIO
 
 from ._util import load_env_file_if_unset, parse_allowed_roots_env, validate_allowed_root
-from .bigacr_engine import collect_page_proofs, run_bigacr_audit
+from .gmp_audit_engine import collect_page_proofs, run_construction_gmp_audit
 from .ingest import ingest_folder
 from .proof_packet import render_proof_packet
 from .rulebook import run_rulebook_audit, validate_rulebook
@@ -185,9 +185,9 @@ MCP_TOOLS: list[dict[str, Any]] = [
         },
     },
     {
-        "name": "bigacr_audit_workspace",
+        "name": "gmp_audit_workspace",
         "description": (
-            "DidItHappen Construction GMP (BigACR) forensic audit engine: deterministic Code Mode + "
+            "DidItHappen Construction GMP forensic audit engine: deterministic Code Mode + "
             "O(log N) Tree Memory + System 1 triage over a workspace (contract_pages.json + "
             "audit_ledger.sqlite), returning top flagged exceptions with exact 1-indexed page proofs."
         ),
@@ -630,7 +630,7 @@ class LocalHarnessMCPServer:
             raise ValueError(str(res.get("error") or f"Failed to read page {raw_page}"))
         return res
 
-    def _tool_bigacr_audit_workspace(self, args: dict[str, Any]) -> dict[str, Any]:
+    def _tool_gmp_audit_workspace(self, args: dict[str, Any]) -> dict[str, Any]:
         self._reject_forbidden_args(args)
         workspace_dir = str(args.get("workspace_dir") or "")
         if not workspace_dir:
@@ -645,7 +645,7 @@ class LocalHarnessMCPServer:
         laya_model = str(args.get("laya_model") or os.environ.get("LAYA_MODEL") or "english")
         batch_size = max(1, int(args.get("batch_size") or 8))
 
-        payload = run_bigacr_audit(
+        payload = run_construction_gmp_audit(
             workspace_dir=resolved_ws,
             out_path=resolved_out,
             laya_url=laya_url,
@@ -908,7 +908,7 @@ class LocalHarnessMCPServer:
             "s1_safety_check": self._tool_s1_safety_check,
             "contract_search": self._tool_contract_search,
             "contract_read_page": self._tool_contract_read_page,
-            "bigacr_audit_workspace": self._tool_bigacr_audit_workspace,
+            "gmp_audit_workspace": self._tool_gmp_audit_workspace,
             "ingest_messy_folder": self._tool_ingest_messy_folder,
             "run_rulebook_audit_packet": self._tool_run_rulebook_audit_packet,
             "validate_rulebook": self._tool_validate_rulebook,

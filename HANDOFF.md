@@ -20,9 +20,9 @@ Instead of asking a chatbot to read 200 pages and guess rules, **DidItHappen** r
 ## 2. Verified Scores (`$0.00` Offline, Zero Cheating / Zero Leakage)
 
 ### Local System 1 Decision Model (`ModernBERT v2`, 395M, Apache-2.0)
-Checkpoint: `/home/dookus/.gemini/antigravity/brain/01db8f15-824e-435a-bcc8-128c3e544dbc/scratch/decision_shootout/checkpoints/modernbert_v2_multi`
+Checkpoint: `~/.didithappen/models/modernbert_v2_multi` (auto-discovered by `ModernBertLocalBackend` with zero hardcoded personal paths)
 - **Sealed 15-Contract CUAD (`3,185` clauses):** `0.9124` Audit AUC | **`99.0%` Recall @ 38% prune** (beats paid cloud `gemini-decision-2`'s `93.3%`) at `16.2 ms/clause`
-- **Sealed BigACR (`500` rows):** **`1.0000` AUC / `1.0000` F1** (`7.2 ms/item`)
+- **Sealed Construction GMP (`500` rows):** **`1.0000` AUC / `1.0000` F1** (`7.2 ms/item`)
 - **Sealed Bash Safety (`64` cases):** **`1.0000` AUC / `1.0000` F1** (`3.9 ms/item`)
 - **Sealed Table Bouncer (`8` tables):** **`1.0000` AUC / `100.0%` Acc**
 - **Sealed Multi-Domain Audit (`16` unseen items):** **`0.9333` F1 (`0` FP)**

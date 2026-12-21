@@ -1,4 +1,4 @@
-"""Lane B General Benchmark Suites (zero overlap with BigACR or src/harness)."""
+"""Lane B General Benchmark Suites (zero overlap with Construction GMP or src/harness)."""
 
 from benchmarks.general.context_rot_marathon import (
     MarathonScenario,

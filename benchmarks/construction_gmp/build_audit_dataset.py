@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Build the BigACR-scale ground-truth construction audit dataset, trap injector,
+Build the Construction GMP-scale ground-truth construction audit dataset, trap injector,
 and strictly disjoint held-out Laya System 1 train/val/test splits.
 
 Uses Python standard library + sqlite3 only. Deterministic RNG (seed=42).
@@ -11,7 +11,7 @@ Outputs:
        data/audit_workspace/contract_pages.json   (110 verbatim pages, no answer-key metadata)
        data/audit_workspace/PROJECT_BRIEF.md
   2. Strictly separated ground truth (outside agent workspace):
-       data/ground_truth/bigacr_truth.json
+       data/ground_truth/construction_gmp_truth.json
   3. Strictly disjoint Laya System 1 dataset (zero row/template overlap with audit_workspace):
        data/laya_splits/train_tx.jsonl   (1,200 rows)
        data/laya_splits/val_tx.jsonl     (300 rows)
@@ -45,7 +45,7 @@ AUDIT_CONTRACT_JSON = AUDIT_WORKSPACE_DIR / "contract_pages.json"
 PROJECT_BRIEF_MD = AUDIT_WORKSPACE_DIR / "PROJECT_BRIEF.md"
 
 GROUND_TRUTH_DIR = REPO_ROOT / "data" / "ground_truth"
-TRUTH_JSON = GROUND_TRUTH_DIR / "bigacr_truth.json"
+TRUTH_JSON = GROUND_TRUTH_DIR / "construction_gmp_truth.json"
 
 LAYA_SPLITS_DIR = REPO_ROOT / "data" / "laya_splits"
 
@@ -2389,7 +2389,7 @@ def main() -> None:
     )
     audit_sqlite = workspace_dir / "audit_ledger.sqlite"
     truth_json = args.truth_out or (
-        TRUTH_JSON if scrub_clean_keywords else GROUND_TRUTH_DIR / "bigacr_truth_unscrubbed.json"
+        TRUTH_JSON if scrub_clean_keywords else GROUND_TRUTH_DIR / "construction_gmp_truth_unscrubbed.json"
     )
     laya_dir = args.laya_dir or (
         LAYA_SPLITS_DIR if scrub_clean_keywords else REPO_ROOT / "data" / "laya_splits_unscrubbed"

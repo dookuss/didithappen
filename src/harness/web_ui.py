@@ -167,10 +167,10 @@ class DidItHappenUIApp:
             b64 = str(item.get("content_b64") or "")
             raw_bytes = base64.b64decode(b64.encode("ascii"), validate=True)
             if len(raw_bytes) > MAX_SINGLE_FILE_BYTES:
-                raise ValueError(f"File {fname!r} exceeds 50 MiB limit.")
+                raise ValueError(f"File {fname!r} exceeds {MAX_SINGLE_FILE_BYTES // (1024 * 1024)} MiB limit.")
             total_bytes += len(raw_bytes)
             if total_bytes > MAX_REQUEST_BYTES:
-                raise ValueError("Total upload size exceeds 200 MiB limit.")
+                raise ValueError(f"Total upload size exceeds {MAX_REQUEST_BYTES // (1024 * 1024)} MiB limit.")
             dest = raw_dir / fname
             if dest.exists():
                 dest = raw_dir / f"{dest.stem}_{idx + 1}{dest.suffix}"
@@ -416,6 +416,17 @@ _UI_HTML_TEMPLATE = """<!DOCTYPE html>
     .topbar-res { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
     iframe.packet { width: 100%; height: 76vh; border: 1px solid var(--border); border-radius: 14px; background: #fff; }
     .row-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+    .pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--card); font-size: 12px; color: var(--fg); }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); display: inline-block; }
+    details.adv { position: relative; }
+    details.adv summary { list-style: none; cursor: pointer; padding: 4px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--muted); font-size: 12px; }
+    details.adv summary::-webkit-details-marker { display: none; }
+    details.adv .adv-pop { position: absolute; right: 0; top: 32px; z-index: 20; min-width: 260px; padding: 12px; border-radius: 12px; border: 1px solid var(--border); background: var(--card); box-shadow: 0 8px 24px rgba(0,0,0,.14); display: flex; flex-direction: column; gap: 8px; }
+    .prog-wrap { width: 100%; max-width: 520px; margin-top: 8px; }
+    .prog-bar { height: 6px; border-radius: 999px; background: var(--border); overflow: hidden; }
+    .prog-fill { height: 100%; width: 35%; border-radius: 999px; background: var(--primary); animation: slide 1.3s ease-in-out infinite; }
+    @keyframes slide { 0% { transform: translateX(-110%); } 100% { transform: translateX(310%); } }
+    .prog-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 6px; font-size: 12px; color: var(--muted); }
   </style>
 </head>
 <body>
@@ -426,14 +437,21 @@ _UI_HTML_TEMPLATE = """<!DOCTYPE html>
         <span>DidItHappen</span>
       </button>
       <div class="controls">
-        <span>100% Local · 127.0.0.1</span>
-        <select id="backend">
-          <option value="modernbert">Offline · ModernBERT v2 + Ollama ($0.00)</option>
-          <option value="heuristic">Offline · Heuristic + Ollama ($0.00)</option>
-          <option value="laya">Offline · Laya 421M + Ollama ($0.00)</option>
-          <option value="gemini_decision_2">Cloud · Gemini API</option>
-        </select>
-        <select id="ollama-model" title="Local Ollama model"></select>
+        <span class="pill"><span class="dot"></span>Private Local Mode ($0.00)</span>
+        <details class="adv">
+          <summary>Advanced</summary>
+          <div class="adv-pop">
+            <label class="muted">Audit Engine</label>
+            <select id="backend">
+              <option value="modernbert">Offline · ModernBERT v2 + Ollama ($0.00)</option>
+              <option value="heuristic">Offline · Heuristic + Ollama ($0.00)</option>
+              <option value="laya">Offline · Laya 421M + Ollama ($0.00)</option>
+              <option value="gemini_decision_2">Cloud · Gemini API</option>
+            </select>
+            <label class="muted">Local Ollama Model</label>
+            <select id="ollama-model" title="Local Ollama model"></select>
+          </div>
+        </details>
         <button id="reset-btn" class="btn hidden" type="button" style="padding:5px 10px;font-size:12px">New audit</button>
       </div>
     </header>
@@ -468,7 +486,10 @@ _UI_HTML_TEMPLATE = """<!DOCTYPE html>
         <div class="row-inline">
           <button id="btn-ingest" class="btn primary" type="button" disabled>Ingest &amp; Continue</button>
         </div>
-        <div id="drop-status" class="muted"></div>
+        <div id="drop-prog" class="prog-wrap hidden">
+          <div class="prog-bar"><div class="prog-fill"></div></div>
+          <div class="prog-row"><span id="drop-status"></span><span id="drop-elapsed" class="mono">0s</span></div>
+        </div>
         <div id="drop-err" class="errbox hidden"></div>
       </div>
     </main>
@@ -490,7 +511,10 @@ _UI_HTML_TEMPLATE = """<!DOCTYPE html>
             <button id="btn-auto-rb" class="btn primary" type="button" style="padding:7px 12px;font-size:12px">Auto-Compile Rules</button>
           </div>
         </div>
-        <div id="gate-status" class="muted"></div>
+        <div id="gate-prog" class="prog-wrap hidden" style="max-width:none;margin-top:12px">
+          <div class="prog-bar"><div class="prog-fill"></div></div>
+          <div class="prog-row"><span id="gate-status"></span><span id="gate-elapsed" class="mono">0s</span></div>
+        </div>
         <div id="gate-err" class="errbox hidden"></div>
       </div>
 
@@ -666,10 +690,20 @@ _UI_HTML_TEMPLATE = """<!DOCTYPE html>
       }
     }
 
+    function startProgress(prefix, msg) {
+      const wrap = $(`${prefix}-prog`), txt = $(`${prefix}-status`), el = $(`${prefix}-elapsed`);
+      const t0 = Date.now();
+      txt.textContent = msg;
+      el.textContent = "0s";
+      wrap.classList.remove("hidden");
+      const timer = setInterval(() => { el.textContent = `${Math.floor((Date.now() - t0) / 1000)}s`; }, 500);
+      return () => { clearInterval(timer); wrap.classList.add("hidden"); txt.textContent = ""; };
+    }
+
     $("btn-ingest").addEventListener("click", async () => {
       $("drop-err").classList.add("hidden");
       $("btn-ingest").disabled = true;
-      $("drop-status").textContent = "Ingesting files & OCR into local SQLite…";
+      const stopProg = startProgress("drop", "Reading contract pages & spreadsheets into local SQLite…");
       try {
         const payloadFiles = [];
         for (const f of st.contracts) payloadFiles.push({ name: f.name, role: "contract", content_b64: await fileToB64(f) });
@@ -683,7 +717,7 @@ _UI_HTML_TEMPLATE = """<!DOCTYPE html>
         $("drop-err").textContent = String(err.message || err);
         $("drop-err").classList.remove("hidden");
       } finally {
-        $("drop-status").textContent = "";
+        stopProg();
         $("btn-ingest").disabled = false;
       }
     });
@@ -720,7 +754,7 @@ _UI_HTML_TEMPLATE = """<!DOCTYPE html>
     $("btn-auto-rb").addEventListener("click", async () => {
       $("gate-err").classList.add("hidden");
       $("btn-auto-rb").disabled = true;
-      $("gate-status").textContent = "Indexing contract into O(log N) Blackboard, running ModernBERT v2 + local Ollama verification…";
+      const stopProg = startProgress("gate", "Reading contract clauses & verifying math/cap rules locally…");
       try {
         const data = await apiPost("/api/create-rulebook", {
           session_id: st.sid,
@@ -736,7 +770,7 @@ _UI_HTML_TEMPLATE = """<!DOCTYPE html>
         $("gate-err").textContent = String(err.message || err);
         $("gate-err").classList.remove("hidden");
       } finally {
-        $("gate-status").textContent = "";
+        stopProg();
         $("btn-auto-rb").disabled = false;
       }
     });
@@ -744,7 +778,7 @@ _UI_HTML_TEMPLATE = """<!DOCTYPE html>
     $("btn-run-audit").addEventListener("click", async () => {
       $("gate-err").classList.add("hidden");
       $("btn-run-audit").disabled = true;
-      $("gate-status").textContent = "Running read-only SQL + System-1 + verbatim PDF citation checks…";
+      const stopProg = startProgress("gate", "Running deterministic SQL checks & verifying PDF quotes…");
       try {
         const enabled = Array.from(document.querySelectorAll(".rule-chk:checked")).map((el) => el.value);
         const data = await apiPost("/api/audit", {
@@ -767,7 +801,7 @@ _UI_HTML_TEMPLATE = """<!DOCTYPE html>
         $("gate-err").textContent = String(err.message || err);
         $("gate-err").classList.remove("hidden");
       } finally {
-        $("gate-status").textContent = "";
+        stopProg();
         $("btn-run-audit").disabled = false;
       }
     });
@@ -889,10 +923,12 @@ def serve_ui(
     host: str = "127.0.0.1",
     port: int = 8765,
     env_file: str | Path | None = None,
+    work_root: str | Path | None = None,
     open_browser: bool = True,
 ) -> int:
     """Start the local DidItHappen web UI server."""
-    app = DidItHappenUIApp(env_file=env_file)
+    persisted_root = Path(work_root).expanduser().resolve() if work_root else (Path.home() / ".didithappen" / "sessions")
+    app = DidItHappenUIApp(env_file=env_file, work_root=persisted_root)
     server = _ReusableThreadingHTTPServer((host, int(port)), make_handler(app))
     actual_port = server.server_address[1]
     url = f"http://{host}:{actual_port}/"

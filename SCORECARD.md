@@ -1,6 +1,6 @@
 # DidItHappen — Master Benchmark & Integrity Scorecard
 
-**Product:** **DidItHappen** *(Universal Zero-Dependency Forensic Document & Ledger Audit Engine + `laya-system1-harness-421m` Open System-1 Checkpoint; formerly nicknamed "BigACR" during early construction-domain prototyping — renamed to avoid colliding with `bigacr.com`)*  
+**Product:** **DidItHappen** *(Universal Zero-Dependency Forensic Document & Ledger Audit Engine + `laya-system1-harness-421m` Open System-1 Checkpoint)*  
 **Hardware:** NVIDIA RTX 2060 (6 GB VRAM) · AMD Ryzen 7 3700X · 31 GB RAM  
 **Core Engine Dependencies:** Zero third-party Python dependencies in `src/harness/` (stdlib + `bwrap`, `pdftotext`, `pdfinfo`, `pdftoppm`, `tesseract`).
 
@@ -28,7 +28,7 @@ Executed live via `PYTHONPATH=src python3 benchmarks/multidomain/run_multidomain
 | **1. CRE Lease / CAM** (ZipRecruiter 159p + 20,041 L.A. rows) | `20,579` (`20,615`) | **20 / 0 / 0** (`1.00 / 1.00 / 1.00`) | **100.00%** (`$963,390.11`, `$0.00`) | **100.0%** (`21/21`) | `20 / 1* / 20,594` | `5.99s` | `$0.00147` | `results/proof_packets/cre_lease_cam/proof_packet.html` |
 | **2. Vendor Procurement** (SCAG 77p + 40,149 Chicago rows†) | `40,710` (`121,110`) | **20 / 0 / 0** (`1.00 / 1.00 / 1.00`) | **100.00%** (`$2,818,840.00`, `$0.00`) | **100.0%** (`20/20`) | `20 / 0 / 121,090` | `16.69s` | `$0.00040` | `results/proof_packets/vendor_procurement/proof_packet.html` |
 | **3. Nightmare Folder** (5 formats + 300-DPI OCR scan) | `116` (`138`) | **7 / 0 / 0** (`1.00 / 1.00 / 1.00`) | **100.00%** (`$72,412.50`, `$0.00`) | **100.0%** (`7/7`) | `7 / 0 / 131` | `2.64s` | `$0.00046` | `results/proof_packets/nightmare_folder/proof_packet.html` |
-| **4. Construction GMP** (Texas Tech 110p + 53,058 rows‡) | `53,058` (`105,760`) | **74 / 37‡ / 0** (`0.67 / 1.00 / 0.80`) | **100.00%** (`$3,545,296.42`, `$2,652,903.87‡`) | **100.0%** (`124/124`) | `111 / 13 / 105,636` | `5.67s` | `$0.00603` | `results/proof_packets/bigacr_texas_tech/proof_packet.html` |
+| **4. Construction GMP** (Texas Tech 110p + 53,058 rows‡) | `53,058` (`105,760`) | **74 / 37‡ / 0** (`0.67 / 1.00 / 0.80`) | **100.00%** (`$3,545,296.42`, `$2,652,903.87‡`) | **100.0%** (`124/124`) | `111 / 13 / 105,636` | `5.67s` | `$0.00603` | `results/proof_packets/construction_gmp_texas_tech/proof_packet.html` |
 | **TOTAL (4 Domains Live)** | **`114,463`** (`247,623`) | **`121 / 37‡ / 0`** (`0.77 / 1.00 / 0.87`) | **`100.00%`** (`$7,399,939.03`) | **`100.0%`** (`172/172`) | **`158 HC / 14 NR / 247,451 CLEAN`** | **`31.04s`** | **`$0.00836`** | **4/4 `node --check` PASS, 0 failed rules** |
 
 ### Offline `heuristic` Backend Comparison (Same 4 Rulebooks, `$0.00` API Cost)
@@ -38,16 +38,16 @@ Running the exact same suite with `--backend heuristic` (`23.75s` wall clock, `$
 - **\*Domain 1 `NEEDS_REVIEW` Row:** `LA-01795` (`$175,600.00` gross / `$63,444.28` tenant share, `BEST CONTRACTING SERVICES INC`, `"MATERIALS"`) is a genuinely vague real L.A. payment routed to human review with `0` false positives in `HIGH_CONFIDENCE`.
 - **†Domain 2 Real vs. Synthetic Provenance:** `chicago_vendor_payments` contains `40,149` real City of Chicago rows (all stamped `procurement_method='COMPETITIVE_BID'`, `pre_award_audit_completed=1`, `justification_memo=''`) plus `51` synthetic procurement-method rows. Consequently, the 3 `chicago_vendor_payments` rules filter to `MICRO_PURCHASE`/`SOLE_SOURCE`/`CONSULTING` and evaluate the `51` synthetic rows (now using a true rolling 7-day window in `SCAG_SPLIT_PURCHASE_FRAGMENTING`), while `SCAG_DUP_VENDOR_PAYMENTS` evaluates all `500` real Chicago vouchers in `vendor_ap_invoices` plus `10` synthetic rows.
 - **‡Domain 4 Live Rulebook vs. Legacy Hybrid Engine:**
-  - Prior scorecard drafts replayed cached Arm-4 JSON (`results/bigacr_arm4_findings.json`), had a nested `bigacr_grade["metrics"]` lookup bug that fabricated `$7,411,051.03` (`+$11,112` over actual `$7,399,939.03` truth), had empty `raw_record`s on all 12 `pay_apps` findings, fabricated `probability: 0.96`, and omitted Domain 4's wall clock from the total. All five defects are fixed.
-  - Under the live declarative `construction_gmp_rulebook.json` (which removes `bigacr_engine.py`'s memo-string shortcut `"verified field ticket"`), all **7 deterministic categories (`62/62` traps)** score **`1.0000` P / `1.0000` R / `1.0000` F1, `$0.00` error, and `100.0%` exact PDF citation precision**, and `GMP_GC_CREEP_S1` catches **`12/12` planted `gc_creep` traps** plus **`37` unlabeled real Chicago background rows** that slipped past `CLEAN_EXCLUDE_RE` during dataset construction (`MOBILE OFFICE AND TRAILER RENTAL`, `Project Coordination Office`, `COMDIAL TELEPHONE EQUIPMENT`, `FLEET WASHING SERVICES`, `HORSE CARE / STABLE MANAGER`) — demonstrating genuine semantic detection on un-scrubbed real records.
+  - Prior scorecard drafts replayed cached Arm-4 JSON (`results/construction_gmp_arm4_findings.json`), had a nested `construction_gmp_grade["metrics"]` lookup bug that fabricated `$7,411,051.03` (`+$11,112` over actual `$7,399,939.03` truth), had empty `raw_record`s on all 12 `pay_apps` findings, fabricated `probability: 0.96`, and omitted Domain 4's wall clock from the total. All five defects are fixed.
+  - Under the live declarative `construction_gmp_rulebook.json` (which removes `gmp_audit_engine.py`'s memo-string shortcut `"verified field ticket"`), all **7 deterministic categories (`62/62` traps)** score **`1.0000` P / `1.0000` R / `1.0000` F1, `$0.00` error, and `100.0%` exact PDF citation precision**, and `GMP_GC_CREEP_S1` catches **`12/12` planted `gc_creep` traps** plus **`37` unlabeled real Chicago background rows** that slipped past `CLEAN_EXCLUDE_RE` during dataset construction (`MOBILE OFFICE AND TRAILER RENTAL`, `Project Coordination Office`, `COMDIAL TELEPHONE EQUIPMENT`, `FLEET WASHING SERVICES`, `HORSE CARE / STABLE MANAGER`) — demonstrating genuine semantic detection on un-scrubbed real records.
 - **Unique Records vs. Rule Evaluations:** Earlier drafts reported `194,921` "records" by summing `rows_scanned` across rules (counting Domain 2's 40K table 3×). Actual distinct ledger rows across the 4 domains = **`114,463`** (`20,579 + 40,710 + 116 + 53,058`); total rule-row evaluations = **`247,623`**.
-- **Engine Verification vs. Autonomous Discovery:** These 4-domain results measure **deterministic execution & semantic triage of human-approved declarative rulebooks** on planted traps overlaid onto real public ledgers. To test un-scrubbed hard-negative resistance on Domain 4, `benchmarks/bigacr/build_audit_dataset.py --unscrubbed` disables `CLEAN_EXCLUDE_RE` (retaining `1,160` real hard-negative keyword rows in the audit pool) and varies clean transaction memos.
+- **Engine Verification vs. Autonomous Discovery:** These 4-domain results measure **deterministic execution & semantic triage of human-approved declarative rulebooks** on planted traps overlaid onto real public ledgers. To test un-scrubbed hard-negative resistance on Domain 4, `benchmarks/construction_gmp/build_audit_dataset.py --unscrubbed` disables `CLEAN_EXCLUDE_RE` (retaining `1,160` real hard-negative keyword rows in the audit pool) and varies clean transaction memos.
 
 ---
 
 ## 2. Domain 4 Historical Ablation — Construction GMP (Texas Tech 110p UGSC + 53,058 Rows)
 
-Corpus: `51,022` normalized real public construction line items (TxDOT, Chicago, NYC SCA, NYC HPD) + `500` Change Orders + `36` AIA G702/G703 Pay Apps (`$145M` GMP) + `1,500` daily site logs + `110` verbatim pages of Texas Tech UGSC. **74 planted traps = `$3,545,296.42`**. Graded with hardened `benchmarks/bigacr/grade_audit.py` (non-empty `trap_type`, 3-tuple dedup, bounded citation precision).
+Corpus: `51,022` normalized real public construction line items (TxDOT, Chicago, NYC SCA, NYC HPD) + `500` Change Orders + `36` AIA G702/G703 Pay Apps (`$145M` GMP) + `1,500` daily site logs + `110` verbatim pages of Texas Tech UGSC. **74 planted traps = `$3,545,296.42`**. Graded with hardened `benchmarks/construction_gmp/grade_audit.py` (non-empty `trap_type`, 3-tuple dedup, bounded citation precision).
 
 | Arm / Mode | Model / Backend | Matched (`TP / FP / FN`) | Precision / Recall / F1 | Strict / Credited `$Rec%` | PDF Cite Acc (`Mean Prec`) | Wall Clock | Cost |
 |---|---|---:|---:|---:|---:|---:|---:|
@@ -56,11 +56,11 @@ Corpus: `51,022` normalized real public construction line items (TxDOT, Chicago,
 | `bash_tree_memory` (Arm 2) | `qwen2.5-coder:3b` | 0 / 0 / 74 | 0.00 / 0.00 / 0.00 | 0.0% / 0.0% | 0.0% | 5.0s | `$0.00` |
 | `full_trio` (Arm 3) | `qwen2.5-coder:3b` | 0 / 0 / 74 | 0.00 / 0.00 / 0.00 | 0.0% / 0.0% | 0.0% | 67.2s | `$0.00` |
 | `full_trio` (Arm 3) | `qwen2.5-coder:7b` | 0 / 0 / 74 | 0.00 / 0.00 / 0.00 | 0.0% / 0.0% | 0.0% | 108.0s | `$0.00` |
-| **Hybrid Engine (Arm 4, Memo-Paired)** | `bigacr_engine.py` + CUDA Laya | **74 / 0 / 0** | **1.00 / 1.00 / 1.00** | **92.18% / 99.69%** | **100.0%** (`91.22%`) | **2.83s** | **`$0.00`** |
+| **Hybrid Engine (Arm 4, Memo-Paired)** | `gmp_audit_engine.py` + CUDA Laya | **74 / 0 / 0** | **1.00 / 1.00 / 1.00** | **92.18% / 99.69%** | **100.0%** (`91.22%`) | **2.83s** | **`$0.00`** |
 | **Declarative Rulebook (LIVE, No Memo Hack)** | `construction_gmp_rulebook.json` + `gemini-decision-2` | **74 / 37‡ / 0** | **0.67 / 1.00 / 0.80** | **100.00% / 100.00%** | **100.0%** (`100.00%`) | **5.67s** | **`$0.00603`** |
 
 - **Raw CUDA Laya Throughput (RTX 2060, `batch_size=32`):** **`101.3 rows/sec`** (`51,022` rows in `8.4 min` at `$0.00`).
-- **Arm 4 vs. Declarative Rulebook Note:** Arm 4 (`bigacr_engine.py`) used gross-of-retainage math on 4 `pay_app_math` rows (`$11,112` delta → `92.18%` strict / `99.69%` credited) and paired description + memo scoring (which exploited the constant clean-memo artifact to suppress the 37 real Chicago non-trade background rows). The live declarative rulebook computes AIA G702 net-of-retainage impact (`100.00%` strict, `$0.00` error across all 74 traps, `100.00%` citation precision) and runs un-cheated semantic triage over 260 candidates.
+- **Arm 4 vs. Declarative Rulebook Note:** Arm 4 (`gmp_audit_engine.py`) used gross-of-retainage math on 4 `pay_app_math` rows (`$11,112` delta → `92.18%` strict / `99.69%` credited) and paired description + memo scoring (which exploited the constant clean-memo artifact to suppress the 37 real Chicago non-trade background rows). The live declarative rulebook computes AIA G702 net-of-retainage impact (`100.00%` strict, `$0.00` error across all 74 traps, `100.00%` citation precision) and runs un-cheated semantic triage over 260 candidates.
 
 ---
 
@@ -119,7 +119,7 @@ Trained 3 epochs on RTX 2060 (**13.1 min**, **811 MiB peak VRAM**, 1.32% LoRA pa
 
 ## 5. Packaging, Hardening & Verified Test Counts
 
-- **Standalone CLI (`local-harness`):** `PYTHONPATH=src python3 -m harness.cli ingest|validate-rulebook|audit-rulebook|audit-bigacr|classify|contract-search|contract-page|health|run`
-- **Antigravity MCP Server (8 tools, zero deps, `HARNESS_MCP_ROOTS`-confined):** `s1_classify_batch`, `s1_safety_check`, `contract_search`, `contract_read_page`, `bigacr_audit_workspace`, `ingest_messy_folder`, `run_rulebook_audit_packet`, `validate_rulebook`
+- **Standalone CLI (`local-harness`):** `PYTHONPATH=src python3 -m harness.cli ingest|validate-rulebook|audit-rulebook|audit-gmp|classify|contract-search|contract-page|health|run`
+- **Antigravity MCP Server (8 tools, zero deps, `HARNESS_MCP_ROOTS`-confined):** `s1_classify_batch`, `s1_safety_check`, `contract_search`, `contract_read_page`, `gmp_audit_workspace`, `ingest_messy_folder`, `run_rulebook_audit_packet`, `validate_rulebook`
 - **Hugging Face Export Pack (local, Apache-2.0):** `hf_export/laya-system1-harness-421m/`
 - **Verified Automated Tests:** **`104` total** (`95` in `tests/` — `88` OK, `7` live-Laya auto-skipped while Laya is stopped + `9/9` in `benchmarks/general/test_general_suites.py`, `0` failed, `0` errors).

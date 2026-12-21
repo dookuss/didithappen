@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Lane A (BigACR) Benchmark Runner:
+"""Lane A (Construction GMP) Benchmark Runner:
 - Experiment A1: Zero-Shot Local CUDA Laya Bulk Classification on held-out `test_tx.jsonl` (500 rows)
   + Raw `/v1/systemone/batch` throughput benchmark on 2,000 real `audit_ledger.sqlite` rows.
-- Experiment A2: End-to-End 4-Arm Local Small LLM Ablation on the full BigACR `audit_workspace/`
+- Experiment A2: End-to-End 4-Arm Local Small LLM Ablation on the full Construction GMP `audit_workspace/`
   (`qwen2.5-coder:3b` across Arms 0-3, plus optional `qwen2.5-coder:7b` on Arm 3).
 
 Strict scientific integrity:
 - ZERO ground-truth leakage into any prompt, workspace, or tool.
 - Every arm receives an identical, isolated copy of `data/audit_workspace/` and the exact same task brief.
-- Every arm's generated `findings.json` is graded deterministically by `benchmarks/bigacr/grade_audit.py`.
+- Every arm's generated `findings.json` is graded deterministically by `benchmarks/construction_gmp/grade_audit.py`.
 - All runs record immutable SQLite receipts (`receipts.db`) and report unfiltered, honest metrics.
 """
 
@@ -31,9 +31,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
-BIGACR_DIR = Path(__file__).resolve().parent
-if str(BIGACR_DIR) not in sys.path:
-    sys.path.insert(0, str(BIGACR_DIR))
+GMP_BENCH_DIR = Path(__file__).resolve().parent
+if str(GMP_BENCH_DIR) not in sys.path:
+    sys.path.insert(0, str(GMP_BENCH_DIR))
 
 from grade_audit import grade_predictions, load_predictions
 from harness import (
@@ -53,12 +53,12 @@ from harness import (
 # ---------------------------------------------------------------------------
 
 AUDIT_WORKSPACE_SRC = REPO_ROOT / "data" / "audit_workspace"
-GROUND_TRUTH_PATH = REPO_ROOT / "data" / "ground_truth" / "bigacr_truth.json"
+GROUND_TRUTH_PATH = REPO_ROOT / "data" / "ground_truth" / "construction_gmp_truth.json"
 TEST_TX_PATH = REPO_ROOT / "data" / "laya_splits" / "test_tx.jsonl"
 RESULTS_DIR = REPO_ROOT / "results"
-RUNS_DIR = RESULTS_DIR / "bigacr_runs"
-A1_RESULT_PATH = RESULTS_DIR / "bigacr_laya_zeroshot.json"
-A2_RESULT_PATH = RESULTS_DIR / "bigacr_4arm_ablation.json"
+RUNS_DIR = RESULTS_DIR / "construction_gmp_runs"
+A1_RESULT_PATH = RESULTS_DIR / "construction_gmp_laya_zeroshot.json"
+A2_RESULT_PATH = RESULTS_DIR / "construction_gmp_4arm_ablation.json"
 
 LAYA_CLASSES = (
     "trade_cost",
@@ -399,7 +399,7 @@ def run_experiment_a1(
 
     health_after = client.health()
     payload = {
-        "experiment": "A1_BigACR_ZeroShot_Local_CUDA_Laya",
+        "experiment": "A1_Construction GMP_ZeroShot_Local_CUDA_Laya",
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
         "endpoint": s1_url,
         "test_split_path": str(TEST_TX_PATH),
@@ -418,7 +418,7 @@ def run_experiment_a1(
 
 
 # ---------------------------------------------------------------------------
-# Experiment A2: End-to-End 4-Arm Local Small LLM Ablation on BigACR
+# Experiment A2: End-to-End 4-Arm Local Small LLM Ablation on Construction GMP
 # ---------------------------------------------------------------------------
 
 
@@ -607,8 +607,8 @@ def run_single_arm(
     try:
         run_res = agent.run(
             task_prompt=task_prompt,
-            task_id="bigacr_full_audit_v1",
-            run_id=f"bigacr_{run_tag}",
+            task_id="construction_gmp_full_audit_v1",
+            run_id=f"construction_gmp_{run_tag}",
         )
     except Exception as exc:
         error_msg = f"{type(exc).__name__}: {exc}"
@@ -644,7 +644,7 @@ def run_single_arm(
     record: dict[str, Any] = {
         "arm": arm,
         "model": model,
-        "run_id": run_res.run_id if run_res else f"bigacr_{run_tag}",
+        "run_id": run_res.run_id if run_res else f"construction_gmp_{run_tag}",
         "status": run_res.status if run_res else "error",
         "error": error_msg,
         "findings_source": findings_source,
@@ -737,7 +737,7 @@ def run_experiment_a2(
     arms: list[str] | None = None,
 ) -> dict[str, Any]:
     print("\n" + "=" * 78)
-    print("EXPERIMENT A2: End-to-End 4-Arm Local Small LLM Ablation on BigACR")
+    print("EXPERIMENT A2: End-to-End 4-Arm Local Small LLM Ablation on Construction GMP")
     print("=" * 78)
 
     truth_data = json.loads(GROUND_TRUTH_PATH.read_text(encoding="utf-8"))
@@ -771,7 +771,7 @@ def run_experiment_a2(
 
         # Persist incrementally after every arm so partial progress is never lost
         payload = {
-            "experiment": "A2_BigACR_4Arm_Local_LLM_Ablation",
+            "experiment": "A2_Construction GMP_4Arm_Local_LLM_Ablation",
             "generated_at_utc": datetime.now(timezone.utc).isoformat(),
             "ollama_base_url": ollama_base_url,
             "s1_url": s1_url,
@@ -797,7 +797,7 @@ def run_experiment_a2(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Lane A (BigACR) 4-arm ablation + Laya zero-shot benchmark")
+    parser = argparse.ArgumentParser(description="Lane A (Construction GMP) 4-arm ablation + Laya zero-shot benchmark")
     parser.add_argument("--only", choices=("all", "a1", "a2"), default="all")
     parser.add_argument("--model", default="qwen2.5-coder:3b")
     parser.add_argument("--no-7b", action="store_true", help="Skip extra Arm 3 run on qwen2.5-coder:7b")
